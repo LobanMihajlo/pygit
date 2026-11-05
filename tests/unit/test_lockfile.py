@@ -1,0 +1,127 @@
+"""
+Unit tests for LockFile state mutation primitive (DD Section 4.2).
+"""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from pygit.storage.lockfile import LockError, LockExistsError, LockFile
+
+
+@pytest.fixture
+def temp_dir(tmp_path: Path) -> Path:
+    return tmp_path
+
+
+def test_lockfile_commit_creates_target(temp_dir: Path):
+    target = temp_dir / "index"
+    lock_file = temp_dir / "index.lock"
+
+    with LockFile(target) as lock:
+        assert lock_file.is_file()
+        lock.write(b"new state data")
+        lock.commit()
+
+    assert not lock_file.exists()
+    assert target.is_file()
+    assert target.read_bytes() == b"new state data"
+
+
+def test_lockfile_commit_overwrites_existing_target(temp_dir: Path):
+    target = temp_dir / "refs" / "heads" / "main"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"initial commit sha")
+
+    with LockFile(target) as lock:
+        lock.write(b"updated commit sha")
+        lock.commit()
+
+    assert not target.with_name("main.lock").exists()
+    assert target.read_bytes() == b"updated commit sha"
+
+
+def test_lockfile_mutual_exclusion(temp_dir: Path):
+    target = temp_dir / "HEAD"
+
+    with LockFile(target) as lock1:
+        assert target.with_name("HEAD.lock").is_file()
+        # Attempting to open a second lock on the same target must fail
+        with pytest.raises(LockExistsError) as exc_info:
+            with LockFile(target):
+                pass
+        assert "lock exists" in str(exc_info.value)
+        assert "if pygit is running, delete the lock file." in str(exc_info.value)
+
+        lock1.write(b"ref: refs/heads/main\n")
+        lock1.commit()
+
+    assert target.read_bytes() == b"ref: refs/heads/main\n"
+
+
+def test_lockfile_stale_lock_detection(temp_dir: Path):
+    target = temp_dir / "index"
+    lock_path = temp_dir / "index.lock"
+
+    # Simulate a stale lock left by an interrupted process
+    lock_path.write_bytes(b"stale lock content")
+
+    with pytest.raises(LockExistsError) as exc_info:
+        with LockFile(target):
+            pass
+
+    assert str(lock_path) in str(exc_info.value)
+    # The lock must not be deleted or overwritten implicitly
+    assert lock_path.is_file()
+    assert lock_path.read_bytes() == b"stale lock content"
+
+
+def test_lockfile_rollback_on_exception(temp_dir: Path):
+    target = temp_dir / "state.txt"
+    target.write_bytes(b"original content")
+    lock_path = temp_dir / "state.txt.lock"
+
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        with LockFile(target) as lock:
+            lock.write(b"uncommitted changes")
+            raise RuntimeError("simulated failure")
+
+    assert not lock_path.exists()
+    assert target.read_bytes() == b"original content"
+
+
+def test_lockfile_rollback_on_keyboard_interrupt(temp_dir: Path):
+    target = temp_dir / "state.txt"
+    lock_path = temp_dir / "state.txt.lock"
+
+    with pytest.raises(KeyboardInterrupt):
+        with LockFile(target) as lock:
+            lock.write(b"partial write")
+            raise KeyboardInterrupt()
+
+    assert not lock_path.exists()
+    assert not target.exists()
+
+
+def test_lockfile_illegal_operations_after_commit(temp_dir: Path):
+    target = temp_dir / "index"
+
+    with LockFile(target) as lock:
+        lock.write(b"payload")
+        lock.commit()
+        with pytest.raises(LockError, match="file descriptor is closed"):
+            lock.write(b"more data")
+        with pytest.raises(LockError, match="already committed"):
+            lock.commit()
+
+
+def test_lockfile_creates_nested_parent_directories(temp_dir: Path):
+    target = temp_dir / "deep" / "nested" / "dir" / "file.txt"
+
+    with LockFile(target) as lock:
+        lock.write(b"nested")
+        lock.commit()
+
+    assert target.is_file()
+    assert target.read_bytes() == b"nested"
