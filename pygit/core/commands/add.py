@@ -1,5 +1,16 @@
+"""
+Staging area command ('add').
+Stages working tree changes in the Index v2 format (DD Section 2.3 & 3.5.2).
+"""
+
 import argparse
+import os
+from pathlib import Path
+
 from pygit.core.commands.base import BaseCommand
+from pygit.core.index import Index, IndexEntry
+from pygit.core.worktree import find_repo_root, scan_worktree_paths
+from pygit.storage.objects import write_object
 
 
 class AddCommand(BaseCommand):
@@ -17,4 +28,34 @@ class AddCommand(BaseCommand):
 
     @classmethod
     def run(cls, args: argparse.Namespace) -> int:
-        raise NotImplementedError(f"'{cls.name}' command is not implemented yet")
+        repo_root = find_repo_root()
+        index = Index.read_from(repo_root)
+
+        tracked_paths = set(index.entries.keys())
+        files_to_stage, paths_to_remove = scan_worktree_paths(
+            repo_root, args.paths, tracked_paths=tracked_paths
+        )
+
+        # Stage deletions for tracked files removed from disk
+        for rel_posix in paths_to_remove:
+            index.remove(rel_posix)
+
+        # Stage new or updated files
+        for abs_path in files_to_stage:
+            if abs_path.is_symlink():
+                # For symlinks, blob content is the target path string (DD Section 3.4)
+                link_target = os.readlink(str(abs_path))
+                content = link_target.encode("utf-8")
+                stat_res = os.lstat(str(abs_path))
+            else:
+                content = abs_path.read_bytes()
+                stat_res = os.lstat(str(abs_path))
+
+            sha1 = write_object(repo_root, "blob", content)
+            rel_path = abs_path.relative_to(repo_root).as_posix()
+            entry = IndexEntry.from_stat(rel_path, sha1, stat_res)
+            index.add(entry)
+
+        # Atomically commit the updated index to disk using LockFile
+        index.write_to(repo_root)
+        return 0

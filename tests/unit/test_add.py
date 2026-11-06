@@ -1,0 +1,180 @@
+"""
+Unit tests for worktree scanning and 'pygit add' command (DD Section 2.3 & 3.5.2).
+"""
+
+import os
+from pathlib import Path
+import shutil
+import tempfile
+
+import pytest
+
+from pygit.cli import main
+from pygit.core.index import Index
+from pygit.core.worktree import WorktreeError, find_repo_root
+from pygit.storage.objects import read_object
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Create an initialized PyGit repository and chdir into it."""
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    res = main(["init", str(repo_dir)])
+    assert res == 0
+    monkeypatch.chdir(repo_dir)
+    return repo_dir
+
+
+def test_add_single_file(repo: Path):
+    file_path = repo / "hello.txt"
+    file_path.write_bytes(b"hello world\n")
+
+    res = main(["add", "hello.txt"])
+    assert res == 0
+
+    idx = Index.read_from(repo)
+    assert "hello.txt" in idx.entries
+    entry = idx.entries["hello.txt"]
+    assert entry.mode == 0o100644
+    assert entry.file_size == len(b"hello world\n")
+
+    # Verify blob in object database
+    obj_type, data = read_object(repo, entry.sha1)
+    assert obj_type == "blob"
+    assert data == b"hello world\n"
+
+
+def test_add_directory_recursive(repo: Path):
+    src_dir = repo / "src" / "sub"
+    src_dir.mkdir(parents=True)
+    (src_dir / "app.py").write_bytes(b"print('app')\n")
+    (repo / "src" / "util.py").write_bytes(b"print('util')\n")
+
+    res = main(["add", "src"])
+    assert res == 0
+
+    idx = Index.read_from(repo)
+    assert "src/sub/app.py" in idx.entries
+    assert "src/util.py" in idx.entries
+
+
+def test_add_current_directory_dot(repo: Path):
+    (repo / "a.txt").write_bytes(b"a")
+    (repo / "b.txt").write_bytes(b"b")
+
+    res = main(["add", "."])
+    assert res == 0
+
+    idx = Index.read_from(repo)
+    assert "a.txt" in idx.entries
+    assert "b.txt" in idx.entries
+
+
+def test_add_ignores_pygit_directory(repo: Path):
+    (repo / "valid.txt").write_bytes(b"valid")
+    res = main(["add", "."])
+    assert res == 0
+
+    idx = Index.read_from(repo)
+    assert "valid.txt" in idx.entries
+    # Ensure no .pygit internal files got staged
+    for path in idx.entries:
+        assert not path.startswith(".pygit")
+        assert not path.startswith(".git")
+
+
+def test_add_updates_modified_file(repo: Path):
+    file_path = repo / "data.txt"
+    file_path.write_bytes(b"version 1")
+    main(["add", "data.txt"])
+
+    idx1 = Index.read_from(repo)
+    sha1 = idx1.entries["data.txt"].sha1
+
+    # Modify file
+    file_path.write_bytes(b"version 2 updated")
+    res = main(["add", "data.txt"])
+    assert res == 0
+
+    idx2 = Index.read_from(repo)
+    sha2 = idx2.entries["data.txt"].sha1
+    assert sha1 != sha2
+
+
+def test_add_deleted_tracked_file_stages_deletion(repo: Path):
+    file_path = repo / "to_delete.txt"
+    file_path.write_bytes(b"temp")
+    main(["add", "to_delete.txt"])
+
+    idx1 = Index.read_from(repo)
+    assert "to_delete.txt" in idx1.entries
+
+    # Remove from disk and stage
+    file_path.unlink()
+    res = main(["add", "to_delete.txt"])
+    assert res == 0
+
+    idx2 = Index.read_from(repo)
+    assert "to_delete.txt" not in idx2.entries
+
+
+def test_add_executable_file_mode(repo: Path):
+    script_path = repo / "run.sh"
+    script_path.write_bytes(b"#!/bin/sh\necho running\n")
+    os.chmod(script_path, 0o755)
+
+    res = main(["add", "run.sh"])
+    assert res == 0
+
+    idx = Index.read_from(repo)
+    assert idx.entries["run.sh"].mode == 0o100755
+
+
+def test_add_symlink(repo: Path):
+    target_path = repo / "target.txt"
+    target_path.write_bytes(b"content")
+    link_path = repo / "my_link"
+    link_path.symlink_to("target.txt")
+
+    res = main(["add", "my_link"])
+    assert res == 0
+
+    idx = Index.read_from(repo)
+    entry = idx.entries["my_link"]
+    assert entry.mode == 0o120000
+
+    # Blob content of symlink must be the target path text
+    _, content = read_object(repo, entry.sha1)
+    assert content == b"target.txt"
+
+
+def test_add_nonexistent_path_fails(repo: Path):
+    res = main(["add", "nonexistent.txt"])
+    assert res != 0
+
+
+def test_add_outside_repo_fails(repo: Path, tmp_path: Path):
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_bytes(b"outside")
+
+    res = main(["add", str(outside_file)])
+    assert res != 0
+
+
+def test_find_repo_root_from_nested_subdir(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    sub = repo / "deep" / "nested" / "dir"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+
+    root = find_repo_root()
+    assert root.resolve() == repo.resolve()
+
+
+def test_find_repo_root_outside_repo_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    non_repo = tmp_path / "no_git_here"
+    non_repo.mkdir()
+    monkeypatch.chdir(non_repo)
+
+    with pytest.raises(WorktreeError, match="not a pygit repository"):
+        find_repo_root()
