@@ -1,0 +1,467 @@
+"""
+Systematic Fault Injection Engine and Crash Resilience Test Suite (DD Section 6.1).
+
+Tests systematic failure across all I/O syscalls (os.read, os.write, os.replace, os.fsync)
+during state mutations (pygit commit, pygit add) and verifies repository consistency:
+1. No partial or corrupted files left in mutable state (refs, HEAD, index).
+2. Lock files are cleanly unlinked by LockFile.__exit__ on catchable exceptions.
+3. Target references either remain at their previous valid state or commit atomically.
+4. 'git --git-dir=.pygit fsck --strict' returns exit code 0 after every single failure.
+5. Simulated disk full (ENOSPC) and I/O error (EIO) scenarios are handled gracefully.
+6. Read-path failures terminate with controlled domain exceptions (ObjectError, RefError)
+   without mutating repository state.
+"""
+
+import errno
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+import pytest
+
+from pygit.cli import main
+from pygit.core.commands.add import AddCommand
+from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.init import InitCommand
+from pygit.core.index import Index
+from pygit.core.refs import RefError, get_head
+from pygit.storage.lockfile import LockFile
+from pygit.storage.objects import ObjectError, read_object, write_object
+import argparse
+
+
+class SyscallFaultInjector:
+    """
+    Context manager intercepting low-level OS syscalls on paths and file descriptors
+    within a target repository directory.
+
+    Supports:
+    - Recording/Tracing mode: counts and logs all syscalls targeting the repository.
+    - Systematic Injection mode: raises a specified OSError on the N-th tracked call.
+    - Pattern-targeted mode: raises an error when a path matches a specific pattern.
+    """
+
+    def __init__(
+        self,
+        repo_dir: Path,
+        fail_on_count: Optional[int] = None,
+        fail_on_pattern: Optional[str] = None,
+        error_to_raise: Optional[Exception] = None,
+        track_reads: bool = False,
+    ):
+        self.repo_dir = str(Path(repo_dir).resolve())
+        self.fail_on_count = fail_on_count
+        self.fail_on_pattern = fail_on_pattern
+        self.error_to_raise = error_to_raise or OSError(
+            errno.EIO, f"Simulated I/O failure on call #{fail_on_count}"
+        )
+        self.track_reads = track_reads
+
+        self.calls: List[Tuple[str, str, Any]] = []
+        self.tracked_fds: Dict[int, str] = {}
+        self.call_count = 0
+        self.fault_injected = False
+
+        # Store originals
+        self._orig_open = os.open
+        self._orig_close = os.close
+        self._orig_write = os.write
+        self._orig_read = os.read
+        self._orig_fsync = os.fsync
+        self._orig_replace = os.replace
+
+    def _is_repo_path(self, path: Any) -> bool:
+        try:
+            resolved = str(Path(path).resolve())
+            return resolved.startswith(self.repo_dir)
+        except Exception:
+            return False
+
+    def _should_fail(self, op_name: str, path_or_info: str) -> bool:
+        if self.fail_on_pattern and self.fail_on_pattern in path_or_info:
+            return True
+        if self.fail_on_count is not None and self.call_count == self.fail_on_count:
+            return True
+        return False
+
+    def __enter__(self) -> "SyscallFaultInjector":
+        injector = self
+
+        def hooked_open(path, flags, *args, **kwargs):
+            fd = injector._orig_open(path, flags, *args, **kwargs)
+            if injector._is_repo_path(path):
+                resolved = str(Path(path).resolve())
+                injector.tracked_fds[fd] = resolved
+            return fd
+
+        def hooked_close(fd):
+            injector.tracked_fds.pop(fd, None)
+            return injector._orig_close(fd)
+
+        def hooked_write(fd, data):
+            if fd in injector.tracked_fds:
+                path = injector.tracked_fds[fd]
+                injector.call_count += 1
+                injector.calls.append(("write", path, len(data)))
+                if injector._should_fail("write", path):
+                    injector.fault_injected = True
+                    raise injector.error_to_raise
+            return injector._orig_write(fd, data)
+
+        def hooked_fsync(fd):
+            if fd in injector.tracked_fds:
+                path = injector.tracked_fds[fd]
+                injector.call_count += 1
+                injector.calls.append(("fsync", path, None))
+                if injector._should_fail("fsync", path):
+                    injector.fault_injected = True
+                    raise injector.error_to_raise
+            return injector._orig_fsync(fd)
+
+        def hooked_replace(src, dst):
+            src_str = str(src)
+            dst_str = str(dst)
+            if injector._is_repo_path(src) or injector._is_repo_path(dst):
+                injector.call_count += 1
+                injector.calls.append(("replace", f"{src_str} -> {dst_str}", None))
+                if injector._should_fail("replace", f"{src_str} -> {dst_str}"):
+                    injector.fault_injected = True
+                    raise injector.error_to_raise
+            return injector._orig_replace(src, dst)
+
+        def hooked_read(fd, n):
+            if injector.track_reads and fd in injector.tracked_fds:
+                path = injector.tracked_fds[fd]
+                injector.call_count += 1
+                injector.calls.append(("read", path, n))
+                if injector._should_fail("read", path):
+                    injector.fault_injected = True
+                    raise injector.error_to_raise
+            return injector._orig_read(fd, n)
+
+        os.open = hooked_open
+        os.close = hooked_close
+        os.write = hooked_write
+        os.fsync = hooked_fsync
+        os.replace = hooked_replace
+        if self.track_reads:
+            os.read = hooked_read
+
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        os.open = self._orig_open
+        os.close = self._orig_close
+        os.write = self._orig_write
+        os.read = self._orig_read
+        os.fsync = self._orig_fsync
+        os.replace = self._orig_replace
+
+
+def run_git_fsck(repo_dir: Path) -> subprocess.CompletedProcess:
+    """Run git --git-dir=.pygit fsck --strict to verify internal repository integrity."""
+    return subprocess.run(
+        ["git", f"--git-dir={repo_dir / '.pygit'}", "fsck", "--strict"],
+        capture_output=True,
+        text=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test Scenarios
+# ---------------------------------------------------------------------------
+
+def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    DD Section 6.1: Count K I/O calls in a successful multi-file commit, then
+    systematically inject an OSError at each call 1..K.
+    
+    Verifies that after every failure:
+    1. Lock file is cleanly unlinked.
+    2. Head reference is either at old valid commit or cleanly committed (never broken/corrupt).
+    3. Index file remains valid and parseable.
+    4. git fsck --strict returns 0.
+    """
+    # 1. Prepare base repository template with an initial commit and staged changes
+    template_dir = tmp_path / "template"
+    template_dir.mkdir()
+    monkeypatch.chdir(template_dir)
+
+    InitCommand.run(argparse.Namespace(directory="."))
+    (template_dir / "file1.txt").write_text("initial file1\n")
+    (template_dir / "nested").mkdir()
+    (template_dir / "nested" / "inner.txt").write_text("initial inner\n")
+    AddCommand.run(argparse.Namespace(paths=["."]))
+    CommitCommand.run(
+        argparse.Namespace(
+            message="Initial commit",
+            author="Author <author@example.com>",
+            date="1700000000 +0000",
+        )
+    )
+
+    # Resolve parent commit sha
+    _, parent_sha = get_head(template_dir)
+    assert parent_sha is not None
+
+    # Stage second commit changes: modify file1, modify inner, add new file2
+    (template_dir / "file1.txt").write_text("modified file1\n")
+    (template_dir / "nested" / "inner.txt").write_text("modified inner\n")
+    (template_dir / "file2.txt").write_text("new file2\n")
+    AddCommand.run(argparse.Namespace(paths=["."]))
+
+    # 2. Trace phase: count total write/replace/fsync calls during the second commit
+    trace_dir = tmp_path / "trace_run"
+    shutil.copytree(template_dir, trace_dir)
+    monkeypatch.chdir(trace_dir)
+
+    with SyscallFaultInjector(trace_dir) as tracer:
+        res = CommitCommand.run(
+            argparse.Namespace(
+                message="Second commit",
+                author="Author <author@example.com>",
+                date="1700000001 +0000",
+            )
+        )
+        assert res == 0
+
+    K = tracer.call_count
+    assert K > 0, "Tracer must record at least 1 I/O operation during commit"
+
+    # 3. Exhaustive Systematic Injection: iterate 1..K
+    for fail_i in range(1, K + 1):
+        test_run_dir = tmp_path / f"run_commit_fail_{fail_i}"
+        shutil.copytree(template_dir, test_run_dir)
+        monkeypatch.chdir(test_run_dir)
+
+        injector = SyscallFaultInjector(test_run_dir, fail_on_count=fail_i)
+        with injector:
+            try:
+                ret = CommitCommand.run(
+                    argparse.Namespace(
+                        message="Second commit",
+                        author="Author <author@example.com>",
+                        date="1700000001 +0000",
+                    )
+                )
+            except OSError:
+                ret = 1
+
+        assert injector.fault_injected, f"Fault injector was not triggered on call #{fail_i}"
+
+        # Invariant 1: No leftover .lock files anywhere in .pygit
+        locks = list((test_run_dir / ".pygit").glob("**/*.lock"))
+        assert locks == [], f"Found orphaned lock files after failure #{fail_i}: {locks}"
+
+        # Invariant 2: Staging index must remain valid and readable
+        index = Index.read_from(test_run_dir)
+        assert len(index.entries) >= 2, f"Index became invalid after failure #{fail_i}"
+
+        # Invariant 3: HEAD ref must either be at old commit or new commit (never partial or missing)
+        branch, current_sha = get_head(test_run_dir)
+        assert branch == "main"
+        assert current_sha is not None
+        assert len(current_sha) == 40
+        # If replace of ref succeeded (last calls), it points to new commit; otherwise parent commit
+        if fail_i < K:
+            assert current_sha == parent_sha, (
+                f"On failure #{fail_i}, HEAD ref modified prematurely: got {current_sha}, expected {parent_sha}"
+            )
+
+        # Invariant 4: git fsck --strict returns 0
+        fsck = run_git_fsck(test_run_dir)
+        assert fsck.returncode == 0, (
+            f"git fsck failed on fault #{fail_i}:\nSTDOUT: {fsck.stdout}\nSTDERR: {fsck.stderr}"
+        )
+
+
+def test_systematic_add_fault_injection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    DD Section 6.1: Count M I/O calls in 'pygit add' across multiple files and
+    subdirectories, then systematically inject an OSError at each call 1..M.
+    
+    Verifies that after every failure:
+    1. Lock file (index.lock) is cleanly unlinked.
+    2. Any existing index remains valid.
+    3. git fsck --strict returns 0.
+    """
+    # 1. Base repo
+    base_dir = tmp_path / "add_template"
+    base_dir.mkdir()
+    monkeypatch.chdir(base_dir)
+
+    InitCommand.run(argparse.Namespace(directory="."))
+    (base_dir / "alpha.txt").write_text("content alpha\n")
+    (base_dir / "subdir").mkdir()
+    (base_dir / "subdir" / "beta.txt").write_text("content beta\n")
+
+    # 2. Trace add
+    trace_dir = tmp_path / "trace_add"
+    shutil.copytree(base_dir, trace_dir)
+    monkeypatch.chdir(trace_dir)
+
+    with SyscallFaultInjector(trace_dir) as tracer:
+        res = AddCommand.run(argparse.Namespace(paths=["."]))
+        assert res == 0
+
+    M = tracer.call_count
+    assert M > 0, "Tracer must record at least 1 I/O operation during add"
+
+    # 3. Exhaustive loop 1..M
+    for fail_i in range(1, M + 1):
+        run_dir = tmp_path / f"run_add_fail_{fail_i}"
+        shutil.copytree(base_dir, run_dir)
+        monkeypatch.chdir(run_dir)
+
+        injector = SyscallFaultInjector(run_dir, fail_on_count=fail_i)
+        with injector:
+            try:
+                ret = AddCommand.run(argparse.Namespace(paths=["."]))
+            except OSError:
+                ret = 1
+
+        assert injector.fault_injected, f"Fault injector was not triggered on call #{fail_i}"
+
+        # Invariant 1: No index.lock left behind
+        assert not (run_dir / ".pygit" / "index.lock").exists()
+
+        # Invariant 2: If index exists, it must be parseable
+        if (run_dir / ".pygit" / "index").exists():
+            index = Index.read_from(run_dir)
+            assert isinstance(index, Index)
+
+        # Invariant 3: git fsck --strict is clean
+        fsck = run_git_fsck(run_dir)
+        assert fsck.returncode == 0, (
+            f"git fsck failed on add fault #{fail_i}:\nSTDOUT: {fsck.stdout}\nSTDERR: {fsck.stderr}"
+        )
+
+
+def test_disk_full_enospc_during_lockfile(tmp_path: Path):
+    """
+    Verify that an out-of-disk-space error (ENOSPC) during lockfile write or fsync
+    cleanly rolls back without leaving stale lockfiles or corrupting target.
+    """
+    target = tmp_path / "state_file"
+    target.write_text("original valid state\n")
+
+    lock = LockFile(target)
+    with pytest.raises(OSError) as exc_info:
+        with lock:
+            lock.write(b"new state data")
+            # Simulate disk full during fsync
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert not lock.lock_path.exists(), "Lockfile was not unlinked on ENOSPC"
+    assert target.read_text() == "original valid state\n", "Target file was modified on failure"
+
+
+def test_disk_full_enospc_during_write_object(tmp_path: Path):
+    """
+    Verify that an out-of-disk-space error (ENOSPC) during write_object cleans up
+    the temporary file and leaves no corrupt half-written object.
+    """
+    repo = tmp_path / "repo"
+    InitCommand.run(argparse.Namespace(directory=str(repo)))
+
+    with SyscallFaultInjector(
+        repo,
+        fail_on_pattern="tmp_obj_",
+        error_to_raise=OSError(errno.ENOSPC, "No space left on device"),
+    ):
+        with pytest.raises(OSError) as exc_info:
+            write_object(repo, "blob", b"heavy payload that fills disk")
+
+    assert exc_info.value.errno == errno.ENOSPC
+
+    # Verify no tmp_obj files remain
+    tmp_objs = list((repo / ".pygit" / "objects").glob("**/tmp_obj_*"))
+    assert tmp_objs == [], f"Temporary files were not unlinked on ENOSPC: {tmp_objs}"
+
+    # Verify git fsck returns 0
+    fsck = run_git_fsck(repo)
+    assert fsck.returncode == 0
+
+
+def test_atomic_replace_failure_rolls_back_lock(tmp_path: Path):
+    """
+    Verify that if os.replace fails (e.g. permission error or filesystem failure),
+    LockFile.__exit__ cleans up the lock file and leaves target untouched.
+    """
+    target = tmp_path / "ref_file"
+    target.write_text("old_sha_1234567890\n")
+
+    with SyscallFaultInjector(
+        tmp_path,
+        fail_on_pattern="ref_file",
+        error_to_raise=OSError(errno.EIO, "Filesystem pointer swap failed"),
+    ):
+        lock = LockFile(target)
+        with pytest.raises(OSError):
+            with lock:
+                lock.write(b"new_sha_0987654321\n")
+                lock.commit()
+
+    assert not lock.lock_path.exists(), "Lockfile remained after replace failure"
+    assert target.read_text() == "old_sha_1234567890\n"
+
+
+def test_read_fault_injection_object(tmp_path: Path):
+    """
+    DD Section 6.1: Inject OSError on os.read when reading an object.
+    Verify operation terminates with a controlled domain exception without state mutation.
+    """
+    repo = tmp_path / "repo"
+    InitCommand.run(argparse.Namespace(directory=str(repo)))
+    sha = write_object(repo, "blob", b"confidential content\n")
+
+    with SyscallFaultInjector(
+        repo,
+        fail_on_pattern=sha[2:],
+        error_to_raise=OSError(errno.EIO, "Simulated bad disk sector read"),
+        track_reads=True,
+    ):
+        with pytest.raises(ObjectError) as exc_info:
+            read_object(repo, sha)
+
+    assert "Failed to read/decompress object" in str(exc_info.value)
+
+    # State of repo remains fully intact
+    fsck = run_git_fsck(repo)
+    assert fsck.returncode == 0
+
+
+def test_read_fault_injection_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    DD Section 6.1: Inject OSError when reading a reference.
+    Verify controlled RefError is raised and repository is unmodified.
+    """
+    repo = tmp_path / "repo"
+    InitCommand.run(argparse.Namespace(directory=str(repo)))
+    (repo / "file.txt").write_text("hello\n")
+    monkeypatch.chdir(repo)
+
+    AddCommand.run(argparse.Namespace(paths=["."]))
+    CommitCommand.run(
+        argparse.Namespace(
+            message="Commit",
+            author="User <user@example.com>",
+            date="1700000000 +0000",
+        )
+    )
+
+    with SyscallFaultInjector(
+        repo,
+        fail_on_pattern="refs/heads/main",
+        error_to_raise=OSError(errno.EIO, "Read error on ref file"),
+        track_reads=True,
+    ):
+        with pytest.raises(RefError):
+            get_head(repo)
+
+    # Ensure git fsck is clean
+    fsck = run_git_fsck(repo)
+    assert fsck.returncode == 0

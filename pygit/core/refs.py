@@ -4,6 +4,7 @@ Handles HEAD resolution, atomic ref updates via LockFile, and independent user i
 """
 
 import configparser
+import os
 from pathlib import Path
 import re
 import time
@@ -27,6 +28,24 @@ class IdentityError(RefError):
 class ConcurrencyError(RefError):
     """Raised when a ref was modified concurrently between read and lock acquisition."""
     pass
+
+
+def _read_ref_file(path: Path) -> str:
+    """Read a reference file using low-level POSIX syscalls, wrapping OSError in RefError."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+        try:
+            chunks = []
+            while True:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            return b"".join(chunks).decode("utf-8").strip()
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise RefError(f"Failed to read ref file at {path}: {e}") from e
 
 
 def resolve_identity(
@@ -128,7 +147,7 @@ def get_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
     if not head_file.is_file():
         raise RefError(f"HEAD file not found at {head_file}")
 
-    head_content = head_file.read_text(encoding="utf-8").strip()
+    head_content = _read_ref_file(head_file)
 
     if head_content.startswith("ref:"):
         ref_path_str = head_content[4:].strip()
@@ -139,7 +158,7 @@ def get_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
 
         ref_target = repo_root / ".pygit" / Path(ref_path_str)
         if ref_target.is_file():
-            commit_sha = ref_target.read_text(encoding="utf-8").strip()
+            commit_sha = _read_ref_file(ref_target)
             return branch_name, commit_sha
         else:
             # Unborn branch (no commits yet)
@@ -174,7 +193,7 @@ def update_head(
                 raise ConcurrencyError(
                     f"Expected ref {ref_path_str} to be {expected_old_sha}, but it does not exist"
                 )
-            current_sha = ref_target.read_text(encoding="utf-8").strip()
+            current_sha = _read_ref_file(ref_target)
             if current_sha != expected_old_sha:
                 raise ConcurrencyError(
                     f"Ref {ref_path_str} was concurrently modified from {expected_old_sha} to {current_sha}"
@@ -182,7 +201,7 @@ def update_head(
         else:
             # Unborn branch: ref must NOT exist yet
             if ref_target.is_file():
-                current_sha = ref_target.read_text(encoding="utf-8").strip()
+                current_sha = _read_ref_file(ref_target)
                 raise ConcurrencyError(
                     f"Expected unborn branch {ref_path_str}, but ref already exists at {current_sha}"
                 )
@@ -219,12 +238,12 @@ def resolve_ref(repo_root: Path, ref_name: str) -> Optional[str]:
     # Check direct relative path
     direct_target = repo_root / ".pygit" / ref_name
     if direct_target.is_file():
-        return direct_target.read_text(encoding="utf-8").strip()
+        return _read_ref_file(direct_target)
 
     # Check branch name
     branch_target = repo_root / ".pygit" / "refs" / "heads" / ref_name
     if branch_target.is_file():
-        return branch_target.read_text(encoding="utf-8").strip()
+        return _read_ref_file(branch_target)
 
     # Check if raw 40-hex SHA
     if len(ref_name) == 40 and all(c in "0123456789abcdefABCDEF" for c in ref_name):

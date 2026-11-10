@@ -122,8 +122,17 @@ def read_object(repo_dir: Path, sha1: str) -> Tuple[str, bytes]:
         raise ObjectNotFoundError(f"Object {sha1} not found at {obj_path}")
 
     try:
-        with open(obj_path, "rb") as f:
-            compressed = f.read()
+        fd = os.open(str(obj_path), os.O_RDONLY)
+        try:
+            chunks = []
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            compressed = b"".join(chunks)
+        finally:
+            os.close(fd)
         payload = zlib.decompress(compressed)
     except Exception as exc:
         raise CorruptObjectError(f"Failed to read/decompress object {sha1}: {exc}") from exc
