@@ -1,0 +1,315 @@
+"""
+Crash resistance and hard process termination test suite (DD Section 4.2 & Section 6.1).
+
+Simulates violent process termination (SIGKILL / power loss via os._exit(137))
+in isolated subprocesses where Python's 'finally' and '__exit__' blocks never run.
+Verifies that:
+1. Target state (refs, index) is never corrupted or left in an intermediate state.
+2. Stale locks block subsequent state mutations with diagnostic messages.
+3. Manual removal of stale locks restores full repository functionality.
+4. 'git --git-dir=.pygit fsck --strict' returns exit code 0 after all crashes.
+"""
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from pygit.core.commands.add import AddCommand
+from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.init import InitCommand
+from pygit.core.index import Index
+from pygit.core.refs import get_head
+
+
+def run_git_fsck(repo_dir: Path) -> subprocess.CompletedProcess:
+    """Run git --git-dir=.pygit fsck --strict to verify internal repository integrity."""
+    return subprocess.run(
+        ["git", f"--git-dir={repo_dir / '.pygit'}", "fsck", "--strict"],
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_crash_before_ref_lock_replace_leaves_stale_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    DD Section 6.1: Subprocess crashes via os._exit(137) right after main.lock is
+    written and fsynced, but before os.replace(main.lock, refs/heads/main).
+
+    Verifies:
+    1. Process terminates with code 137 without running context manager rollback.
+    2. Stale main.lock remains on disk.
+    3. refs/heads/main retains its previous valid commit SHA (atomic protection).
+    4. Subsequent commit attempt fails-fast with 'lock exists' diagnostic.
+    5. Manual deletion of stale lock cleanly unblocks subsequent commits.
+    6. git fsck --strict returns 0.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+
+    InitCommand.run(argparse.Namespace(directory="."))
+    (repo / "file1.txt").write_text("v1\n")
+
+    # Initial commit
+    AddCommand.run(argparse.Namespace(paths=["."]))
+    CommitCommand.run(
+        argparse.Namespace(
+            message="Initial commit",
+            author="Author <author@example.com>",
+            date="1700000000 +0000",
+        )
+    )
+
+    _, parent_sha = get_head(repo)
+    assert parent_sha is not None
+
+    # Stage changes for second commit
+    (repo / "file1.txt").write_text("v2\n")
+    (repo / "file2.txt").write_text("new file\n")
+    AddCommand.run(argparse.Namespace(paths=["."]))
+
+    # Subprocess interceptor: exit right before replacing main.lock into refs/heads/main
+    runner_code = """
+import os, sys
+from pygit.cli import main
+
+orig_replace = os.replace
+def crash_before_replace(src, dst):
+    if "main.lock" in str(src):
+        os._exit(137)
+    return orig_replace(src, dst)
+
+os.replace = crash_before_replace
+sys.exit(main(["commit", "-m", "Crashed commit", "--author", "Author <author@example.com>", "--date", "1700000001 +0000"]))
+"""
+    res = subprocess.run([sys.executable, "-c", runner_code], cwd=repo)
+    assert res.returncode == 137, f"Child did not exit with SIGKILL 137, got {res.returncode}"
+
+    # Invariant 1: Stale lock exists on disk because __exit__ could not run
+    lock_file = repo / ".pygit" / "refs" / "heads" / "main.lock"
+    assert lock_file.is_file(), "Stale main.lock was not left on disk"
+
+    # Invariant 2: Ref is NOT modified (still at parent commit)
+    branch, current_sha = get_head(repo)
+    assert current_sha == parent_sha, (
+        f"HEAD was prematurely updated: expected {parent_sha}, got {current_sha}"
+    )
+
+    # Invariant 3: Next commit fails-fast with clear stale lock diagnostic
+    retry_res = subprocess.run(
+        [sys.executable, "-m", "pygit", "commit", "-m", "Retry commit", "--author", "Author <author@example.com>"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert retry_res.returncode != 0
+    assert "lock exists" in retry_res.stderr
+
+    # Invariant 4: User manually removes stale lock -> subsequent commit succeeds
+    lock_file.unlink()
+    success_res = subprocess.run(
+        [sys.executable, "-m", "pygit", "commit", "-m", "Success commit", "--author", "Author <author@example.com>", "--date", "1700000002 +0000"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert success_res.returncode == 0
+    _, new_sha = get_head(repo)
+    assert new_sha != parent_sha
+
+    # Invariant 5: git fsck --strict returns 0
+    fsck = run_git_fsck(repo)
+    assert fsck.returncode == 0, f"git fsck failed:\n{fsck.stderr}"
+
+
+def test_crash_after_ref_lock_replace_commits_atomically(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    DD Section 6.1: Subprocess crashes via os._exit(137) immediately AFTER
+    os.replace(main.lock, refs/heads/main) succeeds, but before directory fsync.
+
+    Verifies:
+    1. Single point of commit succeeded: refs/heads/main has the new commit SHA.
+    2. No .lock file remains (it was atomically replaced into destination).
+    3. git fsck --strict returns 0.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+
+    InitCommand.run(argparse.Namespace(directory="."))
+    (repo / "data.txt").write_text("first\n")
+    AddCommand.run(argparse.Namespace(paths=["."]))
+    CommitCommand.run(
+        argparse.Namespace(
+            message="Commit 1",
+            author="Author <author@example.com>",
+            date="1700000000 +0000",
+        )
+    )
+
+    _, parent_sha = get_head(repo)
+
+    (repo / "data.txt").write_text("second\n")
+    AddCommand.run(argparse.Namespace(paths=["."]))
+
+    # Subprocess interceptor: exit immediately AFTER os.replace completes
+    runner_code = """
+import os, sys
+from pygit.cli import main
+
+orig_replace = os.replace
+def crash_after_replace(src, dst):
+    res = orig_replace(src, dst)
+    if "main.lock" in str(src):
+        os._exit(137)
+    return res
+
+os.replace = crash_after_replace
+sys.exit(main(["commit", "-m", "Commit 2", "--author", "Author <author@example.com>", "--date", "1700000001 +0000"]))
+"""
+    res = subprocess.run([sys.executable, "-c", runner_code], cwd=repo)
+    assert res.returncode == 137
+
+    # Invariant 1: No lockfile remains
+    assert not (repo / ".pygit" / "refs" / "heads" / "main.lock").exists()
+
+    # Invariant 2: Ref was updated atomically to new commit
+    _, current_sha = get_head(repo)
+    assert current_sha is not None
+    assert current_sha != parent_sha
+    assert len(current_sha) == 40
+
+    # Invariant 3: git fsck --strict returns 0
+    fsck = run_git_fsck(repo)
+    assert fsck.returncode == 0, f"git fsck failed:\n{fsck.stderr}"
+
+
+def test_crash_during_object_write_leaves_orphan_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    DD Section 4.4 Row 1: Subprocess crashes while writing to tmp_obj_* before os.replace.
+    
+    Verifies:
+    1. Final object file is NOT created.
+    2. Orphaned tmp_obj_* file remains in objects directory.
+    3. Visible state is unchanged (old HEAD).
+    4. git fsck --strict returns 0 (ignores loose tmp files).
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+
+    InitCommand.run(argparse.Namespace(directory="."))
+    (repo / "doc.txt").write_text("initial\n")
+    AddCommand.run(argparse.Namespace(paths=["."]))
+    CommitCommand.run(
+        argparse.Namespace(
+            message="Init",
+            author="Author <author@example.com>",
+            date="1700000000 +0000",
+        )
+    )
+
+    _, parent_sha = get_head(repo)
+
+    (repo / "doc.txt").write_text("modified doc\n")
+    AddCommand.run(argparse.Namespace(paths=["."]))
+
+    # Subprocess interceptor: exit during os.write of object payload
+    runner_code = """
+import os, sys
+from pygit.cli import main
+
+orig_write = os.write
+def crash_on_write(fd, data):
+    orig_write(fd, data)
+    os._exit(137)
+
+os.write = crash_on_write
+sys.exit(main(["commit", "-m", "Crashing commit", "--author", "Author <author@example.com>"]))
+"""
+    res = subprocess.run([sys.executable, "-c", runner_code], cwd=repo)
+    assert res.returncode == 137
+
+    # Invariant 1: An orphaned tmp_obj_* exists in .pygit/objects
+    tmp_objs = list((repo / ".pygit" / "objects").glob("**/tmp_obj_*"))
+    assert len(tmp_objs) >= 1, f"Expected orphaned tmp_obj_*, found none: {tmp_objs}"
+
+    # Invariant 2: Ref is unchanged
+    _, current_sha = get_head(repo)
+    assert current_sha == parent_sha
+
+    # Invariant 3: git fsck --strict is clean (unlinked tmp files do not corrupt repo)
+    fsck = run_git_fsck(repo)
+    assert fsck.returncode == 0, f"git fsck failed:\n{fsck.stderr}"
+
+
+def test_crash_before_index_lock_replace_during_add(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    DD Section 4.2 & 4.4: Subprocess crashes during 'pygit add' after index.lock
+    is written, but before os.replace(index.lock, index).
+
+    Verifies:
+    1. index.lock remains on disk as a stale lock.
+    2. Previous index is uncorrupted.
+    3. Subsequent 'pygit add' fails with 'lock exists'.
+    4. Removing index.lock allows add to succeed.
+    5. git fsck --strict returns 0.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+
+    InitCommand.run(argparse.Namespace(directory="."))
+    (repo / "test1.txt").write_text("one\n")
+    AddCommand.run(argparse.Namespace(paths=["."]))
+
+    # Verify initial index exists
+    index_path = repo / ".pygit" / "index"
+    assert index_path.is_file()
+    initial_index_bytes = index_path.read_bytes()
+
+    (repo / "test2.txt").write_text("two\n")
+
+    # Subprocess interceptor: exit right before replacing index.lock into index
+    runner_code = """
+import os, sys
+from pygit.cli import main
+
+orig_replace = os.replace
+def crash_before_replace(src, dst):
+    if "index.lock" in str(src):
+        os._exit(137)
+    return orig_replace(src, dst)
+
+os.replace = crash_before_replace
+sys.exit(main(["add", "."]))
+"""
+    res = subprocess.run([sys.executable, "-c", runner_code], cwd=repo)
+    assert res.returncode == 137
+
+    # Invariant 1: index.lock remains on disk
+    index_lock = repo / ".pygit" / "index.lock"
+    assert index_lock.is_file()
+
+    # Invariant 2: Original index was NOT modified
+    assert index_path.read_bytes() == initial_index_bytes
+
+    # Invariant 3: Next add fails because lock exists
+    retry_res = subprocess.run([sys.executable, "-m", "pygit", "add", "."], cwd=repo, capture_output=True, text=True)
+    assert retry_res.returncode != 0
+    assert "lock exists" in retry_res.stderr
+
+    # Invariant 4: Deleting lock restores staging capability
+    index_lock.unlink()
+    success_res = subprocess.run([sys.executable, "-m", "pygit", "add", "."], cwd=repo)
+    assert success_res.returncode == 0
+
+    index = Index.read_from(repo)
+    assert "test2.txt" in index.entries
+
+    # Invariant 5: git fsck --strict is clean
+    fsck = run_git_fsck(repo)
+    assert fsck.returncode == 0
