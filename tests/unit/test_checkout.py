@@ -1,0 +1,424 @@
+"""
+Unit tests for PyGit checkout engine and command (DD Section 4.4 & 7 M4).
+"""
+
+import argparse
+import os
+from pathlib import Path
+import stat
+import pytest
+
+from pygit.core.branch import create_branch
+from pygit.core.checkout import CheckoutConflictError, checkout
+from pygit.core.commands.add import AddCommand
+from pygit.core.commands.checkout import CheckoutCommand
+from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.init import InitCommand
+from pygit.core.index import Index
+from pygit.core.refs import RefError, get_head, resolve_ref
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch) -> Path:
+    """Initialize a clean PyGit repository with user config for testing."""
+    monkeypatch.chdir(tmp_path)
+    InitCommand.run(argparse.Namespace(directory="."))
+    cfg = tmp_path / ".pygit" / "config"
+    cfg.write_text("[user]\n  name = Tester\n  email = test@example.com\n", encoding="utf-8")
+    return tmp_path
+
+
+def _commit(repo: Path, message: str) -> str:
+    """Helper to stage all files and commit."""
+    # Find all files except .pygit
+    files = []
+    for root, _, filenames in os.walk(repo):
+        if ".pygit" in root:
+            continue
+        for f in filenames:
+            rel = Path(root, f).relative_to(repo).as_posix()
+            files.append(rel)
+    if files:
+        AddCommand.run(argparse.Namespace(paths=files))
+    CommitCommand.run(argparse.Namespace(message=message, author=None, date=None))
+    _, commit_sha = get_head(repo)
+    assert commit_sha is not None
+    return commit_sha
+
+
+def test_checkout_switch_branch_success(repo: Path):
+    """Switching branches updates working tree files, index, and HEAD."""
+    # Commit 1 on main
+    (repo / "file_a.txt").write_text("content A", encoding="utf-8")
+    c1 = _commit(repo, "commit 1 on main")
+
+    # Create and checkout feature branch
+    res = checkout(repo, "feature", create_branch_flag=True)
+    assert res.branch_name == "feature"
+    assert res.is_new_branch is True
+    branch, head_sha = get_head(repo)
+    assert branch == "feature"
+    assert head_sha == c1
+
+    # Add file_b.txt on feature branch
+    (repo / "file_b.txt").write_text("content B", encoding="utf-8")
+    c2 = _commit(repo, "commit 2 on feature")
+    assert (repo / "file_b.txt").is_file()
+
+    # Switch back to main
+    res_main = checkout(repo, "main")
+    assert res_main.branch_name == "main"
+    assert not (repo / "file_b.txt").exists()
+    assert (repo / "file_a.txt").read_text(encoding="utf-8") == "content A"
+
+    idx = Index.read_from(repo)
+    assert "file_a.txt" in idx.entries
+    assert "file_b.txt" not in idx.entries
+
+    # Switch back to feature
+    res_feat = checkout(repo, "feature")
+    assert res_feat.branch_name == "feature"
+    assert (repo / "file_b.txt").read_text(encoding="utf-8") == "content B"
+    idx = Index.read_from(repo)
+    assert "file_b.txt" in idx.entries
+
+
+def test_checkout_new_branch_flag_b(repo: Path):
+    """Creating and switching to a new branch via -b."""
+    (repo / "f.txt").write_text("initial", encoding="utf-8")
+    c1 = _commit(repo, "initial commit")
+
+    res = checkout(repo, "topic", create_branch_flag=True)
+    assert res.branch_name == "topic"
+    assert res.is_new_branch is True
+
+    branch, head_sha = get_head(repo)
+    assert branch == "topic"
+    assert head_sha == c1
+
+
+def test_checkout_new_branch_with_start_point(repo: Path):
+    """Creating new branch pointing to an explicit start point."""
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    c1 = _commit(repo, "first commit")
+
+    (repo / "f.txt").write_text("v2", encoding="utf-8")
+    c2 = _commit(repo, "second commit")
+
+    res = checkout(repo, "from-c1", start_point=c1, create_branch_flag=True)
+    assert res.target_commit_sha == c1
+    assert (repo / "f.txt").read_text(encoding="utf-8") == "v1"
+
+
+def test_checkout_new_branch_already_exists_fails_without_force(repo: Path):
+    """Cannot create branch that already exists unless force is True."""
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    _commit(repo, "c1")
+    create_branch(repo, "existing-branch")
+
+    with pytest.raises(RefError, match="already exists"):
+        checkout(repo, "existing-branch", create_branch_flag=True, force=False)
+
+    # With force=True, it succeeds
+    res = checkout(repo, "existing-branch", create_branch_flag=True, force=True)
+    assert res.branch_name == "existing-branch"
+
+
+def test_checkout_detached_head(repo: Path):
+    """Checking out a commit SHA directly puts repository into detached HEAD state."""
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    c1 = _commit(repo, "commit 1")
+
+    (repo / "f.txt").write_text("v2", encoding="utf-8")
+    c2 = _commit(repo, "commit 2")
+
+    res = checkout(repo, c1)
+    assert res.is_detached is True
+    assert res.branch_name is None
+    assert res.target_commit_sha == c1
+
+    branch, head_sha = get_head(repo)
+    assert branch is None
+    assert head_sha == c1
+    assert (repo / "f.txt").read_text(encoding="utf-8") == "v1"
+
+
+def test_checkout_already_on_branch(repo: Path):
+    """Checking out the currently active branch is a no-op."""
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    _commit(repo, "c1")
+
+    res = checkout(repo, "main")
+    assert res.already_on_branch is True
+    assert res.files_updated == 0
+    assert res.files_removed == 0
+
+
+def test_checkout_untracked_conflict_aborts(repo: Path):
+    """Untracked file that would be overwritten by target checkout causes abort."""
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    _commit(repo, "c1 on main")
+
+    checkout(repo, "feat", create_branch_flag=True)
+    (repo / "extra.txt").write_text("feat extra", encoding="utf-8")
+    _commit(repo, "c2 on feat")
+
+    checkout(repo, "main")
+
+    # Create untracked extra.txt in working tree
+    (repo / "extra.txt").write_text("untracked collision", encoding="utf-8")
+
+    with pytest.raises(CheckoutConflictError) as exc_info:
+        checkout(repo, "feat", force=False)
+
+    assert "untracked working tree files would be overwritten" in str(exc_info.value)
+    assert "extra.txt" in str(exc_info.value)
+
+    # Ensure working tree file was not overwritten
+    assert (repo / "extra.txt").read_text(encoding="utf-8") == "untracked collision"
+    branch, _ = get_head(repo)
+    assert branch == "main"
+
+
+def test_checkout_dirty_conflict_aborts(repo: Path):
+    """Tracked file with local modifications that differ in target causes abort."""
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    _commit(repo, "c1 on main")
+
+    checkout(repo, "feat", create_branch_flag=True)
+    (repo / "f.txt").write_text("v2 on feat", encoding="utf-8")
+    _commit(repo, "c2 on feat")
+
+    checkout(repo, "main")
+
+    # Dirty local change
+    (repo / "f.txt").write_text("local uncommitted changes", encoding="utf-8")
+
+    with pytest.raises(CheckoutConflictError) as exc_info:
+        checkout(repo, "feat", force=False)
+
+    assert "Your local changes to the following files would be overwritten" in str(exc_info.value)
+    assert "f.txt" in str(exc_info.value)
+    assert (repo / "f.txt").read_text(encoding="utf-8") == "local uncommitted changes"
+    branch, _ = get_head(repo)
+    assert branch == "main"
+
+
+def test_checkout_deleted_file_conflict_aborts(repo: Path):
+    """Tracked file with local changes that is deleted in target branch causes abort."""
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    (repo / "to_delete.txt").write_text("orig", encoding="utf-8")
+    _commit(repo, "c1 on main")
+
+    checkout(repo, "feat", create_branch_flag=True)
+    (repo / "to_delete.txt").unlink()
+    # Stage deletion
+    AddCommand.run(argparse.Namespace(paths=["to_delete.txt"]))
+    CommitCommand.run(argparse.Namespace(message="c2 delete", author=None, date=None))
+
+    checkout(repo, "main")
+    # Modify to_delete.txt locally
+    (repo / "to_delete.txt").write_text("modified locally", encoding="utf-8")
+
+    with pytest.raises(CheckoutConflictError) as exc_info:
+        checkout(repo, "feat", force=False)
+
+    assert "Your local changes to the following files would be overwritten" in str(exc_info.value)
+    assert (repo / "to_delete.txt").is_file()
+    assert (repo / "to_delete.txt").read_text(encoding="utf-8") == "modified locally"
+
+
+def test_checkout_force_overwrites_conflicts(repo: Path):
+    """--force overrides both untracked and dirty conflicts."""
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    _commit(repo, "c1 on main")
+
+    checkout(repo, "feat", create_branch_flag=True)
+    (repo / "f.txt").write_text("v2 on feat", encoding="utf-8")
+    (repo / "untracked.txt").write_text("from feat", encoding="utf-8")
+    _commit(repo, "c2 on feat")
+
+    checkout(repo, "main")
+
+    # Dirty file and untracked file
+    (repo / "f.txt").write_text("dirty content", encoding="utf-8")
+    (repo / "untracked.txt").write_text("untracked collision", encoding="utf-8")
+
+    res = checkout(repo, "feat", force=True)
+    assert res.branch_name == "feat"
+    assert (repo / "f.txt").read_text(encoding="utf-8") == "v2 on feat"
+    assert (repo / "untracked.txt").read_text(encoding="utf-8") == "from feat"
+
+    idx = Index.read_from(repo)
+    assert "f.txt" in idx.entries
+    assert "untracked.txt" in idx.entries
+
+
+def test_checkout_untracked_non_conflicting_preserved(repo: Path):
+    """Untracked files not present in the target tree are preserved on disk."""
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    _commit(repo, "c1 on main")
+
+    checkout(repo, "feat", create_branch_flag=True)
+    (repo / "other.txt").write_text("other", encoding="utf-8")
+    _commit(repo, "c2 on feat")
+
+    checkout(repo, "main")
+    (repo / "notes.txt").write_text("my notes", encoding="utf-8")
+
+    checkout(repo, "feat")
+    assert (repo / "notes.txt").is_file()
+    assert (repo / "notes.txt").read_text(encoding="utf-8") == "my notes"
+
+
+def test_checkout_preserves_dirty_when_file_unchanged(repo: Path):
+    """Local modifications are kept if file is identical between source and target."""
+    (repo / "common.txt").write_text("common base", encoding="utf-8")
+    _commit(repo, "c1 base")
+
+    checkout(repo, "feat", create_branch_flag=True)
+    (repo / "feat_only.txt").write_text("feat only", encoding="utf-8")
+    _commit(repo, "c2 feat")
+
+    checkout(repo, "main")
+    # Dirty common.txt
+    (repo / "common.txt").write_text("dirty local edit", encoding="utf-8")
+
+    # Checkout feat should succeed and carry over dirty local edit
+    checkout(repo, "feat", force=False)
+    branch, _ = get_head(repo)
+    assert branch == "feat"
+    assert (repo / "common.txt").read_text(encoding="utf-8") == "dirty local edit"
+
+
+def test_checkout_cleans_empty_parent_directories(repo: Path):
+    """Removing files during checkout prunes empty parent directories."""
+    deep_file = repo / "src" / "deep" / "nested" / "mod.py"
+    deep_file.parent.mkdir(parents=True, exist_ok=True)
+    deep_file.write_text("print('hello')", encoding="utf-8")
+    _commit(repo, "add nested file")
+
+    checkout(repo, "empty-branch", create_branch_flag=True)
+    deep_file.unlink()
+    AddCommand.run(argparse.Namespace(paths=["src/deep/nested/mod.py"]))
+    CommitCommand.run(argparse.Namespace(message="remove nested", author=None, date=None))
+
+    # Switch to main: nested directories exist
+    checkout(repo, "main")
+    assert deep_file.is_file()
+
+    # Switch to empty-branch: nested directories should be deleted
+    checkout(repo, "empty-branch")
+    assert not deep_file.exists()
+    assert not (repo / "src" / "deep" / "nested").exists()
+    assert not (repo / "src" / "deep").exists()
+    assert not (repo / "src").exists()
+
+
+def test_checkout_preserves_executable_mode(repo: Path):
+    """Executable permissions (0o755) are restored on checkout."""
+    script = repo / "build.sh"
+    script.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    script.chmod(0o755)
+    _commit(repo, "add executable script")
+
+    checkout(repo, "feat", create_branch_flag=True)
+    script.write_text("#!/bin/sh\necho updated\n", encoding="utf-8")
+    _commit(repo, "update script")
+
+    checkout(repo, "main")
+    assert (repo / "build.sh").read_text(encoding="utf-8") == "#!/bin/sh\necho ok\n"
+    mode = os.stat(repo / "build.sh").st_mode
+    assert bool(mode & stat.S_IXUSR)
+
+    checkout(repo, "feat")
+    assert (repo / "build.sh").read_text(encoding="utf-8") == "#!/bin/sh\necho updated\n"
+    mode = os.stat(repo / "build.sh").st_mode
+    assert bool(mode & stat.S_IXUSR)
+
+
+def test_checkout_index_stat_cache_freshness(repo: Path):
+    """Index built by checkout contains accurate stat information."""
+    (repo / "file1.txt").write_text("f1", encoding="utf-8")
+    _commit(repo, "c1")
+
+    checkout(repo, "feat", create_branch_flag=True)
+    (repo / "file2.txt").write_text("f2", encoding="utf-8")
+    _commit(repo, "c2")
+
+    checkout(repo, "main")
+    idx = Index.read_from(repo)
+    entry = idx.get("file1.txt")
+    assert entry is not None
+
+    stat_res = os.lstat(repo / "file1.txt")
+    assert entry.file_size == stat_res.st_size
+    assert entry.mtime_s == int(stat_res.st_mtime) & 0xFFFFFFFF
+
+
+def test_checkout_invalid_target_error(repo: Path):
+    """Checking out a non-existent branch or ref raises RefError."""
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    _commit(repo, "c1")
+
+    with pytest.raises(RefError, match="did not match any file"):
+        checkout(repo, "nonexistent-branch")
+
+
+def test_checkout_cli_command_run(repo: Path, monkeypatch, capsys):
+    """CheckoutCommand.run handles CLI flags and exit codes."""
+    monkeypatch.chdir(repo)
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    _commit(repo, "c1")
+
+    # 1. checkout -b new-branch
+    ret = CheckoutCommand.run(
+        argparse.Namespace(
+            target="new-branch",
+            start_point=None,
+            branch=True,
+            force=False,
+        )
+    )
+    assert ret == 0
+    captured = capsys.readouterr()
+    assert "Switched to a new branch 'new-branch'" in captured.err
+
+    # 2. checkout main
+    ret = CheckoutCommand.run(
+        argparse.Namespace(
+            target="main",
+            start_point=None,
+            branch=False,
+            force=False,
+        )
+    )
+    assert ret == 0
+    captured = capsys.readouterr()
+    assert "Switched to branch 'main'" in captured.err
+
+    # 3. checkout main again (already on main)
+    ret = CheckoutCommand.run(
+        argparse.Namespace(
+            target="main",
+            start_point=None,
+            branch=False,
+            force=False,
+        )
+    )
+    assert ret == 0
+    captured = capsys.readouterr()
+    assert "Already on 'main'" in captured.err
+
+    # 4. checkout nonexistent
+    ret = CheckoutCommand.run(
+        argparse.Namespace(
+            target="ghost-branch",
+            start_point=None,
+            branch=False,
+            force=False,
+        )
+    )
+    assert ret == 1
+    captured = capsys.readouterr()
+    assert "error: pathspec 'ghost-branch' did not match" in captured.err

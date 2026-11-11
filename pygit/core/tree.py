@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 from pygit.core.index import Index
-from pygit.storage.objects import write_object
+from pygit.storage.objects import read_object, write_object
 
 
 @dataclass
@@ -126,3 +126,37 @@ def build_tree_from_index(repo_root: Path, index: Index) -> str:
         return write_object(repo_root, "tree", tree_bytes)
 
     return write_node(root_node)
+
+
+def flatten_tree(
+    repo_root: Path,
+    tree_sha: str,
+    prefix: str = "",
+) -> Dict[str, Tuple[int, str]]:
+    """
+    Recursively traverse a Git tree object and return a flat dictionary mapping:
+        relative_path -> (mode, blob_sha)
+    for all non-directory entries (blobs, symlinks, executables).
+
+    Inverse of build_tree_from_index (DD Section 3.4).
+    """
+    if not tree_sha:
+        return {}
+
+    obj_type, data = read_object(repo_root, tree_sha)
+    if obj_type != "tree":
+        raise ValueError(f"Object {tree_sha} is a {obj_type}, expected tree")
+
+    entries = parse_tree(data)
+    result: Dict[str, Tuple[int, str]] = {}
+
+    for entry in entries:
+        current_path = f"{prefix}{entry.name}"
+        if entry.is_dir:
+            sub_entries = flatten_tree(repo_root, entry.sha1, prefix=f"{current_path}/")
+            result.update(sub_entries)
+        else:
+            result[current_path] = (entry.mode, entry.sha1)
+
+    return result
+

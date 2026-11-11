@@ -1,5 +1,15 @@
+"""
+CLI checkout command implementation (DD Section 2.3 & 7 M4).
+"""
+
 import argparse
+from pathlib import Path
+import sys
+
+from pygit.core.checkout import CheckoutConflictError, checkout
 from pygit.core.commands.base import BaseCommand
+from pygit.core.refs import RefError
+from pygit.core.worktree import WorktreeError, find_repo_root
 
 
 class CheckoutCommand(BaseCommand):
@@ -11,7 +21,13 @@ class CheckoutCommand(BaseCommand):
     def register_arguments(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             "target",
-            help="Branch name or commit SHA to checkout",
+            help="Branch name or commit SHA to checkout (or new branch name if -b is set)",
+        )
+        parser.add_argument(
+            "start_point",
+            nargs="?",
+            default=None,
+            help="Commit or branch to start the new branch from (used with -b)",
         )
         parser.add_argument(
             "-b", "--branch",
@@ -26,4 +42,38 @@ class CheckoutCommand(BaseCommand):
 
     @classmethod
     def run(cls, args: argparse.Namespace) -> int:
-        raise NotImplementedError(f"'{cls.name}' command is not implemented yet")
+        try:
+            repo_root = find_repo_root()
+        except WorktreeError as e:
+            print(str(e), file=sys.stderr)
+            return 128
+
+        try:
+            result = checkout(
+                repo_root=repo_root,
+                target=args.target,
+                start_point=args.start_point,
+                create_branch_flag=args.branch,
+                force=args.force,
+            )
+        except (CheckoutConflictError, RefError) as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        except Exception as e:
+            print(f"fatal: {e}", file=sys.stderr)
+            return 1
+
+        if result.already_on_branch:
+            print(f"Already on '{result.branch_name}'", file=sys.stderr)
+        elif result.is_new_branch:
+            print(f"Switched to a new branch '{result.branch_name}'", file=sys.stderr)
+        elif result.branch_name is not None:
+            print(f"Switched to branch '{result.branch_name}'", file=sys.stderr)
+        else:
+            # Detached HEAD
+            short_sha = result.target_commit_sha[:7]
+            print(f"Note: switching to '{result.target_commit_sha}'.\n", file=sys.stderr)
+            print("You are in 'detached HEAD' state.\n", file=sys.stderr)
+            print(f"HEAD is now at {short_sha}", file=sys.stderr)
+
+        return 0
