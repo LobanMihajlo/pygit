@@ -18,16 +18,6 @@ from pygit.core.index import Index
 from pygit.core.refs import RefError, get_head, resolve_ref
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch) -> Path:
-    """Initialize a clean PyGit repository with user config for testing."""
-    monkeypatch.chdir(tmp_path)
-    InitCommand.run(argparse.Namespace(directory="."))
-    cfg = tmp_path / ".pygit" / "config"
-    cfg.write_text("[user]\n  name = Tester\n  email = test@example.com\n", encoding="utf-8")
-    return tmp_path
-
-
 def _commit(repo: Path, message: str) -> str:
     """Helper to stage all files and commit."""
     # Find all files except .pygit
@@ -40,7 +30,7 @@ def _commit(repo: Path, message: str) -> str:
             files.append(rel)
     if files:
         AddCommand.run(argparse.Namespace(paths=files))
-    CommitCommand.run(argparse.Namespace(message=message, author=None, date=None))
+    CommitCommand.run(argparse.Namespace(message=message, author="Tester <test@example.com>", date=None))
     _, commit_sha = get_head(repo)
     assert commit_sha is not None
     return commit_sha
@@ -214,7 +204,7 @@ def test_checkout_deleted_file_conflict_aborts(repo: Path):
     (repo / "to_delete.txt").unlink()
     # Stage deletion
     AddCommand.run(argparse.Namespace(paths=["to_delete.txt"]))
-    CommitCommand.run(argparse.Namespace(message="c2 delete", author=None, date=None))
+    CommitCommand.run(argparse.Namespace(message="c2 delete", author="Tester <test@example.com>", date=None))
 
     checkout(repo, "main")
     # Modify to_delete.txt locally
@@ -301,7 +291,7 @@ def test_checkout_cleans_empty_parent_directories(repo: Path):
     checkout(repo, "empty-branch", create_branch_flag=True)
     deep_file.unlink()
     AddCommand.run(argparse.Namespace(paths=["src/deep/nested/mod.py"]))
-    CommitCommand.run(argparse.Namespace(message="remove nested", author=None, date=None))
+    CommitCommand.run(argparse.Namespace(message="remove nested", author="Tester <test@example.com>", date=None))
 
     # Switch to main: nested directories exist
     checkout(repo, "main")

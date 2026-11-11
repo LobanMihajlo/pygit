@@ -15,32 +15,22 @@ from pygit.core.index import Index, IndexEntry
 from pygit.storage.objects import write_object
 
 
-@pytest.fixture
-def temp_repo():
-    temp_dir = tempfile.mkdtemp()
-    repo_path = Path(temp_dir)
-    res = main(["init", str(repo_path)])
-    assert res == 0
-    yield repo_path
-    shutil.rmtree(temp_dir, ignore_errors=True)
-
-
-def test_native_git_ls_files_stage_reads_pygit_index(temp_repo: Path):
+def test_native_git_ls_files_stage_reads_pygit_index(repo: Path):
     """
     DD Section 3.5.2 Level 2:
     Verify that native Git reads our generated index v2 file via 'git ls-files --stage'.
     """
-    pygit_dir = str(temp_repo / ".pygit")
+    pygit_dir = str(repo / ".pygit")
 
     # 1. Create blobs in object store
     content1 = b"regular file content\n"
-    sha1 = write_object(temp_repo, "blob", content1)
+    sha1 = write_object(repo, "blob", content1)
 
     content2 = b"#!/bin/sh\necho running\n"
-    sha2 = write_object(temp_repo, "blob", content2)
+    sha2 = write_object(repo, "blob", content2)
 
     content3 = b"nested module code\n"
-    sha3 = write_object(temp_repo, "blob", content3)
+    sha3 = write_object(repo, "blob", content3)
 
     # 2. Create index entries
     idx = Index()
@@ -97,7 +87,7 @@ def test_native_git_ls_files_stage_reads_pygit_index(temp_repo: Path):
     )
 
     # 3. Write index to .pygit/index
-    idx.write_to(temp_repo)
+    idx.write_to(repo)
 
     # 4. Invoke native Git command: git --git-dir=.pygit ls-files --stage
     res = subprocess.run(

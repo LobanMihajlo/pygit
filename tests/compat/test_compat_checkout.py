@@ -17,35 +17,6 @@ from pygit.core.commands.init import InitCommand
 from pygit.core.refs import get_head
 
 
-@pytest.fixture
-def compat_repo(tmp_path: Path, monkeypatch) -> Path:
-    """Initialize a PyGit repo configured for both PyGit and native Git."""
-    monkeypatch.chdir(tmp_path)
-    InitCommand.run(argparse.Namespace(directory="."))
-
-    cfg = tmp_path / ".pygit" / "config"
-    cfg.write_text("[user]\n  name = Compat Tester\n  email = compat@test.com\n", encoding="utf-8")
-
-    # Mirror to .git for git commands to inspect
-    git_dir = tmp_path / ".git"
-    if git_dir.is_symlink() or git_dir.is_file():
-        git_dir.unlink()
-    elif git_dir.is_dir():
-        shutil.rmtree(git_dir)
-    # Symlink .git -> .pygit so native git operates on the same objects/refs
-    os.symlink(".pygit", str(git_dir))
-
-    subprocess.run(["git", "config", "user.name", "Compat Tester"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.email", "compat@test.com"], cwd=tmp_path, check=True)
-
-    # Exclude .pygit from native git's worktree status
-    info_dir = tmp_path / ".pygit" / "info"
-    info_dir.mkdir(exist_ok=True)
-    (info_dir / "exclude").write_text(".pygit\n.pygit/\n", encoding="utf-8")
-
-    return tmp_path
-
-
 def _commit_pygit(repo: Path, message: str) -> str:
     """Stage and commit all modified files using PyGit."""
     files = []

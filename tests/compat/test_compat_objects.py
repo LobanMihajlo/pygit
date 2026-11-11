@@ -15,17 +15,6 @@ from pygit.cli import main
 from pygit.storage.objects import hash_object, write_object
 
 
-@pytest.fixture
-def temp_repo():
-    """Create a temporary directory with an initialized PyGit repository."""
-    temp_dir = tempfile.mkdtemp()
-    repo_path = Path(temp_dir)
-    res = main(["init", str(repo_path)])
-    assert res == 0
-    yield repo_path
-    shutil.rmtree(temp_dir, ignore_errors=True)
-
-
 @pytest.mark.parametrize(
     "payload",
     [
@@ -51,12 +40,12 @@ def test_blob_sha_matches_git_hash_object(payload):
     assert pygit_sha == git_sha
 
 
-def test_native_git_cat_file_reads_pygit_objects(temp_repo):
+def test_native_git_cat_file_reads_pygit_objects(repo):
     """Ensure native Git can read objects written by PyGit storage."""
     data = b"Git compatibility validation payload\n"
-    sha1 = write_object(temp_repo, "blob", data)
+    sha1 = write_object(repo, "blob", data)
 
-    pygit_dir = str(temp_repo / ".pygit")
+    pygit_dir = str(repo / ".pygit")
 
     # Verify type via git cat-file -t
     type_res = subprocess.run(
@@ -76,18 +65,18 @@ def test_native_git_cat_file_reads_pygit_objects(temp_repo):
     assert content_res.stdout == data
 
 
-def test_git_fsck_strict_passes_on_pygit_repo(temp_repo):
+def test_git_fsck_strict_passes_on_pygit_repo(repo):
     """Ensure git fsck --strict returns exit code 0 on a repository populated with PyGit objects."""
-    pygit_dir = str(temp_repo / ".pygit")
+    pygit_dir = str(repo / ".pygit")
 
     # Write a blob object
-    blob_sha = write_object(temp_repo, "blob", b"file in tree\n")
+    blob_sha = write_object(repo, "blob", b"file in tree\n")
 
     # Write a valid Git tree object containing that blob
     # Format: "<mode> <name>\0<20-byte-raw-sha1>"
     raw_sha = bytes.fromhex(blob_sha)
     tree_entry = b"100644 file.txt\x00" + raw_sha
-    tree_sha = write_object(temp_repo, "tree", tree_entry)
+    tree_sha = write_object(repo, "tree", tree_entry)
 
     # Run git fsck --strict
     fsck_res = subprocess.run(

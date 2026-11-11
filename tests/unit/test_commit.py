@@ -11,15 +11,6 @@ from pygit.core.refs import get_head
 from pygit.storage.objects import read_object
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    repo_dir = tmp_path / "repo"
-    res = main(["init", str(repo_dir)])
-    assert res == 0
-    monkeypatch.chdir(repo_dir)
-    return repo_dir
-
-
 def test_commit_object_roundtrip():
     orig = Commit(
         tree_sha="11" * 20,

@@ -15,17 +15,6 @@ from pygit.core.worktree import WorktreeError, find_repo_root
 from pygit.storage.objects import read_object
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Create an initialized PyGit repository and chdir into it."""
-    repo_dir = tmp_path / "repo"
-    repo_dir.mkdir()
-    res = main(["init", str(repo_dir)])
-    assert res == 0
-    monkeypatch.chdir(repo_dir)
-    return repo_dir
-
-
 def test_add_single_file(repo: Path):
     file_path = repo / "hello.txt"
     file_path.write_bytes(b"hello world\n")

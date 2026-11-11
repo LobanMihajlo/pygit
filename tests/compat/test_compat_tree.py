@@ -16,17 +16,6 @@ from pygit.core.index import Index
 from pygit.core.tree import build_tree_from_index
 
 
-@pytest.fixture
-def repo(monkeypatch: pytest.MonkeyPatch):
-    temp_dir = tempfile.mkdtemp()
-    repo_path = Path(temp_dir)
-    res = main(["init", str(repo_path)])
-    assert res == 0
-    monkeypatch.chdir(repo_path)
-    yield repo_path
-    shutil.rmtree(temp_dir, ignore_errors=True)
-
-
 def test_tree_hash_matches_native_git_write_tree(repo: Path):
     """
     DD Section 3.4:

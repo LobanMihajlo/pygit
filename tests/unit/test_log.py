@@ -11,15 +11,6 @@ from pygit.core.refs import get_head, update_head
 from pygit.storage.objects import write_object
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    repo_dir = tmp_path / "repo"
-    res = main(["init", str(repo_dir)])
-    assert res == 0
-    monkeypatch.chdir(repo_dir)
-    return repo_dir
-
-
 def test_log_unborn_branch_fails(repo: Path, capsys: pytest.CaptureFixture):
     res = main(["log"])
     assert res == 1

@@ -15,17 +15,6 @@ import pytest
 from pygit.cli import main
 
 
-@pytest.fixture
-def repo(monkeypatch: pytest.MonkeyPatch):
-    temp_dir = tempfile.mkdtemp()
-    repo_path = Path(temp_dir)
-    res = main(["init", str(repo_path)])
-    assert res == 0
-    monkeypatch.chdir(repo_path)
-    yield repo_path
-    shutil.rmtree(temp_dir, ignore_errors=True)
-
-
 def test_compat_pygit_log_matches_native_git_log_default(repo: Path, capsys: pytest.CaptureFixture):
     """
     DD Section 3.5.2 Level 3:

@@ -16,17 +16,6 @@ from pygit.cli import main
 from pygit.storage.objects import hash_object
 
 
-@pytest.fixture
-def repo(monkeypatch: pytest.MonkeyPatch):
-    temp_dir = tempfile.mkdtemp()
-    repo_path = Path(temp_dir)
-    res = main(["init", str(repo_path)])
-    assert res == 0
-    monkeypatch.chdir(repo_path)
-    yield repo_path
-    shutil.rmtree(temp_dir, ignore_errors=True)
-
-
 def test_native_git_ls_files_stage_matches_pygit_add(repo: Path):
     """
     DD Section 3.5.2 Level 2:

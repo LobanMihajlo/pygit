@@ -24,31 +24,6 @@ from pygit.core.refs import (
 )
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    repo_dir = tmp_path / "repo"
-    repo_dir.mkdir()
-    monkeypatch.chdir(repo_dir)
-    InitCommand.run(argparse.Namespace(directory="."))
-    return repo_dir
-
-
-@pytest.fixture
-def repo_with_commit(repo: Path) -> tuple[Path, str]:
-    (repo / "file1.txt").write_text("initial version\n")
-    AddCommand.run(argparse.Namespace(paths=["."]))
-    CommitCommand.run(
-        argparse.Namespace(
-            message="Initial commit",
-            author="Author <author@example.com>",
-            date="1700000000 +0000",
-        )
-    )
-    _, sha = get_head(repo)
-    assert sha is not None
-    return repo, sha
-
-
 def test_validate_branch_name_valid():
     valid_names = [
         "main",

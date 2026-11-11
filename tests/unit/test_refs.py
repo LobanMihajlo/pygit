@@ -19,14 +19,6 @@ from pygit.core.refs import (
 )
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Path:
-    repo_dir = tmp_path / "repo"
-    res = main(["init", str(repo_dir)])
-    assert res == 0
-    return repo_dir
-
-
 def test_get_head_unborn_branch(repo: Path):
     branch_name, commit_sha = get_head(repo)
     assert branch_name == "main"

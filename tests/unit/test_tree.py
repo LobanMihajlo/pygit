@@ -16,14 +16,6 @@ from pygit.core.tree import (
 from pygit.storage.objects import read_object
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Path:
-    repo_dir = tmp_path / "repo"
-    res = main(["init", str(repo_dir)])
-    assert res == 0
-    return repo_dir
-
-
 def test_empty_tree_build(repo: Path):
     idx = Index()
     root_sha = build_tree_from_index(repo, idx)

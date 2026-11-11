@@ -25,27 +25,6 @@ def run_git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.fixture
-def repo_with_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
-    repo_dir = tmp_path / "compat_repo"
-    repo_dir.mkdir()
-    monkeypatch.chdir(repo_dir)
-
-    InitCommand.run(argparse.Namespace(directory="."))
-    (repo_dir / "file.txt").write_text("v1\n")
-    AddCommand.run(argparse.Namespace(paths=["."]))
-    CommitCommand.run(
-        argparse.Namespace(
-            message="Commit 1",
-            author="Author <author@example.com>",
-            date="1700000000 +0000",
-        )
-    )
-    _, sha = get_head(repo_dir)
-    assert sha is not None
-    return repo_dir, sha
-
-
 def test_native_git_recognizes_pygit_branch(repo_with_commit: tuple[Path, str]):
     repo, sha = repo_with_commit
 
