@@ -1,6 +1,10 @@
 """
-Unit tests for Myers Diff Algorithm Core, Unified Diff Formatter, and Patch Applicator (DD Section 5.1 & 6.3).
+Unit tests for Myers Diff Algorithm, Core Diff Engine, and 'pygit diff' command (DD Section 5.1 & 7 M4).
 """
+
+import argparse
+from pathlib import Path
+import pytest
 
 from pygit.algo.diff import (
     Edit,
@@ -13,7 +17,21 @@ from pygit.algo.diff import (
     myers_diff,
     split_lines,
 )
+from pygit.core.commands.add import AddCommand
+from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.diff import DiffCommand
+from pygit.core.diff import (
+    diff_commits,
+    diff_staged,
+    diff_unstaged,
+    format_file_diff,
+)
+from pygit.core.refs import get_head
 
+
+# ---------------------------------------------------------------------------
+# Myers Algorithm Core Tests (pygit.algo.diff)
+# ---------------------------------------------------------------------------
 
 def test_split_lines_preserving_terminators():
     """split_lines preserves \\n and \\r\\n, handles missing trailing newline."""
@@ -104,14 +122,7 @@ def test_myers_diff_paper_example():
     Classic example from Eugene Myers' 1986 paper:
     A = [A, B, C, A, B, B, A]
     B = [C, B, A, B, A, C]
-    Shortest Edit Script length D = 5:
-    - delete A, delete B
-    - equal C, equal B
-    - insert A
-    - equal B
-    - delete B
-    - equal A
-    - insert C
+    Shortest Edit Script length D = 5.
     """
     a = [f"{ch}\n".encode() for ch in "ABCABBA"]
     b = [f"{ch}\n".encode() for ch in "CBABAC"]
@@ -119,7 +130,6 @@ def test_myers_diff_paper_example():
     edits = myers_diff(a, b)
     add, rm = compute_numstat(edits)
 
-    # In Myers' paper, edit distance D = deletions + insertions = 5 (3 deletes, 2 inserts)
     assert add + rm == 5
     assert rm == 3
     assert add == 2
@@ -187,7 +197,6 @@ def test_prefix_suffix_optimization():
 def test_unified_diff_hunk_generation():
     """Unified diff groups changes and includes 3 context lines."""
     a = [f"line {i}\n".encode() for i in range(1, 20)]
-    # Modify line 10
     b = list(a)
     b[9] = b"modified line 10\n"
 
@@ -196,7 +205,6 @@ def test_unified_diff_hunk_generation():
 
     assert len(hunks) == 1
     h = hunks[0]
-    # In A: lines 7, 8, 9, 10, 11, 12, 13 (7 lines total: 3 before + 1 del + 3 after)
     assert h.a_start == 7
     assert h.a_count == 7
     assert h.b_start == 7
@@ -237,3 +245,159 @@ def test_no_newline_at_end_of_file():
     assert "\\ No newline at end of file\n" in diff_text
     assert "-old last line\n\\ No newline at end of file\n" in diff_text
     assert "+new last line\n" in diff_text
+
+
+# ---------------------------------------------------------------------------
+# CLI Command and Core Diff Engine Tests (pygit.core.diff & commands.diff)
+# ---------------------------------------------------------------------------
+
+def _commit(repo: Path, message: str) -> str:
+    """Helper to commit staged changes with test author."""
+    CommitCommand.run(
+        argparse.Namespace(
+            message=message,
+            author="Tester <tester@example.com>",
+            date=None,
+        )
+    )
+    _, commit_sha = get_head(repo)
+    assert commit_sha is not None
+    return commit_sha
+
+
+def test_diff_unstaged_modified_and_deleted(repo: Path, capsys: pytest.CaptureFixture):
+    """Unstaged diff reports modified and deleted tracked files."""
+    f1 = repo / "file1.txt"
+    f2 = repo / "file2.txt"
+
+    f1.write_text("line 1\nline 2\n")
+    f2.write_text("to delete\n")
+    AddCommand.run(argparse.Namespace(paths=["file1.txt", "file2.txt"]))
+    _commit(repo, "initial commit")
+
+    # Modify f1 on disk
+    f1.write_text("line 1\nline 2 modified\n")
+    # Delete f2 on disk
+    f2.unlink()
+    capsys.readouterr()
+
+    exit_code = DiffCommand.run(argparse.Namespace(cached=False, numstat=False, paths=[]))
+    assert exit_code == 0
+
+    captured = capsys.readouterr()
+    out = captured.out
+
+    assert "diff --git a/file1.txt b/file1.txt" in out
+    assert "-line 2" in out
+    assert "+line 2 modified" in out
+    assert "diff --git a/file2.txt b/file2.txt" in out
+    assert "deleted file mode 100644" in out
+    assert "-to delete" in out
+
+
+def test_diff_unstaged_numstat(repo: Path, capsys: pytest.CaptureFixture):
+    """Unstaged diff --numstat outputs decimal counts."""
+    f1 = repo / "app.py"
+    f1.write_text("def a(): pass\ndef b(): pass\n")
+    AddCommand.run(argparse.Namespace(paths=["app.py"]))
+    _commit(repo, "commit 1")
+
+    f1.write_text("def a(): pass\ndef b(): pass\ndef c(): pass\n")
+    capsys.readouterr()
+
+    exit_code = DiffCommand.run(argparse.Namespace(cached=False, numstat=True, paths=[]))
+    assert exit_code == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "1\t0\tapp.py"
+
+
+def test_diff_staged_cached(repo: Path, capsys: pytest.CaptureFixture):
+    """Staged diff (--cached) reports index vs HEAD changes."""
+    f1 = repo / "new_file.txt"
+    f1.write_text("staged line 1\nstaged line 2\n")
+    AddCommand.run(argparse.Namespace(paths=["new_file.txt"]))
+
+    # We are in an unborn branch with staged changes
+    exit_code = DiffCommand.run(argparse.Namespace(cached=True, numstat=False, paths=[]))
+    assert exit_code == 0
+
+    captured = capsys.readouterr()
+    out = captured.out
+    assert "diff --git a/new_file.txt b/new_file.txt" in out
+    assert "new file mode 100644" in out
+    assert "--- /dev/null" in out
+    assert "+staged line 1" in out
+
+
+def test_diff_staged_numstat(repo: Path, capsys: pytest.CaptureFixture):
+    """pygit diff --cached --numstat on staged changes."""
+    (repo / "f.txt").write_text("hello\nworld\n")
+    AddCommand.run(argparse.Namespace(paths=["f.txt"]))
+
+    exit_code = DiffCommand.run(argparse.Namespace(cached=True, numstat=True, paths=[]))
+    assert exit_code == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "2\t0\tf.txt"
+
+
+def test_diff_commits_revision_comparison(repo: Path, capsys: pytest.CaptureFixture):
+    """pygit diff <rev1> <rev2> compares two commit trees."""
+    f1 = repo / "code.py"
+    f1.write_text("version 1\n")
+    AddCommand.run(argparse.Namespace(paths=["code.py"]))
+    c1 = _commit(repo, "v1")
+
+    f1.write_text("version 2\n")
+    AddCommand.run(argparse.Namespace(paths=["code.py"]))
+    c2 = _commit(repo, "v2")
+    capsys.readouterr()
+
+    exit_code = DiffCommand.run(argparse.Namespace(cached=False, numstat=False, paths=[c1, c2]))
+    assert exit_code == 0
+
+    captured = capsys.readouterr()
+    out = captured.out
+    assert "diff --git a/code.py b/code.py" in out
+    assert "-version 1" in out
+    assert "+version 2" in out
+
+
+def test_diff_pathspec_filtering(repo: Path, capsys: pytest.CaptureFixture):
+    """Diff limits output to specified paths or directory prefixes."""
+    (repo / "src").mkdir()
+    (repo / "src" / "a.py").write_text("a\n")
+    (repo / "b.txt").write_text("b\n")
+
+    AddCommand.run(argparse.Namespace(paths=["src/a.py", "b.txt"]))
+    _commit(repo, "c1")
+
+    (repo / "src" / "a.py").write_text("a modified\n")
+    (repo / "b.txt").write_text("b modified\n")
+    capsys.readouterr()
+
+    # Filter strictly to src/
+    DiffCommand.run(argparse.Namespace(cached=False, numstat=True, paths=["src"]))
+    captured = capsys.readouterr()
+    assert "src/a.py" in captured.out
+    assert "b.txt" not in captured.out
+
+
+def test_diff_binary_file_detection(repo: Path, capsys: pytest.CaptureFixture):
+    """Diff correctly handles binary files without printing binary garble."""
+    bin_file = repo / "image.png"
+    bin_file.write_bytes(b"\x00\x01\x02\x03\x04")
+    AddCommand.run(argparse.Namespace(paths=["image.png"]))
+    _commit(repo, "commit binary")
+
+    bin_file.write_bytes(b"\x00\x01\x09\x09\x04")
+    capsys.readouterr()
+
+    DiffCommand.run(argparse.Namespace(cached=False, numstat=False, paths=[]))
+    captured = capsys.readouterr()
+    assert "Binary files a/image.png and b/image.png differ" in captured.out
+
+    DiffCommand.run(argparse.Namespace(cached=False, numstat=True, paths=[]))
+    captured_num = capsys.readouterr()
+    assert "-\t-\timage.png" in captured_num.out

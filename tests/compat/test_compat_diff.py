@@ -1,8 +1,8 @@
 """
-Bilateral compatibility tests for Myers Diff against native Git (DD Section 3.5.2 & 6.2).
-Verifies that pygit compute_numstat matches native 'git diff --no-index --numstat --minimal'.
+Bilateral compatibility tests for Myers Diff and 'pygit diff' against native Git (DD Section 3.5.2 & 6.2).
 """
 
+import argparse
 import subprocess
 from pathlib import Path
 import pytest
@@ -12,6 +12,24 @@ from pygit.algo.diff import (
     myers_diff,
     split_lines,
 )
+from pygit.core.commands.add import AddCommand
+from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.diff import DiffCommand
+
+
+def _commit(repo: Path, message: str) -> str:
+    """Helper to commit staged files."""
+    CommitCommand.run(
+        argparse.Namespace(
+            message=message,
+            author="Compat Tester <tester@compat.com>",
+            date=None,
+        )
+    )
+    from pygit.core.refs import get_head
+    _, commit_sha = get_head(repo)
+    assert commit_sha is not None
+    return commit_sha
 
 
 def _run_git_numstat(path_a: Path, path_b: Path) -> tuple[int, int]:
@@ -32,6 +50,22 @@ def _run_git_numstat(path_a: Path, path_b: Path) -> tuple[int, int]:
     assert len(parts) >= 2, f"Unexpected numstat output: {stdout}"
     return int(parts[0]), int(parts[1])
 
+
+def _run_native_git_diff(repo: Path, args: list[str]) -> str:
+    """Run native git diff in the repo directory."""
+    proc = subprocess.run(
+        ["git", "diff"] + args,
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode in (0, 1), f"git diff failed: {proc.stderr}"
+    return proc.stdout.strip()
+
+
+# ---------------------------------------------------------------------------
+# File-Level Algorithm Parity (git diff --no-index)
+# ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
     "content_a, content_b",
@@ -62,3 +96,78 @@ def test_compat_numstat_parity(tmp_path: Path, content_a: bytes, content_b: byte
     pygit_add, pygit_del = compute_numstat(edits)
 
     assert (pygit_add, pygit_del) == (git_add, git_del)
+
+
+# ---------------------------------------------------------------------------
+# Repository CLI Parity (pygit diff vs git diff)
+# ---------------------------------------------------------------------------
+
+def test_compat_unstaged_diff_numstat(compat_repo: Path, capsys: pytest.CaptureFixture):
+    """pygit diff --numstat strictly matches native git diff --numstat."""
+    repo = compat_repo
+
+    f1 = repo / "file1.txt"
+    f2 = repo / "file2.txt"
+
+    f1.write_text("line 1\nline 2\nline 3\n")
+    f2.write_text("alpha\nbeta\ngamma\n")
+    AddCommand.run(argparse.Namespace(paths=["file1.txt", "file2.txt"]))
+    _commit(repo, "commit 1")
+
+    # Modify f1, modify f2
+    f1.write_text("line 1\nline 2 modified\nline 3\nline 4\n")
+    f2.write_text("alpha\ngamma\n")
+
+    capsys.readouterr()
+
+    DiffCommand.run(argparse.Namespace(cached=False, numstat=True, paths=[]))
+    pygit_out = capsys.readouterr().out.strip()
+
+    git_out = _run_native_git_diff(repo, ["--numstat"])
+    assert pygit_out == git_out
+
+
+def test_compat_staged_diff_numstat(compat_repo: Path, capsys: pytest.CaptureFixture):
+    """pygit diff --cached --numstat matches native git diff --cached --numstat."""
+    repo = compat_repo
+
+    f1 = repo / "init.py"
+    f1.write_text("# Initial\n")
+    AddCommand.run(argparse.Namespace(paths=["init.py"]))
+    _commit(repo, "commit 1")
+
+    # Stage modifications
+    f1.write_text("# Initial\n# Added staged comment\ndef main(): pass\n")
+    f2 = repo / "new.txt"
+    f2.write_text("added file\n")
+    AddCommand.run(argparse.Namespace(paths=["init.py", "new.txt"]))
+
+    capsys.readouterr()
+
+    DiffCommand.run(argparse.Namespace(cached=True, numstat=True, paths=[]))
+    pygit_out = capsys.readouterr().out.strip()
+
+    git_out = _run_native_git_diff(repo, ["--cached", "--numstat"])
+    assert pygit_out == git_out
+
+
+def test_compat_revision_diff_numstat(compat_repo: Path, capsys: pytest.CaptureFixture):
+    """pygit diff <c1> <c2> --numstat matches native git diff <c1> <c2> --numstat."""
+    repo = compat_repo
+
+    f = repo / "source.txt"
+    f.write_text("v1 line 1\nv1 line 2\n")
+    AddCommand.run(argparse.Namespace(paths=["source.txt"]))
+    c1 = _commit(repo, "c1")
+
+    f.write_text("v1 line 1\nv2 line 2 modified\nv2 line 3 added\n")
+    AddCommand.run(argparse.Namespace(paths=["source.txt"]))
+    c2 = _commit(repo, "c2")
+
+    capsys.readouterr()
+
+    DiffCommand.run(argparse.Namespace(cached=False, numstat=True, paths=[c1, c2]))
+    pygit_out = capsys.readouterr().out.strip()
+
+    git_out = _run_native_git_diff(repo, [c1, c2, "--numstat"])
+    assert pygit_out == git_out
