@@ -4,6 +4,7 @@ Implements Design Document Section 5.2, 6.2, and Section 7 (M5).
 """
 
 import subprocess
+import tempfile
 from pathlib import Path
 
 from pygit.algo.graph import (
@@ -12,6 +13,7 @@ from pygit.algo.graph import (
     is_ancestor,
     load_commit_graph,
 )
+from pygit.algo.merge import merge3
 from pygit.core.refs import resolve_ref
 
 
@@ -154,3 +156,82 @@ def test_compat_is_ancestor(compat_repo: Path):
     res_git_2_1 = subprocess.run(["git", "merge-base", "--is-ancestor", sha2, sha1], cwd=compat_repo)
     assert res_git_2_1.returncode == 1
     assert is_ancestor(graph, sha2, sha1) is False
+
+
+def _git_merge_file(base: bytes, ours: bytes, theirs: bytes, ours_label: str = "HEAD", theirs_label: str = "feature") -> tuple[bytes, bool]:
+    """Execute native git merge-file -p and return (stdout_bytes, is_conflict)."""
+    with tempfile.NamedTemporaryFile("wb", delete=False) as f_b, \
+         tempfile.NamedTemporaryFile("wb", delete=False) as f_o, \
+         tempfile.NamedTemporaryFile("wb", delete=False) as f_t:
+        f_b.write(base)
+        f_b.flush()
+        f_o.write(ours)
+        f_o.flush()
+        f_t.write(theirs)
+        f_t.flush()
+
+        res = subprocess.run(
+            ["git", "merge-file", "-p", "-L", ours_label, "-L", "base", "-L", theirs_label, f_o.name, f_b.name, f_t.name],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        is_conflict = res.returncode != 0
+        return res.stdout, is_conflict
+
+
+def test_compat_merge_file_clean():
+    """Verify clean non-overlapping edits match git merge-file byte-for-byte."""
+    base = b"alpha\nbeta\ngamma\ndelta\n"
+    ours = b"alpha_ours\nbeta\ngamma\ndelta\n"
+    theirs = b"alpha\nbeta\ngamma_theirs\ndelta\n"
+
+    git_out, git_conflict = _git_merge_file(base, ours, theirs)
+    pygit_res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
+
+    assert not git_conflict
+    assert not pygit_res.is_conflict
+    assert pygit_res.content == git_out
+
+
+def test_compat_merge_file_identical_edits():
+    """Verify concurrent identical edits match git merge-file cleanly."""
+    base = b"1\n2\n3\n"
+    ours = b"1\n2_both\n3\n"
+    theirs = b"1\n2_both\n3\n"
+
+    git_out, git_conflict = _git_merge_file(base, ours, theirs)
+    pygit_res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
+
+    assert not git_conflict
+    assert not pygit_res.is_conflict
+    assert pygit_res.content == git_out
+
+
+def test_compat_merge_file_conflict():
+    """Verify conflicting overlapping edits match git merge-file markers byte-for-byte."""
+    base = b"start\nconflict_line\nend\n"
+    ours = b"start\nours_change\nend\n"
+    theirs = b"start\ntheirs_change\nend\n"
+
+    git_out, git_conflict = _git_merge_file(base, ours, theirs)
+    pygit_res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
+
+    assert git_conflict is True
+    assert pygit_res.is_conflict is True
+    assert pygit_res.conflict_count == 1
+    assert pygit_res.content == git_out
+
+
+def test_compat_merge_file_delete_modify():
+    """Verify delete vs modify conflict matches git merge-file byte-for-byte."""
+    base = b"first\nsecond\nthird\n"
+    ours = b"first\nthird\n"
+    theirs = b"first\nsecond_modified\nthird\n"
+
+    git_out, git_conflict = _git_merge_file(base, ours, theirs)
+    pygit_res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
+
+    assert git_conflict is True
+    assert pygit_res.is_conflict is True
+    assert pygit_res.content == git_out
+

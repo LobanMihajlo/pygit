@@ -11,6 +11,7 @@ from pygit.algo.graph import (
     get_ancestors,
     is_ancestor,
 )
+from pygit.algo.merge import merge3
 
 
 @st.composite
@@ -125,3 +126,69 @@ def test_property_lca_large_dag_100_nodes():
         for c in common:
             if c != l:
                 assert not is_ancestor(graph, l, c)
+
+
+# Strategy for generating arbitrary text lines with valid newlines
+_line_st = st.text(
+    alphabet=st.characters(min_codepoint=32, max_codepoint=126),
+    min_size=0,
+    max_size=30,
+).map(lambda s: (s + "\n").encode("utf-8"))
+
+_file_bytes_st = st.lists(_line_st, min_size=0, max_size=20).map(lambda lines: b"".join(lines))
+
+
+@settings(max_examples=100)
+@given(base=_file_bytes_st, x=_file_bytes_st)
+def test_property_merge3_identical_changes(base: bytes, x: bytes):
+    """
+    Formal algebraic invariant (DD Section 6.3):
+    merge3(base, x, x) == x
+    When both sides make identical changes, the result is x with zero conflicts.
+    """
+    res = merge3(base, x, x)
+    assert not res.is_conflict
+    assert res.conflict_count == 0
+    assert res.content == x
+
+
+@settings(max_examples=100)
+@given(base=_file_bytes_st, x=_file_bytes_st)
+def test_property_merge3_unilateral_theirs(base: bytes, x: bytes):
+    """
+    Formal algebraic invariant (DD Section 6.3):
+    merge3(base, base, x) == x
+    When only theirs changes and ours is untouched, the result is x cleanly.
+    """
+    res = merge3(base, base, x)
+    assert not res.is_conflict
+    assert res.conflict_count == 0
+    assert res.content == x
+
+
+@settings(max_examples=100)
+@given(base=_file_bytes_st, x=_file_bytes_st)
+def test_property_merge3_unilateral_ours(base: bytes, x: bytes):
+    """
+    Formal algebraic invariant (DD Section 6.3):
+    merge3(base, x, base) == x
+    When only ours changes and theirs is untouched, the result is x cleanly.
+    """
+    res = merge3(base, x, base)
+    assert not res.is_conflict
+    assert res.conflict_count == 0
+    assert res.content == x
+
+
+@settings(max_examples=50)
+@given(x=_file_bytes_st)
+def test_property_merge3_idempotence(x: bytes):
+    """
+    Idempotent merge:
+    merge3(x, x, x) == x
+    """
+    res = merge3(x, x, x)
+    assert not res.is_conflict
+    assert res.conflict_count == 0
+    assert res.content == x
+
