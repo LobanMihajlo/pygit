@@ -125,3 +125,30 @@ def test_lockfile_creates_nested_parent_directories(temp_dir: Path):
 
     assert target.is_file()
     assert target.read_bytes() == b"nested"
+
+
+def test_lockfile_read_existing(temp_dir: Path):
+    target = temp_dir / "state.txt"
+    lock = LockFile(target)
+
+    # Calling read_existing before acquiring lock must fail
+    with pytest.raises(LockError, match="lock is not held"):
+        lock.read_existing()
+
+    # Target does not exist yet -> returns None under lock
+    with LockFile(target) as lock:
+        assert lock.read_existing() is None
+        lock.write(b"first version\n")
+        lock.commit()
+
+    # Calling read_existing after commit must fail
+    with pytest.raises(LockError, match="lock is not held"):
+        lock.read_existing()
+
+    # Target exists -> returns bytes under lock
+    with LockFile(target) as lock:
+        assert lock.read_existing() == b"first version\n"
+        lock.write(b"second version\n")
+        lock.commit()
+
+    assert target.read_bytes() == b"second version\n"

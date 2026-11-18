@@ -14,6 +14,7 @@ from pygit.core.refs import (
 )
 from pygit.core.tree import build_tree_from_index
 from pygit.core.worktree import WorktreeError, find_repo_root
+from pygit.storage.lockfile import LockError
 from pygit.storage.objects import read_object, write_object
 
 
@@ -116,7 +117,7 @@ class CommitCommand(BaseCommand):
         # 6. Single point of commit: update ref atomically (DD Section 2.4 step 4)
         try:
             update_head(repo_root, commit_sha, expected_old_sha=parent_sha)
-        except RefError as e:
+        except (RefError, LockError) as e:
             sys.stderr.write(f"fatal: Failed to update ref: {e}\n")
             return 1
 

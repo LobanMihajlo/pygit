@@ -76,6 +76,71 @@ def test_update_head_concurrency_conflict(repo: Path, make_commit):
         update_head(repo, sha2, expected_old_sha=wrong_old)
 
 
+def test_update_head_unborn_branch_concurrency(repo: Path, make_commit):
+    """
+    On an unborn branch, if a commit ref already exists, update_head must raise ConcurrencyError.
+    """
+    sha1 = make_commit(repo, "commit 1")
+    sha2 = make_commit(repo, "commit 2")
+
+    # Pre-create the ref file to simulate another process creating the initial commit
+    ref_file = repo / ".pygit" / "refs" / "heads" / "main"
+    ref_file.parent.mkdir(parents=True, exist_ok=True)
+    ref_file.write_text(f"{sha1}\n")
+
+    with pytest.raises(ConcurrencyError, match="Expected unborn branch"):
+        update_head(repo, sha2, expected_old_sha=None)
+
+
+def test_commit_fails_if_ref_moves_between_check_and_lock(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    If another commit lands concurrently and moves the ref before our lock is acquired,
+    the commit must fail and not silently replace the other commit.
+    """
+    (repo / "f.txt").write_text("0\n")
+    main(["add", "f.txt"])
+    main(["commit", "-m", "P", "--author", "A <a@example.com>", "--date", "1700000000 +0000"])
+    (repo / "f.txt").write_text("1\n")
+    main(["add", "f.txt"])
+    other_commit = []
+
+    import pygit.core.refs as refs_module
+    from pygit.storage.lockfile import LockFile
+
+    class OtherCommitLandsFirst(LockFile):
+        def __enter__(self):
+            monkeypatch.setattr(refs_module, "LockFile", LockFile)  # interleave only once
+            main(["commit", "-m", "B", "--author", "B <b@example.com>", "--date", "1700000100 +0000"])
+            other_commit.append(get_head(repo)[1])
+            return super().__enter__()
+
+    monkeypatch.setattr(refs_module, "LockFile", OtherCommitLandsFirst)
+
+    ret = main(["commit", "-m", "A", "--author", "A <a@example.com>", "--date", "1700000200 +0000"])
+
+    assert ret == 1
+    assert get_head(repo)[1] == other_commit[0]
+
+
+def test_commit_detached_head_fails_when_head_locked(repo: Path, make_commit):
+    """
+    When HEAD is detached and HEAD.lock exists, commit must fail and not bypass the lock.
+    """
+    sha1 = make_commit(repo, "base commit")
+    (repo / ".pygit" / "HEAD").write_text(f"{sha1}\n")
+
+    (repo / "f.txt").write_text("detached edit\n")
+    main(["add", "f.txt"])
+
+    # Inject stale HEAD.lock
+    head_lock = repo / ".pygit" / "HEAD.lock"
+    head_lock.write_text("stale lock\n")
+
+    ret = main(["commit", "-m", "detached commit", "--author", "A <a@example.com>"])
+    assert ret == 1
+    assert (repo / ".pygit" / "HEAD").read_text().strip() == sha1
+
+
 def test_update_head_detached(repo: Path, make_commit):
     sha1 = make_commit(repo, "commit 1")
     sha2 = make_commit(repo, "commit 2", parents=[sha1])

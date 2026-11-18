@@ -52,6 +52,32 @@ class LockFile:
         self.is_committed = False
         return self
 
+    def read_existing(self) -> Optional[bytes]:
+        """
+        Read the target file contents while holding the lock.
+        Returns bytes if target exists, or None if target does not exist.
+        """
+        if self.fd is None or self.is_committed:
+            raise LockError(f"Cannot read existing target for {self.target}: lock is not held")
+
+        if not self.target.is_file():
+            return None
+
+        try:
+            fd = os.open(str(self.target), os.O_RDONLY)
+            try:
+                chunks = []
+                while True:
+                    chunk = os.read(fd, 4096)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                return b"".join(chunks)
+            finally:
+                os.close(fd)
+        except OSError:
+            return None
+
     def write(self, data: bytes) -> None:
         """Write binary data to the lock file descriptor."""
         if self.fd is None or self.is_committed:

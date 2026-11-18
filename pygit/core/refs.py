@@ -191,38 +191,42 @@ def update_head(
     if head_content.startswith("ref:"):
         ref_path_str = head_content[4:].strip()
         ref_target = repo_root / ".pygit" / Path(ref_path_str)
+        ref_target.parent.mkdir(parents=True, exist_ok=True)
 
-        # Concurrency verification (DD §2.4 Step 4)
-        if expected_old_sha is not None:
-            if not ref_target.is_file():
-                raise ConcurrencyError(
-                    f"Expected ref {ref_path_str} to be {expected_old_sha}, but it does not exist"
-                )
-            current_sha = _read_ref_file(ref_target)
-            if current_sha != expected_old_sha:
-                raise ConcurrencyError(
-                    f"Ref {ref_path_str} was concurrently modified from {expected_old_sha} to {current_sha}"
-                )
-        else:
-            # Unborn branch: ref must NOT exist yet
-            if ref_target.is_file():
-                current_sha = _read_ref_file(ref_target)
-                raise ConcurrencyError(
-                    f"Expected unborn branch {ref_path_str}, but ref already exists at {current_sha}"
-                )
-
-        # Atomic update via LockFile
         with LockFile(ref_target) as lock:
+            raw_existing = lock.read_existing()
+            current_sha = raw_existing.decode("utf-8").strip() if raw_existing is not None else None
+
+            # Concurrency verification (DD §2.4 Step 4) under the lock
+            if expected_old_sha is not None:
+                if current_sha is None:
+                    raise ConcurrencyError(
+                        f"Expected ref {ref_path_str} to be {expected_old_sha}, but it does not exist"
+                    )
+                if current_sha != expected_old_sha:
+                    raise ConcurrencyError(
+                        f"Ref {ref_path_str} was concurrently modified from {expected_old_sha} to {current_sha}"
+                    )
+            else:
+                # Unborn branch: ref must NOT exist yet
+                if current_sha is not None:
+                    raise ConcurrencyError(
+                        f"Expected unborn branch {ref_path_str}, but ref already exists at {current_sha}"
+                    )
+
             lock.write(f"{new_commit_sha}\n".encode("ascii"))
             lock.commit()
     else:
-        # Detached HEAD: update .pygit/HEAD directly
-        if expected_old_sha is not None and head_content != expected_old_sha:
-            raise ConcurrencyError(
-                f"HEAD was concurrently modified from {expected_old_sha} to {head_content}"
-            )
-
+        # Detached HEAD: update .pygit/HEAD directly under LockFile
         with LockFile(head_file) as lock:
+            raw_existing = lock.read_existing()
+            current_head = raw_existing.decode("utf-8").strip() if raw_existing is not None else ""
+
+            if expected_old_sha is not None and current_head != expected_old_sha:
+                raise ConcurrencyError(
+                    f"HEAD was concurrently modified from {expected_old_sha} to {current_head}"
+                )
+
             lock.write(f"{new_commit_sha}\n".encode("ascii"))
             lock.commit()
 
