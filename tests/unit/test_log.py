@@ -154,14 +154,14 @@ def test_log_merge_commit_formatting(repo: Path, capsys: pytest.CaptureFixture):
     _, base_sha = get_head(repo)
 
     # Directly forge two child commits and one merge commit
-    dummy_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-    c1 = Commit(dummy_tree, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "branch 1", [base_sha])
+    tree_sha = write_object(repo, "tree", b"")
+    c1 = Commit(tree_sha, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "branch 1", [base_sha])
     sha_c1 = write_object(repo, "commit", serialize_commit(c1))
 
-    c2 = Commit(dummy_tree, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "branch 2", [base_sha])
+    c2 = Commit(tree_sha, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "branch 2", [base_sha])
     sha_c2 = write_object(repo, "commit", serialize_commit(c2))
 
-    merge = Commit(dummy_tree, "A", "a@ex.com", 200, "+0000", "A", "a@ex.com", 200, "+0000", "merge commit", [sha_c1, sha_c2])
+    merge = Commit(tree_sha, "A", "a@ex.com", 200, "+0000", "A", "a@ex.com", 200, "+0000", "merge commit", [sha_c1, sha_c2])
     sha_merge = write_object(repo, "commit", serialize_commit(merge))
 
     update_head(repo, sha_merge, expected_old_sha=base_sha)
@@ -181,14 +181,14 @@ def test_log_first_parent_flag(repo: Path, capsys: pytest.CaptureFixture):
     main(["commit", "-m", "base", "--author", "A <a@ex.com>"])
     _, base_sha = get_head(repo)
 
-    dummy_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-    c1 = Commit(dummy_tree, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "c1", [base_sha])
+    tree_sha = write_object(repo, "tree", b"")
+    c1 = Commit(tree_sha, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "c1", [base_sha])
     sha_c1 = write_object(repo, "commit", serialize_commit(c1))
 
-    c2 = Commit(dummy_tree, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "c2", [base_sha])
+    c2 = Commit(tree_sha, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "c2", [base_sha])
     sha_c2 = write_object(repo, "commit", serialize_commit(c2))
 
-    merge = Commit(dummy_tree, "A", "a@ex.com", 200, "+0000", "A", "a@ex.com", 200, "+0000", "merge", [sha_c1, sha_c2])
+    merge = Commit(tree_sha, "A", "a@ex.com", 200, "+0000", "A", "a@ex.com", 200, "+0000", "merge", [sha_c1, sha_c2])
     sha_merge = write_object(repo, "commit", serialize_commit(merge))
 
     update_head(repo, sha_merge, expected_old_sha=base_sha)

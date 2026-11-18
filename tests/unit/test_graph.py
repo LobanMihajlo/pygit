@@ -189,9 +189,11 @@ def test_topological_sort():
 
 def test_load_commit_graph_from_storage(repo: Path):
     """Verify load_commit_graph correctly reads real commits from object storage."""
+    tree_sha = write_object(repo, "tree", b"")
+
     # Create commit R
     c_r = Commit(
-        tree_sha="0" * 40,
+        tree_sha=tree_sha,
         author_name="Dev",
         author_email="dev@example.com",
         author_time=1700000000,
@@ -207,7 +209,7 @@ def test_load_commit_graph_from_storage(repo: Path):
 
     # Create commit A with parent R
     c_a = Commit(
-        tree_sha="0" * 40,
+        tree_sha=tree_sha,
         author_name="Dev",
         author_email="dev@example.com",
         author_time=1700000100,
@@ -223,7 +225,7 @@ def test_load_commit_graph_from_storage(repo: Path):
 
     # Create commit B with parent R
     c_b = Commit(
-        tree_sha="0" * 40,
+        tree_sha=tree_sha,
         author_name="Dev",
         author_email="dev@example.com",
         author_time=1700000200,

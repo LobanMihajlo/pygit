@@ -25,38 +25,38 @@ def test_get_head_unborn_branch(repo: Path):
     assert commit_sha is None
 
 
-def test_get_head_existing_branch(repo: Path):
+def test_get_head_existing_branch(repo: Path, make_commit):
     target_ref = repo / ".pygit" / "refs" / "heads" / "main"
-    dummy_sha = "a" * 40
-    target_ref.write_text(f"{dummy_sha}\n")
+    commit_sha = make_commit(repo, "existing branch")
+    target_ref.write_text(f"{commit_sha}\n")
 
-    branch_name, commit_sha = get_head(repo)
+    branch_name, actual_commit_sha = get_head(repo)
     assert branch_name == "main"
-    assert commit_sha == dummy_sha
+    assert actual_commit_sha == commit_sha
 
 
-def test_get_head_detached(repo: Path):
+def test_get_head_detached(repo: Path, make_commit):
     head_file = repo / ".pygit" / "HEAD"
-    dummy_sha = "b" * 40
-    head_file.write_text(f"{dummy_sha}\n")
+    commit_sha = make_commit(repo, "detached head")
+    head_file.write_text(f"{commit_sha}\n")
 
-    branch_name, commit_sha = get_head(repo)
+    branch_name, actual_commit_sha = get_head(repo)
     assert branch_name is None
-    assert commit_sha == dummy_sha
+    assert actual_commit_sha == commit_sha
 
 
-def test_update_head_initial_commit(repo: Path):
-    dummy_sha = "c" * 40
-    update_head(repo, dummy_sha, expected_old_sha=None)
+def test_update_head_initial_commit(repo: Path, make_commit):
+    commit_sha = make_commit(repo, "initial commit")
+    update_head(repo, commit_sha, expected_old_sha=None)
 
     ref_file = repo / ".pygit" / "refs" / "heads" / "main"
     assert ref_file.is_file()
-    assert ref_file.read_text().strip() == dummy_sha
+    assert ref_file.read_text().strip() == commit_sha
 
 
-def test_update_head_advance_branch(repo: Path):
-    sha1 = "1" * 40
-    sha2 = "2" * 40
+def test_update_head_advance_branch(repo: Path, make_commit):
+    sha1 = make_commit(repo, "commit 1")
+    sha2 = make_commit(repo, "commit 2", parents=[sha1])
 
     update_head(repo, sha1, expected_old_sha=None)
     update_head(repo, sha2, expected_old_sha=sha1)
@@ -65,10 +65,10 @@ def test_update_head_advance_branch(repo: Path):
     assert ref_file.read_text().strip() == sha2
 
 
-def test_update_head_concurrency_conflict(repo: Path):
-    sha1 = "1" * 40
-    sha2 = "2" * 40
-    wrong_old = "9" * 40
+def test_update_head_concurrency_conflict(repo: Path, make_commit):
+    sha1 = make_commit(repo, "commit 1")
+    sha2 = make_commit(repo, "commit 2", parents=[sha1])
+    wrong_old = make_commit(repo, "wrong old")
 
     update_head(repo, sha1, expected_old_sha=None)
 
@@ -76,9 +76,9 @@ def test_update_head_concurrency_conflict(repo: Path):
         update_head(repo, sha2, expected_old_sha=wrong_old)
 
 
-def test_update_head_detached(repo: Path):
-    sha1 = "1" * 40
-    sha2 = "2" * 40
+def test_update_head_detached(repo: Path, make_commit):
+    sha1 = make_commit(repo, "commit 1")
+    sha2 = make_commit(repo, "commit 2", parents=[sha1])
 
     # Set detached HEAD
     (repo / ".pygit" / "HEAD").write_text(f"{sha1}\n")
@@ -87,14 +87,14 @@ def test_update_head_detached(repo: Path):
     assert (repo / ".pygit" / "HEAD").read_text().strip() == sha2
 
 
-def test_resolve_ref(repo: Path):
-    dummy_sha = "d" * 40
-    (repo / ".pygit" / "refs" / "heads" / "main").write_text(f"{dummy_sha}\n")
+def test_resolve_ref(repo: Path, make_commit):
+    commit_sha = make_commit(repo, "resolve commit")
+    (repo / ".pygit" / "refs" / "heads" / "main").write_text(f"{commit_sha}\n")
 
-    assert resolve_ref(repo, "HEAD") == dummy_sha
-    assert resolve_ref(repo, "main") == dummy_sha
-    assert resolve_ref(repo, "refs/heads/main") == dummy_sha
-    assert resolve_ref(repo, dummy_sha) == dummy_sha
+    assert resolve_ref(repo, "HEAD") == commit_sha
+    assert resolve_ref(repo, "main") == commit_sha
+    assert resolve_ref(repo, "refs/heads/main") == commit_sha
+    assert resolve_ref(repo, commit_sha) == commit_sha
     assert resolve_ref(repo, "nonexistent") is None
 
 
