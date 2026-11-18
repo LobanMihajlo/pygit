@@ -12,6 +12,21 @@ def fsync_file(fd: int) -> None:
     os.fsync(fd)
 
 
+def write_all(fd: int, data: bytes) -> None:
+    """
+    Write entire buffer to file descriptor, handling POSIX short writes.
+    Loops until all bytes are written, or raises OSError.
+    """
+    view = memoryview(data)
+    total_written = 0
+    total_len = len(data)
+    while total_written < total_len:
+        written = os.write(fd, view[total_written:])
+        if written == 0:
+            raise OSError("write() returned 0 bytes without writing all data")
+        total_written += written
+
+
 def fsync_dir(dir_path: Path) -> None:
     """
     Ensure directory entry changes (creates, unlinks, renames) are synced to disk.
@@ -40,7 +55,7 @@ def atomic_write(target_path: Path, data: bytes) -> None:
     fd, tmp_file_path = tempfile.mkstemp(prefix="tmp_", dir=parent)
     try:
         try:
-            os.write(fd, data)
+            write_all(fd, data)
             fsync_file(fd)
         finally:
             os.close(fd)

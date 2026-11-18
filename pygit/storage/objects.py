@@ -10,7 +10,7 @@ import zlib
 from pathlib import Path
 from typing import Tuple
 
-from pygit.storage.fs import fsync_dir, fsync_file
+from pygit.storage.fs import fsync_dir, fsync_file, write_all
 
 VALID_OBJECT_TYPES = {"blob", "tree", "commit"}
 
@@ -86,7 +86,7 @@ def write_object(repo_dir: Path, obj_type: str, data: bytes) -> str:
     fd, tmp_file_path = tempfile.mkstemp(prefix="tmp_obj_", dir=subdir)
     try:
         try:
-            os.write(fd, compressed_data)
+            write_all(fd, compressed_data)
             # 4. fsync file
             fsync_file(fd)
         finally:

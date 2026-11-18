@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from pygit.storage.fs import fsync_dir, fsync_file
+from pygit.storage.fs import fsync_dir, fsync_file, write_all
 
 
 class LockError(Exception):
@@ -56,7 +56,7 @@ class LockFile:
         """Write binary data to the lock file descriptor."""
         if self.fd is None or self.is_committed:
             raise LockError(f"Cannot write to lockfile for {self.target}: file descriptor is closed")
-        os.write(self.fd, data)
+        write_all(self.fd, data)
 
     def commit(self) -> None:
         """
