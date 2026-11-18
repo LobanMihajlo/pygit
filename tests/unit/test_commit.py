@@ -182,3 +182,16 @@ def test_commit_command_reads_local_config(repo: Path, capsys: pytest.CaptureFix
     commit = parse_commit(payload)
     assert commit.author_name == "Config User"
     assert commit.author_email == "config@pygit.org"
+
+
+@pytest.mark.parametrize("bad_tz", ["+2", "EET", "+02:00", "-5", "UTC", "+12345"])
+def test_commit_rejects_malformed_timezone(repo: Path, bad_tz: str):
+    """
+    --date '<epoch> <tz>' with a malformed timezone must be rejected at the boundary;
+    otherwise the commit object is invalid (badTimezone) and cannot be parsed.
+    """
+    (repo / "f.txt").write_bytes(b"x\n")
+    main(["add", "f.txt"])
+    ret = main(["commit", "-m", "m", "--author", "A <a@example.com>", "--date", f"1700000000 {bad_tz}"])
+    assert ret == 1
+    assert get_head(repo)[1] is None

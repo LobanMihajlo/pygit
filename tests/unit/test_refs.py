@@ -159,6 +159,38 @@ def test_resolve_timestamp_invalid():
     with pytest.raises(ValueError, match="Invalid date format"):
         resolve_timestamp("invalid-date-string")
 
+    for bad_tz in ["+2", "EET", "+02:00", "-5", "UTC", "+12345"]:
+        with pytest.raises(ValueError, match="Invalid date format"):
+            resolve_timestamp(f"1700000000 {bad_tz}")
+
+
+def test_resolve_commit(repo_with_commit: tuple[Path, str]):
+    from pygit.core.refs import resolve_commit
+    from pygit.storage.objects import write_object
+    repo, sha = repo_with_commit
+
+    # HEAD resolves to commit
+    assert resolve_commit(repo, "HEAD") == sha
+
+    # Branch resolves to commit
+    assert resolve_commit(repo, "main") == sha
+
+    # Direct 40-hex SHA of existing commit
+    assert resolve_commit(repo, sha) == sha
+
+    # Nonexistent 40-hex SHA raises RefError
+    with pytest.raises(RefError, match="not a valid branch point"):
+        resolve_commit(repo, "0123456789abcdef0123456789abcdef01234567")
+
+    # Nonexistent ref name raises RefError
+    with pytest.raises(RefError, match="not a valid object name"):
+        resolve_commit(repo, "nonexistent-branch")
+
+    # Non-commit object (e.g. blob) raises RefError
+    blob_sha = write_object(repo, "blob", b"hello")
+    with pytest.raises(RefError, match="not a valid branch point"):
+        resolve_commit(repo, blob_sha)
+
 
 def test_resolve_timestamp_default():
     before = int(time.time())

@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from pygit.core.refs import RefError, _read_ref_file, get_head, resolve_ref
+from pygit.core.refs import RefError, _read_ref_file, get_head, resolve_commit, resolve_ref
 from pygit.storage.lockfile import LockFile
 
 
@@ -92,10 +92,7 @@ def create_branch(
 
     # Resolve commit to point to
     commit_target = start_point if start_point is not None else "HEAD"
-    target_sha = resolve_ref(repo_root, commit_target)
-
-    if not target_sha:
-        raise RefError(f"fatal: not a valid object name: '{commit_target}'")
+    target_sha = resolve_commit(repo_root, commit_target)
 
     ref_path = repo_root / ".pygit" / "refs" / "heads" / Path(branch_name)
 

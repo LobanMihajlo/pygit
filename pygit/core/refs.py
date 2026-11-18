@@ -117,22 +117,27 @@ def resolve_timestamp(date_override: Optional[str] = None) -> Tuple[int, str]:
             try:
                 epoch = int(parts[0])
                 tz = parts[1]
-                return epoch, tz
+                if re.match(r"^[+-]\d{4}$", tz):
+                    return epoch, tz
             except ValueError:
                 pass
         elif len(parts) == 1:
             try:
                 epoch = int(parts[0])
                 tz = time.strftime("%z") or "+0000"
+                if not re.match(r"^[+-]\d{4}$", tz):
+                    tz = "+0000"
                 return epoch, tz
             except ValueError:
                 pass
         raise ValueError(
-            f"Invalid date format '{date_override}'. Expected '<epoch> <tz_offset>' or '<epoch>'"
+            f"Invalid date format '{date_override}'. Expected '<epoch> <tz_offset>' with timezone '[+-]HHMM' or '<epoch>'"
         )
 
     epoch = int(time.time())
     tz = time.strftime("%z") or "+0000"
+    if not re.match(r"^[+-]\d{4}$", tz):
+        tz = "+0000"
     return epoch, tz
 
 
@@ -250,3 +255,26 @@ def resolve_ref(repo_root: Path, ref_name: str) -> Optional[str]:
         return ref_name.lower()
 
     return None
+
+
+def resolve_commit(repo_root: Path, rev: str) -> str:
+    """
+    Resolve a revision string (branch name, HEAD, or 40-hex SHA) to a verified commit SHA.
+    Verifies that the object exists in storage and is of type 'commit'.
+    Raises RefError if the revision cannot be resolved, does not exist, or is not a commit object.
+    """
+    from pygit.storage.objects import ObjectError, read_object
+
+    target_sha = resolve_ref(repo_root, rev)
+    if not target_sha:
+        raise RefError(f"fatal: not a valid object name: '{rev}'")
+
+    try:
+        obj_type, _ = read_object(repo_root, target_sha)
+    except ObjectError:
+        raise RefError(f"fatal: not a valid branch point: '{rev}'")
+
+    if obj_type != "commit":
+        raise RefError(f"fatal: not a valid branch point: '{rev}'")
+
+    return target_sha

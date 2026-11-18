@@ -275,3 +275,67 @@ def test_cli_branch_create_and_delete(repo_with_commit: tuple[Path, str], capsys
     captured = capsys.readouterr()
     assert f"Deleted branch release-1.0 (was {sha[:7]})." in captured.out
     assert resolve_ref(repo, "release-1.0") is None
+
+
+def test_create_branch_rejects_missing_object(repo_with_commit: tuple[Path, str]):
+    """
+    A 40-hex start point that is not an object in the repository must be rejected.
+    """
+    repo, _ = repo_with_commit
+    with pytest.raises(RefError):
+        create_branch(repo, "ghost", start_point="0123456789abcdef0123456789abcdef01234567")
+    assert not (repo / ".pygit" / "refs" / "heads" / "ghost").exists()
+
+
+def test_create_branch_rejects_non_commit_object(repo_with_commit: tuple[Path, str]):
+    """
+    A start point pointing to a blob or tree object must be rejected as an invalid branch point.
+    """
+    from pygit.storage.objects import write_object
+    repo, _ = repo_with_commit
+    blob_sha = write_object(repo, "blob", b"raw file data")
+    with pytest.raises(RefError, match="not a valid branch point"):
+        create_branch(repo, "blob-branch", start_point=blob_sha)
+    assert not (repo / ".pygit" / "refs" / "heads" / "blob-branch").exists()
+
+
+@pytest.mark.parametrize("invalid_name", [
+    "../../HEAD",
+    "foo..bar",
+    "/leading-slash",
+    "trailing-slash/",
+    "has space",
+    "has~tilde",
+    "has^caret",
+    "has:colon",
+    "branch.lock",
+    "HEAD",
+    "",
+])
+def test_delete_branch_rejects_invalid_names(repo_with_commit: tuple[Path, str], invalid_name: str):
+    """
+    delete_branch must validate branch names and reject traversal attacks or malformed names.
+    """
+    repo, _ = repo_with_commit
+    with pytest.raises(RefError):
+        delete_branch(repo, invalid_name)
+
+
+def test_delete_branch_cli_rejects_traversal(repo_with_commit: tuple[Path, str]):
+    """
+    CLI branch deletion with directory traversal path must fail and leave HEAD intact.
+    """
+    repo, _ = repo_with_commit
+    ret = BranchCommand.run(
+        argparse.Namespace(
+            name="../../HEAD",
+            start_point=None,
+            delete=True,
+            D=False,
+            force=False,
+            verbose=False,
+            all=False,
+        )
+    )
+    assert ret == 1
+    assert (repo / ".pygit" / "HEAD").is_file()
