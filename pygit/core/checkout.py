@@ -64,12 +64,21 @@ def check_checkout_conflicts(
     untracked_conflicts: List[str] = []
     dirty_conflicts: List[str] = []
 
-    # 1. Check for untracked files that would be overwritten by target tree
+    # 1. Check for untracked files/directories that would be overwritten by target tree
     for path in target_tree_files:
         if path not in current_index.entries:
             disk_path = repo_root / path
-            if disk_path.is_file() or disk_path.is_symlink():
+            if disk_path.is_file() or disk_path.is_symlink() or disk_path.is_dir():
                 untracked_conflicts.append(path)
+
+        # Check if any parent directory of a target file collides with an untracked file on disk
+        parts = path.split("/")
+        for i in range(1, len(parts)):
+            parent_dir = "/".join(parts[:i])
+            if parent_dir not in current_index.entries:
+                parent_path = repo_root / parent_dir
+                if parent_path.is_file() or parent_path.is_symlink():
+                    untracked_conflicts.append(parent_dir)
 
     # 2. Check for locally modified tracked files that differ in target or are deleted in target
     index_file = repo_root / ".pygit" / "index"
@@ -92,8 +101,8 @@ def check_checkout_conflicts(
                 # Target changes this file -> conflict
                 dirty_conflicts.append(path)
 
-    untracked_conflicts.sort()
-    dirty_conflicts.sort()
+    untracked_conflicts = sorted(set(untracked_conflicts))
+    dirty_conflicts = sorted(set(dirty_conflicts))
     return untracked_conflicts, dirty_conflicts
 
 
@@ -222,33 +231,42 @@ def checkout(
     # Write / update target files
     for path, (mode, blob_sha) in target_tree_files.items():
         file_path = repo_root / path
+        existing_entry = current_index.entries.get(path)
 
         # If not force and file is identical in current index and already exists on disk,
         # preserve disk file so any local modifications are carried over cleanly
-        if not force and path in current_index.entries and current_index.entries[path].sha1 == blob_sha and file_path.exists():
-            continue
-
-        file_path.parent.mkdir(parents=True, exist_ok=True)
+        if not force and existing_entry and file_path.exists():
+            if existing_entry.sha1 == blob_sha and existing_entry.mode == mode:
+                continue
+            elif existing_entry.sha1 == blob_sha and existing_entry.mode != mode:
+                # Mode-only change
+                if mode == 0o100755:
+                    os.chmod(file_path, 0o755)
+                elif mode == 0o100644:
+                    os.chmod(file_path, 0o644)
+                files_updated += 1
+                continue
 
         _, blob_data = read_object(repo_root, blob_sha)
-        file_path.write_bytes(blob_data)
-
-        if mode == 0o100755:
-            os.chmod(file_path, 0o755)
-        else:
-            os.chmod(file_path, 0o644)
-
+        materialize_entry(repo_root, path, mode, blob_data)
         files_updated += 1
 
     # 5. Rebuild binary index from target tree files with fresh stat
     new_index = Index()
     for path, (mode, blob_sha) in sorted(target_tree_files.items()):
         file_path = repo_root / path
+        existing_entry = current_index.entries.get(path)
         # If preserving an unchanged file that was carried over, preserve its existing index entry
-        if not force and path in current_index.entries and current_index.entries[path].sha1 == blob_sha and file_path.exists():
-            new_index.add(current_index.entries[path])
+        if (
+            not force
+            and existing_entry
+            and existing_entry.sha1 == blob_sha
+            and existing_entry.mode == mode
+            and file_path.exists()
+        ):
+            new_index.add(existing_entry)
         else:
-            stat_res = os.lstat(file_path)
+            stat_res = file_path.lstat()
             entry = IndexEntry.from_stat(path, blob_sha, stat_res)
             new_index.add(entry)
 

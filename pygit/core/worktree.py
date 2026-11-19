@@ -4,6 +4,7 @@ Worktree traversal, repository root discovery, and path normalization (DD Sectio
 
 import os
 from pathlib import Path
+import shutil
 from typing import List, Optional, Set, Tuple
 
 from pygit.core.index import IndexEntry
@@ -242,10 +243,14 @@ def materialize_entry(
     if mode == 0o120000:
         if file_path.is_symlink() or file_path.is_file():
             file_path.unlink()
+        elif file_path.is_dir():
+            shutil.rmtree(file_path)
         os.symlink(blob_data.decode("utf-8"), file_path)
     else:
         if file_path.is_symlink():
             file_path.unlink()
+        elif file_path.is_dir():
+            shutil.rmtree(file_path)
         file_path.write_bytes(blob_data)
         if mode == 0o100755:
             os.chmod(file_path, 0o755)

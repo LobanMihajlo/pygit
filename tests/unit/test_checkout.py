@@ -431,3 +431,69 @@ def test_checkout_detects_same_size_same_second_edit(repo: Path):
     with pytest.raises(CheckoutConflictError):
         checkout(repo, "feat")
     assert f.read_text(encoding="utf-8") == "MY\n"
+
+
+def test_checkout_applies_mode_only_change(repo: Path):
+    """Branches differ only in the executable bit: checkout must apply target mode to disk and index."""
+    script = repo / "run.sh"
+    script.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    script.chmod(0o644)
+    _commit(repo, "non-exec")
+    checkout(repo, "exec", create_branch_flag=True)
+    script.chmod(0o755)
+    _commit(repo, "make exec")
+
+    checkout(repo, "main")
+
+    assert stat.S_IMODE(os.stat(script).st_mode) & 0o111 == 0
+    assert Index.read_from(repo).get("run.sh").mode == 0o100644
+
+
+def test_checkout_restores_symlink(repo: Path):
+    """A committed symlink (mode 120000) must come back as a symlink after switching branches."""
+    (repo / "target.txt").write_text("t\n", encoding="utf-8")
+    os.symlink("target.txt", repo / "link")
+    AddCommand.run(argparse.Namespace(paths=["target.txt", "link"]))
+    CommitCommand.run(argparse.Namespace(message="with link", author="Tester <test@example.com>", date=None))
+    checkout(repo, "other", create_branch_flag=True)
+    (repo / "link").unlink()
+    AddCommand.run(argparse.Namespace(paths=["link"]))
+    CommitCommand.run(argparse.Namespace(message="drop link", author="Tester <test@example.com>", date=None))
+
+    checkout(repo, "main")
+
+    assert (repo / "link").is_symlink()
+    assert os.readlink(repo / "link") == "target.txt"
+    assert Index.read_from(repo).get("link").mode == 0o120000
+
+
+def test_checkout_untracked_directory_blocks_before_any_write(repo: Path):
+    """An untracked directory where target has a file must abort checkout before any write."""
+    (repo / "a.txt").write_text("a1\n", encoding="utf-8")
+    _commit(repo, "c1")
+    checkout(repo, "feat", create_branch_flag=True)
+    (repo / "a.txt").write_text("a2\n", encoding="utf-8")
+    (repo / "docs").write_text("docs as a file\n", encoding="utf-8")
+    _commit(repo, "c2")
+    checkout(repo, "main")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "notes.txt").write_text("my notes\n", encoding="utf-8")
+
+    with pytest.raises(CheckoutConflictError):
+        checkout(repo, "feat")
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "a1\n"
+
+
+def test_checkout_create_branch_with_start_point_enforces_conflicts(repo: Path):
+    """Creating branch with start point must detect conflicts with dirty local edits."""
+    (repo / "f.txt").write_text("initial\n", encoding="utf-8")
+    c1 = _commit(repo, "c1")
+    (repo / "f.txt").write_text("updated\n", encoding="utf-8")
+    _commit(repo, "c2")
+
+    # Dirty f.txt with local edits
+    (repo / "f.txt").write_text("dirty\n", encoding="utf-8")
+
+    with pytest.raises(CheckoutConflictError):
+        checkout(repo, "new_branch", start_point=c1, create_branch_flag=True)
+    assert (repo / "f.txt").read_text(encoding="utf-8") == "dirty\n"
