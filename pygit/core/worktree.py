@@ -78,22 +78,53 @@ def scan_worktree_paths(
         if abs_target.is_symlink() or abs_target.is_file():
             files_to_stage.append(abs_target)
         elif abs_target.is_dir():
+            prefix = "" if rel_posix == "." else rel_posix + "/"
+
+            # If a tracked file was replaced by a directory with the same name,
+            # stage the deletion of that tracked file
+            if rel_posix in tracked:
+                paths_to_remove.append(rel_posix)
+
             # Recursively walk directory, pruning .pygit and .git
             for root, dirs, files in os.walk(abs_target):
                 # Prune in-place to prevent os.walk from entering ignored directories
                 dirs[:] = [d for d in dirs if not is_ignored_directory(d)]
 
                 root_path = Path(root)
+
+                # Check for symlinks to directories: os.walk classifies them under dirs
+                remaining_dirs = []
+                for d in dirs:
+                    d_path = root_path / d
+                    if d_path.is_symlink():
+                        files_to_stage.append(d_path)
+                    else:
+                        remaining_dirs.append(d)
+                dirs[:] = remaining_dirs
+
                 for f in files:
                     file_path = root_path / f
                     if file_path.is_symlink() or file_path.is_file():
                         files_to_stage.append(file_path)
+
+            # Check for deleted tracked files under this directory
+            for tracked_path in tracked:
+                if rel_posix == "." or tracked_path.startswith(prefix):
+                    target_file = repo_root / tracked_path
+                    if not (target_file.is_file() or target_file.is_symlink()):
+                        paths_to_remove.append(tracked_path)
         else:
             # Target does not exist on disk
+            prefix = "" if rel_posix == "." else rel_posix + "/"
+            matched = False
             if rel_posix in tracked:
-                # File was tracked but deleted from working tree: stage deletion
                 paths_to_remove.append(rel_posix)
-            else:
+                matched = True
+            for tracked_path in tracked:
+                if tracked_path.startswith(prefix):
+                    paths_to_remove.append(tracked_path)
+                    matched = True
+            if not matched:
                 raise WorktreeError(f"fatal: pathspec '{target_str}' did not match any files")
 
     # Remove duplicates while preserving order
@@ -104,4 +135,11 @@ def scan_worktree_paths(
             seen.add(f)
             unique_files.append(f)
 
-    return unique_files, paths_to_remove
+    unique_removals: List[str] = []
+    seen_removals: Set[str] = set()
+    for p in paths_to_remove:
+        if p not in seen_removals:
+            seen_removals.add(p)
+            unique_removals.append(p)
+
+    return unique_files, unique_removals

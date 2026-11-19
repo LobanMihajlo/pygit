@@ -85,7 +85,20 @@ class Index:
         self._deleted_paths: Set[str] = set()
 
     def add(self, entry: IndexEntry) -> None:
-        """Add or update an index entry."""
+        """Add or update an index entry, resolving file/directory conflicts."""
+        # 1. If adding 'dir/file', remove any existing entry for 'dir'
+        parts = entry.path.split("/")
+        for i in range(1, len(parts)):
+            parent_dir = "/".join(parts[:i])
+            if parent_dir in self.entries:
+                self.remove(parent_dir)
+
+        # 2. If adding 'file', remove any existing entries starting with 'file/'
+        prefix = entry.path + "/"
+        for existing_path in list(self.entries.keys()):
+            if existing_path.startswith(prefix):
+                self.remove(existing_path)
+
         self.entries[entry.path] = entry
         self._deleted_paths.discard(entry.path)
 
@@ -252,7 +265,9 @@ class Index:
                         disk_index = Index.from_bytes(raw_existing)
                         for path, entry in disk_index.entries.items():
                             if path not in self.entries and path not in self._deleted_paths:
-                                self.entries[path] = entry
+                                prefix = path + "/"
+                                if not any(e.startswith(prefix) or path.startswith(e + "/") for e in self.entries):
+                                    self.entries[path] = entry
                     except Exception:
                         pass
 

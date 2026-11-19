@@ -225,3 +225,42 @@ def test_add_fails_cleanly_when_index_locked(repo: Path, capsys: pytest.CaptureF
     captured = capsys.readouterr()
     assert "fatal:" in captured.err
     assert "lock exists" in captured.err
+
+
+def test_add_dot_stages_deletion_inside_directory(repo_with_commit: tuple[Path, str]):
+    """Staging with '.' must stage deletions of tracked files under subdirectories."""
+    repo, _ = repo_with_commit
+    (repo / "src").mkdir()
+    (repo / "src" / "a.py").write_text("a\n")
+    (repo / "src" / "b.py").write_text("b\n")
+    main(["add", "."])
+    (repo / "src" / "b.py").unlink()
+
+    main(["add", "."])
+
+    assert sorted(Index.read_from(repo).entries) == ["file1.txt", "src/a.py"]
+
+
+def test_add_file_replaced_by_directory(repo_with_commit: tuple[Path, str]):
+    """Tracked file replaced by directory must remove the file entry from index."""
+    repo, _ = repo_with_commit
+    (repo / "lib").write_text("old\n")
+    main(["add", "lib"])
+    (repo / "lib").unlink()
+    (repo / "lib").mkdir()
+    (repo / "lib" / "mod.py").write_text("new\n")
+
+    main(["add", "lib"])
+
+    assert sorted(Index.read_from(repo).entries) == ["file1.txt", "lib/mod.py"]
+
+
+def test_add_symlink_to_directory(repo: Path):
+    """A symlink pointing to a directory is staged as a mode 120000 entry."""
+    (repo / "real").mkdir()
+    (repo / "real" / "r.txt").write_text("r\n")
+    os.symlink("real", repo / "alias")
+    main(["add", "."])
+    entry = Index.read_from(repo).get("alias")
+    assert entry is not None
+    assert entry.mode == 0o120000
