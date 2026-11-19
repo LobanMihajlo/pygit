@@ -14,6 +14,7 @@ from pygit.core.commit import parse_commit
 from pygit.core.index import Index, IndexEntry
 from pygit.core.refs import RefError, _read_ref_file, get_head, resolve_ref
 from pygit.core.tree import flatten_tree
+from pygit.core.worktree import entry_from_disk, is_modified, materialize_entry
 from pygit.storage.lockfile import LockFile
 from pygit.storage.objects import hash_object, read_object
 
@@ -71,28 +72,19 @@ def check_checkout_conflicts(
                 untracked_conflicts.append(path)
 
     # 2. Check for locally modified tracked files that differ in target or are deleted in target
+    index_file = repo_root / ".pygit" / "index"
+    index_mtime_ns = None
+    if index_file.exists():
+        try:
+            index_mtime_ns = index_file.stat().st_mtime_ns
+        except OSError:
+            pass
+
     for path, entry in current_index.entries.items():
-        disk_path = repo_root / path
         target_info = target_tree_files.get(path)
 
         # Check if file has local changes on disk
-        is_dirty = False
-        if not disk_path.exists():
-            # Tracked file deleted on disk
-            is_dirty = True
-        else:
-            try:
-                stat_res = os.lstat(disk_path)
-                # Quick stat check
-                if stat_res.st_size != entry.file_size or (int(stat_res.st_mtime) & 0xFFFFFFFF) != entry.mtime_s:
-                    data = disk_path.read_bytes()
-                    disk_sha, _ = hash_object("blob", data)
-                    if disk_sha != entry.sha1:
-                        is_dirty = True
-            except OSError:
-                is_dirty = True
-
-        if is_dirty:
+        if is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns):
             if target_info is None:
                 # Target deletes this file -> conflict
                 dirty_conflicts.append(path)

@@ -22,6 +22,7 @@ from pygit.core.commit import parse_commit
 from pygit.core.index import Index
 from pygit.core.refs import RefError, get_head, resolve_ref
 from pygit.core.tree import flatten_tree
+from pygit.core.worktree import is_modified
 from pygit.storage.objects import hash_object, read_object
 
 
@@ -104,6 +105,12 @@ def diff_unstaged(
     index = Index.read_from(repo_root)
     file_diffs: List[FileDiff] = []
 
+    index_mtime_ns = None
+    try:
+        index_mtime_ns = index_path.stat().st_mtime_ns
+    except OSError:
+        pass
+
     for path, entry in sorted(index.entries.items(), key=lambda item: item[0]):
         if not matches_pathspecs(path, pathspecs):
             continue
@@ -133,32 +140,19 @@ def diff_unstaged(
 
         # File exists on disk: perform fast stat check
         try:
+            if not is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns):
+                continue
+
             stat_res = disk_path.lstat()
-            stat_mtime_ns = getattr(stat_res, "st_mtime_ns", 0) % 1_000_000_000
-            # If size and full mtime (seconds + nanoseconds) match, file is unchanged
-            if (
-                stat_res.st_size == entry.file_size
-                and (int(stat_res.st_mtime) & 0xFFFFFFFF) == entry.mtime_s
-                and stat_mtime_ns == entry.mtime_ns
-            ):
-                continue
-
-            disk_data = disk_path.read_bytes()
-            disk_sha, _ = hash_object("blob", disk_data)
-            if disk_sha == entry.sha1:
-                # Content identical, only timestamp changed
-                continue
-
-            _, old_bytes = read_object(repo_root, entry.sha1)
-
-            # Determine mode
-            mode_val = stat_res.st_mode
-            if (mode_val & 0o170000) == 0o120000:
+            if (stat_res.st_mode & 0o170000) == 0o120000:
+                disk_data = os.readlink(str(disk_path)).encode("utf-8")
                 new_mode = 0o120000
-            elif bool(mode_val & 0o111):
-                new_mode = 0o100755
             else:
-                new_mode = 0o100644
+                disk_data = disk_path.read_bytes()
+                new_mode = 0o100755 if bool(stat_res.st_mode & 0o111) else 0o100644
+
+            disk_sha, _ = hash_object("blob", disk_data)
+            _, old_bytes = read_object(repo_root, entry.sha1)
 
             file_diffs.append(
                 _compute_single_file_diff(

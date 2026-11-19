@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
+from pygit.core.index import IndexEntry
+from pygit.storage.objects import hash_object
+
 
 class WorktreeError(Exception):
     """Raised when repository root cannot be found or path is invalid."""
@@ -143,3 +146,108 @@ def scan_worktree_paths(
             unique_removals.append(p)
 
     return unique_files, unique_removals
+
+
+def entry_from_disk(
+    repo_root: Path,
+    rel_path: str,
+    blob_sha: str,
+    stage: int = 0,
+) -> IndexEntry:
+    """Construct an IndexEntry by inspecting the file on disk."""
+    file_path = Path(repo_root) / rel_path
+    stat_res = file_path.lstat()
+    return IndexEntry.from_stat(rel_path, blob_sha, stat_res, stage=stage)
+
+
+def is_modified(
+    repo_root: Path,
+    entry: IndexEntry,
+    index_mtime_ns: Optional[int] = None,
+) -> bool:
+    """
+    Check if a tracked index entry is modified in the working tree.
+    Compares mode, file size, timestamps (seconds and nanoseconds),
+    and applies Git's racy-entry rule by hashing disk content.
+    """
+    disk_path = Path(repo_root) / entry.path
+    if not (disk_path.is_file() or disk_path.is_symlink()):
+        return True
+
+    try:
+        stat_res = disk_path.lstat()
+    except OSError:
+        return True
+
+    # Determine disk mode
+    mode_val = stat_res.st_mode
+    if (mode_val & 0o170000) == 0o120000:
+        disk_mode = 0o120000
+    elif bool(mode_val & 0o111):
+        disk_mode = 0o100755
+    else:
+        disk_mode = 0o100644
+
+    if disk_mode != entry.mode:
+        return True
+
+    # Symlinks: verify target string
+    if disk_mode == 0o120000:
+        try:
+            target = os.readlink(str(disk_path)).encode("utf-8")
+        except OSError:
+            return True
+        disk_sha, _ = hash_object("blob", target)
+        return disk_sha != entry.sha1
+
+    stat_mtime_s = int(stat_res.st_mtime) & 0xFFFFFFFF
+    stat_mtime_ns = getattr(stat_res, "st_mtime_ns", 0) % 1_000_000_000
+
+    file_full_mtime_ns = getattr(stat_res, "st_mtime_ns", stat_mtime_s * 1_000_000_000 + stat_mtime_ns)
+    is_racy = False
+    if index_mtime_ns is not None and file_full_mtime_ns >= index_mtime_ns:
+        is_racy = True
+
+    # Fast stat check: clean if not racy and size + full timestamp match
+    if (
+        not is_racy
+        and stat_res.st_size == entry.file_size
+        and stat_mtime_s == entry.mtime_s
+        and stat_mtime_ns == entry.mtime_ns
+    ):
+        return False
+
+    try:
+        content = disk_path.read_bytes()
+    except OSError:
+        return True
+
+    disk_sha, _ = hash_object("blob", content)
+    return disk_sha != entry.sha1
+
+
+def materialize_entry(
+    repo_root: Path,
+    rel_path: str,
+    mode: int,
+    blob_data: bytes,
+) -> None:
+    """
+    Materialize a tree/index entry into the working tree.
+    Safely writes regular files (0644), executables (0755), and symlinks (0120000).
+    """
+    file_path = Path(repo_root) / rel_path
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if mode == 0o120000:
+        if file_path.is_symlink() or file_path.is_file():
+            file_path.unlink()
+        os.symlink(blob_data.decode("utf-8"), file_path)
+    else:
+        if file_path.is_symlink():
+            file_path.unlink()
+        file_path.write_bytes(blob_data)
+        if mode == 0o100755:
+            os.chmod(file_path, 0o755)
+        else:
+            os.chmod(file_path, 0o644)

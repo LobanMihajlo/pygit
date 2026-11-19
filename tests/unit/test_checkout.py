@@ -412,3 +412,22 @@ def test_checkout_cli_command_run(repo: Path, monkeypatch, capsys):
     assert ret == 1
     captured = capsys.readouterr()
     assert "error: pathspec 'ghost-branch' did not match" in captured.err
+
+
+def test_checkout_detects_same_size_same_second_edit(repo: Path):
+    """A same-size local edit within the same second as the index entry must block checkout."""
+    f = repo / "f.txt"
+    f.write_text("v1\n", encoding="utf-8")
+    _commit(repo, "c1")
+    checkout(repo, "feat", create_branch_flag=True)
+    f.write_text("v2\n", encoding="utf-8")
+    _commit(repo, "c2")
+    checkout(repo, "main")
+
+    sec = os.stat(f).st_mtime_ns // 1_000_000_000
+    f.write_text("MY\n", encoding="utf-8")
+    os.utime(f, ns=(sec * 10**9 + 123456789, sec * 10**9 + 123456789))
+
+    with pytest.raises(CheckoutConflictError):
+        checkout(repo, "feat")
+    assert f.read_text(encoding="utf-8") == "MY\n"
