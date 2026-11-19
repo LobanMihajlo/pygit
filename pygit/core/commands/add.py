@@ -6,10 +6,12 @@ Stages working tree changes in the Index v2 format (DD Section 2.3 & 3.5.2).
 import argparse
 import os
 from pathlib import Path
+import sys
 
 from pygit.core.commands.base import BaseCommand
 from pygit.core.index import Index, IndexEntry
 from pygit.core.worktree import find_repo_root, scan_worktree_paths
+from pygit.storage.lockfile import LockError
 from pygit.storage.objects import write_object
 
 
@@ -57,5 +59,10 @@ class AddCommand(BaseCommand):
             index.add(entry)
 
         # Atomically commit the updated index to disk using LockFile
-        index.write_to(repo_root)
+        try:
+            index.write_to(repo_root, merge_concurrent=True)
+        except LockError as e:
+            sys.stderr.write(f"fatal: {e}\n")
+            return 1
+
         return 0

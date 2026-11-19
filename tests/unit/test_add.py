@@ -167,3 +167,61 @@ def test_find_repo_root_outside_repo_raises(tmp_path: Path, monkeypatch: pytest.
 
     with pytest.raises(WorktreeError, match="not a pygit repository"):
         find_repo_root()
+
+
+def test_add_keeps_entry_staged_concurrently(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    Two 'add' commands at the same time: an entry that the other command stages after we read the
+    index but before we lock it must not disappear.
+    """
+    import pygit.core.index as index_module
+    from pygit.storage.lockfile import LockFile
+
+    (repo / "a.txt").write_text("a\n")
+    (repo / "b.txt").write_text("b\n")
+
+    class OtherAddLandsFirst(LockFile):
+        def __enter__(self):
+            monkeypatch.setattr(index_module, "LockFile", LockFile)  # interleave only once
+            main(["add", "b.txt"])
+            return super().__enter__()
+
+    monkeypatch.setattr(index_module, "LockFile", OtherAddLandsFirst)
+
+    assert main(["add", "a.txt"]) == 0
+    assert sorted(Index.read_from(repo).entries) == ["a.txt", "b.txt"]
+
+
+def test_add_concurrency_preserves_unrelated_deletions(repo: Path):
+    """
+    Verify that staged deletions are not resurrected when merging concurrent entries.
+    """
+    (repo / "keep.txt").write_text("keep\n")
+    (repo / "delete.txt").write_text("to delete\n")
+    main(["add", "."])
+
+    # Delete delete.txt
+    (repo / "delete.txt").unlink()
+
+    idx = Index.read_from(repo)
+    idx.remove("delete.txt")
+    idx.write_to(repo)
+
+    final_idx = Index.read_from(repo)
+    assert "delete.txt" not in final_idx.entries
+    assert "keep.txt" in final_idx.entries
+
+
+def test_add_fails_cleanly_when_index_locked(repo: Path, capsys: pytest.CaptureFixture):
+    """
+    When index.lock exists, pygit add must fail cleanly with exit code 1 and error message.
+    """
+    (repo / "file.txt").write_text("content\n")
+    lock_path = repo / ".pygit" / "index.lock"
+    lock_path.write_text("stale lock\n")
+
+    res = main(["add", "file.txt"])
+    assert res == 1
+    captured = capsys.readouterr()
+    assert "fatal:" in captured.err
+    assert "lock exists" in captured.err

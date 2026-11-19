@@ -8,7 +8,7 @@ import hashlib
 import os
 from pathlib import Path
 import struct
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 from pygit.storage.lockfile import LockFile
 
@@ -82,14 +82,17 @@ class Index:
     def __init__(self, entries: Optional[Dict[str, IndexEntry]] = None):
         # Store entries by path. Normal stages map path -> entry.
         self.entries: Dict[str, IndexEntry] = entries or {}
+        self._deleted_paths: Set[str] = set()
 
     def add(self, entry: IndexEntry) -> None:
         """Add or update an index entry."""
         self.entries[entry.path] = entry
+        self._deleted_paths.discard(entry.path)
 
     def remove(self, path: str) -> None:
         """Remove an entry by path."""
         self.entries.pop(path, None)
+        self._deleted_paths.add(path)
 
     def get(self, path: str) -> Optional[IndexEntry]:
         """Retrieve an entry by path."""
@@ -235,12 +238,23 @@ class Index:
         data = index_path.read_bytes()
         return cls.from_bytes(data)
 
-    def write_to(self, repo_dir: Path) -> None:
-        """Write index atomically using LockFile."""
+    def write_to(self, repo_dir: Path, merge_concurrent: bool = False) -> None:
+        """Write index atomically using LockFile, optionally preserving concurrent non-conflicting additions."""
         pygit_dir = Path(repo_dir) / ".pygit"
         pygit_dir.mkdir(parents=True, exist_ok=True)
         index_path = pygit_dir / "index"
 
         with LockFile(index_path) as lock:
+            if merge_concurrent:
+                raw_existing = lock.read_existing()
+                if raw_existing:
+                    try:
+                        disk_index = Index.from_bytes(raw_existing)
+                        for path, entry in disk_index.entries.items():
+                            if path not in self.entries and path not in self._deleted_paths:
+                                self.entries[path] = entry
+                    except Exception:
+                        pass
+
             lock.write(self.to_bytes())
             lock.commit()
