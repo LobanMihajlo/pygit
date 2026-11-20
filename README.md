@@ -16,7 +16,7 @@ It implements the core systems algorithms of distributed version control: conten
 ### 1. Milestone Progress (Milestones 1–6)
 
 ```
-[███████████████░░░░░] 75% (4 / 6 Milestones Complete; Remediation 100% Done; M5 Resuming)
+[██████████████░░░░░░] 67% (4 / 6 Milestones Complete; M5 in progress)
 ```
 
 | Milestone | Status | Description |
@@ -25,8 +25,7 @@ It implements the core systems algorithms of distributed version control: conten
 | **M2: Index & Commit DAG** | ✅ Complete | Binary Index V2 parser & serializer, Merkle tree builder, commit formatting, ref resolution (`HEAD`, branches), `pygit add`, `pygit commit`, `pygit log`. |
 | **M3: Crash Resistance** | ✅ Complete | Atomic `LockFile` with PID staleness detection, systematic syscall fault injection (`os.read/write/replace/fsync`), SIGKILL (`os._exit(137)`) crash resistance tests. |
 | **M4: Diff & Checkout Engine** | ✅ Complete | $O(ND)$ Myers diff with diagonal snakes & trimming, unified diff hunks (`-U3`), `--numstat`, property-based testing with Hypothesis, `pygit checkout`, `pygit branch`, `pygit diff`. |
-| **Midterm Remediation** | ✅ Complete | All 18 confirmed bugs, 9 architectural issues (A1–A9), 6 uncaught sabotages (S4–S13), and typed CLI options resolved with 100% test parity ([REMEDIATION_PLAN.md](REMEDIATION_PLAN.md)). |
-| **M5: 3-Way Merge & Graph Algorithms** | ⏸️ 50% Ready | Topological LCA (`merge-base`) & line `merge3` engine complete; tree-level reconciliation and conflict staging resuming after remediation. |
+| **M5: 3-Way Merge & Graph Algorithms** | 🔄 50% In Progress | Topological LCA (`merge-base`) & line `merge3` engine complete; tree-level reconciliation and conflict staging resuming. |
 | **M6: Garbage Collection & Polish** | ⏳ Planned | Mark-and-sweep unreachable object pruning (`pygit gc`), mutation testing with `mutmut` ($\ge 85\%$ target), memory & runtime benchmarking. |
 
 ---
@@ -40,20 +39,20 @@ It implements the core systems algorithms of distributed version control: conten
 | Evaluation Parameter | Professor's Standard | PyGit Implementation Status | Rating |
 | :--- | :--- | :--- | :---: |
 | **Topic Complexity** | *"Успішні теми: file system, message broker, key-value storage... Тільки CRUD або UI = 0 балів."* | **Pure systems & VCS engine**: Merkle DAG, custom binary serialization (Index v2), POSIX atomic lockfiles, $O(ND)$ Myers diff, 3-way merge, BFS LCA. Zero UI, zero CRUD. | **A+** |
-| **Algorithmic Core Size** | *"Алгоритмічне ядро проєкту мінімум 3000 рядків. Не рахується: UI, CRUD, ORM, інший генерований код, тести."* | **2,536 pure code lines** in algorithmic core & judgment modules (strictly excluding comments, docstrings, and blank lines; **2,993 physical code lines**), up from 1,838 at midterm (+698 pure algorithmic lines). Total production: **3,241 pure code lines** (**3,669 physical code lines**). On track to comfortably exceed **≥ 3,000 pure core lines** upon M5/M6 completion! | **On Track (85%)** |
+| **Algorithmic Core Size** | *"Алгоритмічне ядро проєкту мінімум 3000 рядків. Не рахується: UI, CRUD, ORM, інший генерований код, тести."* | **2,536 pure code lines** in algorithmic core & judgment modules (strictly excluding comments, docstrings, and blank lines; **2,993 physical code lines**), +698 pure algorithmic lines over baseline. Total production: **3,241 pure code lines** (**3,669 physical code lines**). On track to comfortably exceed **≥ 3,000 pure core lines** upon M5/M6 completion! | **On Track (85%)** |
 | **Fault Injection & Crash Testing** | *"Оцінюється наскільки тести можуть зловити баги які ми інжектуємо під час перевірки і так далі. Складний код без тестів = 0."* | Systematic I/O fault injector testing every syscall permutation (`read`, `write`, `replace`, `fsync`) simulating `EIO`, `ENOSPC`, and hard `SIGKILL` termination. | **A+** |
 | **Testing Methodology** | *"перевірте що доступні всі необхідні методи тестування (особливо - вимірювання покриття та mutation testing)"* | 4-tier testing strategy: Unit, Git cross-validation (compat), System fault injection, and Property-based fuzzing with Hypothesis. Mutation testing configured via `mutmut`. | **Defense-Ready** |
 | **Domain Understanding** | *"Відсутність розуміння предметної області = знімаємо бали за кожне питання без відповіді"* | Clean-room implementation matching canonical Git specifications: Index v2 binary spec, Tree virtual `/` sort rule, Merkle dependencies, Myers 1986 SES. Scored **90.0/100 (Grade: A)** on oral defense mock exam. | **A+** |
 
 > [!NOTE]
-> **Line Count Breakdown (Midterm Evaluation Standard)**:
+> **Line Count Breakdown (Academic Evaluation Standard)**:
 > - **Core VCS Algorithms**: 1,987 pure code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `storage/objects.py`, `storage/lockfile.py`.
 > - **Judgment (Orchestrators & Domain Logic)**: 549 pure code lines across `core/commands/log.py`, `core/commands/commit.py`, `core/branch.py`, `core/worktree.py`, `storage/fs.py`.
 > - **Algorithmic Core + Judgment Total**: **2,536 pure code lines** (strictly excluding comments, docstrings, and blanks).
 > - **Excluded (CLI Adapters & Boilerplate)**: 705 lines (`cli.py`, `commands/branch.py`, `checkout.py`, `diff.py`, `add.py`, `init.py`, `base.py`, `merge.py`, `gc.py`, package exports).
 > - **Total Production Code**: **3,241 pure code lines** (**3,669 physical code lines**), on track to comfortably exceed $\ge 3,500$ lines upon M5/M6 completion.
 
-#### Detailed Code Classification by File (Appendix A Standard)
+#### Detailed Code Classification by File
 
 > Strictly counted as pure executable code (0 comments, 0 docstrings, 0 blank lines).
 
@@ -87,18 +86,6 @@ It implements the core systems algorithms of distributed version control: conten
 | Package boilerplate & exports | 65 | Excluded | `__init__.py`, `__main__.py`, package re-exports |
 | **Total Core + Judgment** | **2,536** | | **Pure Algorithmic & Systems Logic (0 comments, 0 docstrings, 0 blanks)** |
 | **Total Production Code** | **3,241** | | **All Production Code (0 comments, 0 docstrings, 0 blanks; 3,669 physical lines)** |
-
----
-
-## Midterm Evaluation & Architectural Remediation
-
-Following the official midterm review (`MIDTERM_FEEDBACK.md`), an exhaustive architectural overhaul and bug remediation effort is underway before completing Milestone 5:
-- **18 Confirmed Bugs**: Complete technical solutions designed for checkout edge cases, diff headers, timezone parsing, and concurrency races.
-- **Architectural Overhauls (A1–A9)**: Centralized worktree domain rules (racy Git), checkout plan-then-execute engine, pure-bytes diff pipeline, multi-stage index, and read-modify-write locking.
-- **Sabotage Mitigations**: Test hardening to ensure all 15 midterm sabotages (including S4, S6, S8, S11, S12, S13) are caught.
-- **Test Architecture Modernization**: Autouse `git fsck --strict` global invariant fixture and isolated test environments.
-
-See the complete 500+ line technical blueprint in **[REMEDIATION_PLAN.md](REMEDIATION_PLAN.md)**.
 
 ---
 
