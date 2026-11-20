@@ -122,7 +122,7 @@ def test_compat_unstaged_diff_numstat(compat_repo: Path, capsys: pytest.CaptureF
 
     capsys.readouterr()
 
-    DiffCommand.run(argparse.Namespace(cached=False, numstat=True, paths=[]))
+    assert main(["diff", "--numstat"]) == 0
     pygit_out = capsys.readouterr().out.strip()
 
     git_out = _run_native_git_diff(repo, ["--numstat"])
@@ -146,7 +146,7 @@ def test_compat_staged_diff_numstat(compat_repo: Path, capsys: pytest.CaptureFix
 
     capsys.readouterr()
 
-    DiffCommand.run(argparse.Namespace(cached=True, numstat=True, paths=[]))
+    assert main(["diff", "--cached", "--numstat"]) == 0
     pygit_out = capsys.readouterr().out.strip()
 
     git_out = _run_native_git_diff(repo, ["--cached", "--numstat"])
@@ -168,7 +168,7 @@ def test_compat_revision_diff_numstat(compat_repo: Path, capsys: pytest.CaptureF
 
     capsys.readouterr()
 
-    DiffCommand.run(argparse.Namespace(cached=False, numstat=True, paths=[c1, c2]))
+    assert main(["diff", "--numstat", c1, c2]) == 0
     pygit_out = capsys.readouterr().out.strip()
 
     git_out = _run_native_git_diff(repo, [c1, c2, "--numstat"])

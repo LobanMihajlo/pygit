@@ -3,13 +3,33 @@ CLI checkout command implementation (DD Section 2.3 & 7 M4).
 """
 
 import argparse
+from dataclasses import dataclass
 from pathlib import Path
 import sys
+from typing import Optional
 
 from pygit.core.checkout import CheckoutConflictError, checkout
 from pygit.core.commands.base import BaseCommand
 from pygit.core.refs import RefError
 from pygit.core.worktree import WorktreeError, find_repo_root
+
+
+@dataclass(frozen=True)
+class CheckoutOptions:
+    """Typed options for 'pygit checkout' execution."""
+    target: str
+    start_point: Optional[str] = None
+    branch: bool = False
+    force: bool = False
+
+    @classmethod
+    def from_namespace(cls, args: argparse.Namespace) -> "CheckoutOptions":
+        return cls(
+            target=getattr(args, "target", ""),
+            start_point=getattr(args, "start_point", None),
+            branch=bool(getattr(args, "branch", False)),
+            force=bool(getattr(args, "force", False)),
+        )
 
 
 class CheckoutCommand(BaseCommand):
@@ -41,7 +61,14 @@ class CheckoutCommand(BaseCommand):
         )
 
     @classmethod
-    def run(cls, args: argparse.Namespace) -> int:
+    def parse_options(cls, args: argparse.Namespace | CheckoutOptions) -> CheckoutOptions:
+        if isinstance(args, CheckoutOptions):
+            return args
+        return CheckoutOptions.from_namespace(args)
+
+    @classmethod
+    def run(cls, args: argparse.Namespace | CheckoutOptions) -> int:
+        options = cls.parse_options(args)
         try:
             repo_root = find_repo_root()
         except WorktreeError as e:
@@ -51,10 +78,10 @@ class CheckoutCommand(BaseCommand):
         try:
             result = checkout(
                 repo_root=repo_root,
-                target=args.target,
-                start_point=args.start_point,
-                create_branch_flag=args.branch,
-                force=args.force,
+                target=options.target,
+                start_point=options.start_point,
+                create_branch_flag=options.branch,
+                force=options.force,
             )
         except (CheckoutConflictError, RefError) as e:
             print(str(e), file=sys.stderr)

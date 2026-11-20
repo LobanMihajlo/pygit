@@ -3,6 +3,7 @@ CLI command adapter for 'pygit diff' (DD Section 5.1 & 7 M4).
 """
 
 import argparse
+from dataclasses import dataclass, field
 import sys
 from pathlib import Path
 from typing import List
@@ -22,6 +23,22 @@ from pygit.core.refs import RefError, get_head, resolve_commit, resolve_ref
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import find_repo_root
 from pygit.storage.objects import ObjectError, read_object
+
+
+@dataclass(frozen=True)
+class DiffOptions:
+    """Typed options for 'pygit diff' execution."""
+    cached: bool = False
+    numstat: bool = False
+    paths: List[str] = field(default_factory=list)
+
+    @classmethod
+    def from_namespace(cls, args: argparse.Namespace) -> "DiffOptions":
+        return cls(
+            cached=bool(getattr(args, "cached", False)),
+            numstat=bool(getattr(args, "numstat", False)),
+            paths=list(getattr(args, "paths", []) or []),
+        )
 
 
 class DiffCommand(BaseCommand):
@@ -52,14 +69,21 @@ class DiffCommand(BaseCommand):
         )
 
     @classmethod
-    def run(cls, args: argparse.Namespace) -> int:
+    def parse_options(cls, args: argparse.Namespace | DiffOptions) -> DiffOptions:
+        if isinstance(args, DiffOptions):
+            return args
+        return DiffOptions.from_namespace(args)
+
+    @classmethod
+    def run(cls, args: argparse.Namespace | DiffOptions) -> int:
+        options = cls.parse_options(args)
         repo_root = find_repo_root()
         if not repo_root:
             sys.stderr.write("fatal: not a pygit repository (or any of the parent directories)\n")
             return 128
 
         file_diffs: List[FileDiff] = []
-        raw_positional = args.paths or []
+        raw_positional = options.paths or []
 
         if "--" in raw_positional:
             dash_idx = raw_positional.index("--")
@@ -115,7 +139,7 @@ class DiffCommand(BaseCommand):
                         f"fatal: ambiguous argument '{rev_args[0]}': unknown revision or path not in the working tree.\n"
                     )
                     return 128
-                if args.cached:
+                if options.cached:
                     file_diffs = diff_staged(repo_root, rev=rev_args[0], pathspecs=pathspecs)
                 else:
                     file_diffs = diff_commit_worktree(repo_root, rev_args[0], pathspecs=pathspecs)
@@ -136,7 +160,7 @@ class DiffCommand(BaseCommand):
                 return 128
         else:
             if len(rev_args) == 0:
-                if args.cached:
+                if options.cached:
                     file_diffs = diff_staged(repo_root)
                 else:
                     file_diffs = diff_unstaged(repo_root)
@@ -145,7 +169,7 @@ class DiffCommand(BaseCommand):
                 file_diffs = diff_commits(repo_root, rev_args[0], rev_args[1], pathspecs=pathspecs)
             elif len(rev_args) >= 1 and _is_rev(rev_args[0]):
                 pathspecs = rev_args[1:] if len(rev_args) > 1 else None
-                if args.cached:
+                if options.cached:
                     file_diffs = diff_staged(repo_root, rev=rev_args[0], pathspecs=pathspecs)
                 else:
                     file_diffs = diff_commit_worktree(repo_root, rev_args[0], pathspecs=pathspecs)
@@ -168,14 +192,14 @@ class DiffCommand(BaseCommand):
                         return 128
 
                 pathspecs = rev_args
-                if args.cached:
+                if options.cached:
                     file_diffs = diff_staged(repo_root, pathspecs=pathspecs)
                 else:
                     file_diffs = diff_unstaged(repo_root, pathspecs=pathspecs)
 
         # Format and output results
         for fd in file_diffs:
-            formatted = format_file_diff(fd, numstat=args.numstat)
+            formatted = format_file_diff(fd, numstat=options.numstat)
             raw = formatted.encode("utf-8", errors="surrogateescape")
             try:
                 sys.stdout.buffer.write(raw)

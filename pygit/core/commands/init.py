@@ -3,11 +3,22 @@ Repository initialization command ('init').
 """
 
 import argparse
+from dataclasses import dataclass
 import sys
 from pathlib import Path
 
 from pygit.core.commands.base import BaseCommand
 from pygit.storage.fs import atomic_write
+
+
+@dataclass(frozen=True)
+class InitOptions:
+    """Typed options for 'pygit init' execution."""
+    directory: str = "."
+
+    @classmethod
+    def from_namespace(cls, args: argparse.Namespace) -> "InitOptions":
+        return cls(directory=getattr(args, "directory", ".") or ".")
 
 
 class InitCommand(BaseCommand):
@@ -25,8 +36,15 @@ class InitCommand(BaseCommand):
         )
 
     @classmethod
-    def run(cls, args: argparse.Namespace) -> int:
-        target_dir = Path(args.directory).resolve()
+    def parse_options(cls, args: argparse.Namespace | InitOptions) -> InitOptions:
+        if isinstance(args, InitOptions):
+            return args
+        return InitOptions.from_namespace(args)
+
+    @classmethod
+    def run(cls, args: argparse.Namespace | InitOptions) -> int:
+        options = cls.parse_options(args)
+        target_dir = Path(options.directory).resolve()
         pygit_dir = target_dir / ".pygit"
         reinit = pygit_dir.is_dir()
 

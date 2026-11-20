@@ -8,6 +8,7 @@ from pathlib import Path
 import stat
 import pytest
 
+from pygit.cli import main
 from pygit.core.branch import create_branch
 from pygit.core.checkout import CheckoutConflictError, checkout
 from pygit.core.commands.add import AddCommand
@@ -356,59 +357,31 @@ def test_checkout_invalid_target_error(repo: Path):
 
 
 def test_checkout_cli_command_run(repo: Path, monkeypatch, capsys):
-    """CheckoutCommand.run handles CLI flags and exit codes."""
+    """Checkout command handles CLI flags and exit codes through main(argv)."""
     monkeypatch.chdir(repo)
     (repo / "f.txt").write_text("v1", encoding="utf-8")
     _commit(repo, "c1")
 
     # 1. checkout -b new-branch
-    ret = CheckoutCommand.run(
-        argparse.Namespace(
-            target="new-branch",
-            start_point=None,
-            branch=True,
-            force=False,
-        )
-    )
+    ret = main(["checkout", "-b", "new-branch"])
     assert ret == 0
     captured = capsys.readouterr()
     assert "Switched to a new branch 'new-branch'" in captured.err
 
     # 2. checkout main
-    ret = CheckoutCommand.run(
-        argparse.Namespace(
-            target="main",
-            start_point=None,
-            branch=False,
-            force=False,
-        )
-    )
+    ret = main(["checkout", "main"])
     assert ret == 0
     captured = capsys.readouterr()
     assert "Switched to branch 'main'" in captured.err
 
     # 3. checkout main again (already on main)
-    ret = CheckoutCommand.run(
-        argparse.Namespace(
-            target="main",
-            start_point=None,
-            branch=False,
-            force=False,
-        )
-    )
+    ret = main(["checkout", "main"])
     assert ret == 0
     captured = capsys.readouterr()
     assert "Already on 'main'" in captured.err
 
     # 4. checkout nonexistent
-    ret = CheckoutCommand.run(
-        argparse.Namespace(
-            target="ghost-branch",
-            start_point=None,
-            branch=False,
-            force=False,
-        )
-    )
+    ret = main(["checkout", "ghost-branch"])
     assert ret == 1
     captured = capsys.readouterr()
     assert "error: pathspec 'ghost-branch' did not match" in captured.err

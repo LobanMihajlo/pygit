@@ -4,15 +4,27 @@ Stages working tree changes in the Index v2 format (DD Section 2.3 & 3.5.2).
 """
 
 import argparse
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import sys
+from typing import List
 
 from pygit.core.commands.base import BaseCommand
 from pygit.core.index import Index, IndexEntry
 from pygit.core.worktree import find_repo_root, scan_worktree_paths
 from pygit.storage.lockfile import LockError
 from pygit.storage.objects import write_object
+
+
+@dataclass(frozen=True)
+class AddOptions:
+    """Typed options for 'pygit add' execution."""
+    paths: List[str] = field(default_factory=list)
+
+    @classmethod
+    def from_namespace(cls, args: argparse.Namespace) -> "AddOptions":
+        return cls(paths=list(getattr(args, "paths", []) or []))
 
 
 class AddCommand(BaseCommand):
@@ -29,13 +41,20 @@ class AddCommand(BaseCommand):
         )
 
     @classmethod
-    def run(cls, args: argparse.Namespace) -> int:
+    def parse_options(cls, args: argparse.Namespace | AddOptions) -> AddOptions:
+        if isinstance(args, AddOptions):
+            return args
+        return AddOptions.from_namespace(args)
+
+    @classmethod
+    def run(cls, args: argparse.Namespace | AddOptions) -> int:
+        options = cls.parse_options(args)
         repo_root = find_repo_root()
         index = Index.read_from(repo_root)
 
         tracked_paths = set(index.entries.keys())
         files_to_stage, paths_to_remove = scan_worktree_paths(
-            repo_root, args.paths, tracked_paths=tracked_paths
+            repo_root, options.paths, tracked_paths=tracked_paths
         )
 
         # Stage deletions for tracked files removed from disk

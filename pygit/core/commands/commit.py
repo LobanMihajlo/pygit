@@ -1,5 +1,7 @@
 import argparse
+from dataclasses import dataclass
 import sys
+from typing import Optional
 
 from pygit.core.commands.base import BaseCommand
 from pygit.core.commit import Commit, parse_commit, serialize_commit
@@ -16,6 +18,22 @@ from pygit.core.tree import build_tree_from_index
 from pygit.core.worktree import WorktreeError, find_repo_root
 from pygit.storage.lockfile import LockError
 from pygit.storage.objects import read_object, write_object
+
+
+@dataclass(frozen=True)
+class CommitOptions:
+    """Typed options for 'pygit commit' execution."""
+    message: str = ""
+    author: Optional[str] = None
+    date: Optional[str] = None
+
+    @classmethod
+    def from_namespace(cls, args: argparse.Namespace) -> "CommitOptions":
+        return cls(
+            message=getattr(args, "message", "") or "",
+            author=getattr(args, "author", None),
+            date=getattr(args, "date", None),
+        )
 
 
 class CommitCommand(BaseCommand):
@@ -42,7 +60,14 @@ class CommitCommand(BaseCommand):
         )
 
     @classmethod
-    def run(cls, args: argparse.Namespace) -> int:
+    def parse_options(cls, args: argparse.Namespace | CommitOptions) -> CommitOptions:
+        if isinstance(args, CommitOptions):
+            return args
+        return CommitOptions.from_namespace(args)
+
+    @classmethod
+    def run(cls, args: argparse.Namespace | CommitOptions) -> int:
+        options = cls.parse_options(args)
         try:
             repo_root = find_repo_root()
         except WorktreeError as e:
@@ -84,13 +109,13 @@ class CommitCommand(BaseCommand):
 
         # 4. Resolve identity and timestamp
         try:
-            author_name, author_email = resolve_identity(repo_root, args.author)
+            author_name, author_email = resolve_identity(repo_root, options.author)
         except IdentityError as e:
             sys.stderr.write(f"fatal: {e}\n")
             return 1
 
         try:
-            epoch, tz = resolve_timestamp(args.date)
+            epoch, tz = resolve_timestamp(options.date)
         except ValueError as e:
             sys.stderr.write(f"fatal: {e}\n")
             return 1
@@ -107,7 +132,7 @@ class CommitCommand(BaseCommand):
             committer_email=author_email,
             committer_time=epoch,
             committer_tz=tz,
-            message=args.message,
+            message=options.message,
             parent_shas=parents,
         )
 

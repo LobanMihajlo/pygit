@@ -8,6 +8,7 @@ import subprocess
 
 import pytest
 
+from pygit.cli import main
 from pygit.core.branch import list_branches
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.branch import BranchCommand
@@ -28,18 +29,8 @@ def run_git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess:
 def test_native_git_recognizes_pygit_branch(repo_with_commit: tuple[Path, str]):
     repo, sha = repo_with_commit
 
-    # Create branch using pygit
-    ret = BranchCommand.run(
-        argparse.Namespace(
-            name="pygit-feature",
-            start_point=None,
-            delete=False,
-            D=False,
-            force=False,
-            verbose=False,
-            all=False,
-        )
-    )
+    # Create branch using pygit CLI
+    ret = main(["branch", "pygit-feature"])
     assert ret == 0
 
     # 1. Native git rev-parse resolves pygit branch to exact SHA
@@ -76,17 +67,7 @@ def test_pygit_deletes_native_git_branch(repo_with_commit: tuple[Path, str]):
     assert (repo / ".pygit" / "refs" / "heads" / "to-remove").is_file()
 
     # PyGit deletes branch
-    ret = BranchCommand.run(
-        argparse.Namespace(
-            name="to-remove",
-            start_point=None,
-            delete=True,
-            D=False,
-            force=False,
-            verbose=False,
-            all=False,
-        )
-    )
+    ret = main(["branch", "-d", "to-remove"])
     assert ret == 0
 
     # Native git verifies deletion
@@ -98,17 +79,7 @@ def test_hierarchical_branch_native_git_parity(repo_with_commit: tuple[Path, str
     repo, sha = repo_with_commit
 
     # Create hierarchical branch feature/sub/system in pygit
-    BranchCommand.run(
-        argparse.Namespace(
-            name="feature/sub/system",
-            start_point=None,
-            delete=False,
-            D=False,
-            force=False,
-            verbose=False,
-            all=False,
-        )
-    )
+    assert main(["branch", "feature/sub/system"]) == 0
 
     # Native git resolves it
     res_rev = run_git(repo, "rev-parse", "feature/sub/system")
@@ -120,9 +91,9 @@ def test_git_fsck_strict_passes_after_branch_operations(repo_with_commit: tuple[
     repo, _ = repo_with_commit
 
     # Perform multiple branch creations and deletions
-    BranchCommand.run(argparse.Namespace(name="b1", start_point=None, delete=False, D=False, force=False, verbose=False, all=False))
-    BranchCommand.run(argparse.Namespace(name="b2", start_point=None, delete=False, D=False, force=False, verbose=False, all=False))
-    BranchCommand.run(argparse.Namespace(name="b2", start_point=None, delete=True, D=False, force=False, verbose=False, all=False))
+    assert main(["branch", "b1"]) == 0
+    assert main(["branch", "b2"]) == 0
+    assert main(["branch", "-d", "b2"]) == 0
 
     # Verify internal integrity with git fsck --strict
     res_fsck = run_git(repo, "fsck", "--strict")

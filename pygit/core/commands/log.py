@@ -1,4 +1,5 @@
 import argparse
+from dataclasses import dataclass
 import datetime
 import sys
 from typing import List, Optional, Set, Tuple
@@ -9,6 +10,24 @@ from pygit.core.commit import Commit, parse_commit
 from pygit.core.refs import RefError, get_head, resolve_ref
 from pygit.core.worktree import WorktreeError, find_repo_root
 from pygit.storage.objects import read_object
+
+
+@dataclass(frozen=True)
+class LogOptions:
+    """Typed options for 'pygit log' execution."""
+    revision: str = "HEAD"
+    oneline: bool = False
+    max_count: Optional[int] = None
+    first_parent: bool = False
+
+    @classmethod
+    def from_namespace(cls, args: argparse.Namespace) -> "LogOptions":
+        return cls(
+            revision=getattr(args, "revision", "HEAD") or "HEAD",
+            oneline=bool(getattr(args, "oneline", False)),
+            max_count=getattr(args, "max_count", None),
+            first_parent=bool(getattr(args, "first_parent", False)),
+        )
 
 
 def format_git_date(epoch: int, tz_str: str) -> str:
@@ -91,7 +110,14 @@ class LogCommand(BaseCommand):
         )
 
     @classmethod
-    def run(cls, args: argparse.Namespace) -> int:
+    def parse_options(cls, args: argparse.Namespace | LogOptions) -> LogOptions:
+        if isinstance(args, LogOptions):
+            return args
+        return LogOptions.from_namespace(args)
+
+    @classmethod
+    def run(cls, args: argparse.Namespace | LogOptions) -> int:
+        options = cls.parse_options(args)
         try:
             repo_root = find_repo_root()
         except WorktreeError as e:
@@ -99,9 +125,9 @@ class LogCommand(BaseCommand):
             return 1
 
         # 1. Resolve starting revision
-        start_sha = resolve_ref(repo_root, args.revision)
+        start_sha = resolve_ref(repo_root, options.revision)
         if not start_sha:
-            if args.revision == "HEAD":
+            if options.revision == "HEAD":
                 try:
                     branch_name, _ = get_head(repo_root)
                 except RefError:
@@ -112,7 +138,7 @@ class LogCommand(BaseCommand):
                 return 1
             else:
                 sys.stderr.write(
-                    f"fatal: ambiguous argument '{args.revision}': unknown revision or path not in the working tree.\n"
+                    f"fatal: ambiguous argument '{options.revision}': unknown revision or path not in the working tree.\n"
                 )
                 return 1
 
@@ -121,16 +147,16 @@ class LogCommand(BaseCommand):
         for current_sha, commit in traverse_commits(
             repo_root,
             [start_sha],
-            max_count=args.max_count,
-            first_parent=args.first_parent,
+            max_count=options.max_count,
+            first_parent=options.first_parent,
         ):
-            if args.oneline:
+            if options.oneline:
                 sys.stdout.write(f"{format_commit_oneline(current_sha, commit)}\n")
             else:
                 output_blocks.append(format_commit_standard(current_sha, commit))
 
         # Print standard formatted output with double newlines between commits
-        if not args.oneline and output_blocks:
+        if not options.oneline and output_blocks:
             sys.stdout.write("\n\n".join(output_blocks) + "\n")
 
         return 0

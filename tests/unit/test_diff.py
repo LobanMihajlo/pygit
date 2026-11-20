@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 import pytest
 
+from pygit.cli import main
 from pygit.algo.diff import (
     Edit,
     Hunk,
@@ -381,7 +382,7 @@ def test_diff_unstaged_modified_and_deleted(repo: Path, capsys: pytest.CaptureFi
     f2.unlink()
     capsys.readouterr()
 
-    exit_code = DiffCommand.run(argparse.Namespace(cached=False, numstat=False, paths=[]))
+    exit_code = main(["diff"])
     assert exit_code == 0
 
     captured = capsys.readouterr()
@@ -405,7 +406,7 @@ def test_diff_unstaged_numstat(repo: Path, capsys: pytest.CaptureFixture):
     f1.write_text("def a(): pass\ndef b(): pass\ndef c(): pass\n")
     capsys.readouterr()
 
-    exit_code = DiffCommand.run(argparse.Namespace(cached=False, numstat=True, paths=[]))
+    exit_code = main(["diff", "--numstat"])
     assert exit_code == 0
 
     captured = capsys.readouterr()
@@ -419,7 +420,7 @@ def test_diff_staged_cached(repo: Path, capsys: pytest.CaptureFixture):
     AddCommand.run(argparse.Namespace(paths=["new_file.txt"]))
 
     # We are in an unborn branch with staged changes
-    exit_code = DiffCommand.run(argparse.Namespace(cached=True, numstat=False, paths=[]))
+    exit_code = main(["diff", "--cached"])
     assert exit_code == 0
 
     captured = capsys.readouterr()
@@ -435,7 +436,7 @@ def test_diff_staged_numstat(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_text("hello\nworld\n")
     AddCommand.run(argparse.Namespace(paths=["f.txt"]))
 
-    exit_code = DiffCommand.run(argparse.Namespace(cached=True, numstat=True, paths=[]))
+    exit_code = main(["diff", "--cached", "--numstat"])
     assert exit_code == 0
 
     captured = capsys.readouterr()
@@ -454,7 +455,7 @@ def test_diff_commits_revision_comparison(repo: Path, capsys: pytest.CaptureFixt
     c2 = _commit(repo, "v2")
     capsys.readouterr()
 
-    exit_code = DiffCommand.run(argparse.Namespace(cached=False, numstat=False, paths=[c1, c2]))
+    exit_code = main(["diff", c1, c2])
     assert exit_code == 0
 
     captured = capsys.readouterr()
@@ -478,7 +479,7 @@ def test_diff_pathspec_filtering(repo: Path, capsys: pytest.CaptureFixture):
     capsys.readouterr()
 
     # Filter strictly to src/
-    DiffCommand.run(argparse.Namespace(cached=False, numstat=True, paths=["src"]))
+    main(["diff", "--numstat", "src"])
     captured = capsys.readouterr()
     assert "src/a.py" in captured.out
     assert "b.txt" not in captured.out
@@ -494,11 +495,11 @@ def test_diff_binary_file_detection(repo: Path, capsys: pytest.CaptureFixture):
     bin_file.write_bytes(b"\x00\x01\x09\x09\x04")
     capsys.readouterr()
 
-    DiffCommand.run(argparse.Namespace(cached=False, numstat=False, paths=[]))
+    main(["diff"])
     captured = capsys.readouterr()
     assert "Binary files a/image.png and b/image.png differ" in captured.out
 
-    DiffCommand.run(argparse.Namespace(cached=False, numstat=True, paths=[]))
+    main(["diff", "--numstat"])
     captured_num = capsys.readouterr()
     assert "-\t-\timage.png" in captured_num.out
 
@@ -592,13 +593,13 @@ def test_diff_staged_added_binary_detection(repo: Path, capsys: pytest.CaptureFi
     AddCommand.run(argparse.Namespace(paths=["new.bin"]))
     capsys.readouterr()
 
-    DiffCommand.run(argparse.Namespace(cached=True, numstat=False, paths=[]))
+    main(["diff", "--cached"])
     captured = capsys.readouterr().out
     assert "new file mode 100644\n" in captured
     assert "index 0000000.." in captured
     assert " 100644" not in captured.splitlines()[2]
     assert "Binary files /dev/null and b/new.bin differ\n" in captured
 
-    DiffCommand.run(argparse.Namespace(cached=True, numstat=True, paths=[]))
+    main(["diff", "--cached", "--numstat"])
     captured_num = capsys.readouterr().out
     assert "-\t-\tnew.bin\n" in captured_num

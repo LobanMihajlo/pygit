@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 import argparse
+from typing import Any
 
 
 class BaseCommand(ABC):
@@ -17,7 +18,7 @@ class BaseCommand(ABC):
 
     @classmethod
     @abstractmethod
-    def run(cls, args: argparse.Namespace) -> int:
+    def run(cls, args: Any) -> int:
         """
         Execute the command logic.
         

@@ -4,7 +4,9 @@ Handles branch listing, creation, and deletion via references and LockFile.
 """
 
 import argparse
+from dataclasses import dataclass
 import sys
+from typing import Optional
 
 from pygit.core.commands.base import BaseCommand
 from pygit.core.branch import (
@@ -19,6 +21,30 @@ from pygit.core.refs import (
 )
 from pygit.core.worktree import WorktreeError, find_repo_root
 from pygit.storage.objects import read_object
+
+
+@dataclass(frozen=True)
+class BranchOptions:
+    """Typed options for 'pygit branch' execution."""
+    name: Optional[str] = None
+    start_point: Optional[str] = None
+    delete: bool = False
+    force: bool = False
+    verbose: bool = False
+    all: bool = False
+
+    @classmethod
+    def from_namespace(cls, args: argparse.Namespace) -> "BranchOptions":
+        delete_flag = bool(getattr(args, "delete", False) or getattr(args, "D", False))
+        force_flag = bool(getattr(args, "force", False) or getattr(args, "D", False))
+        return cls(
+            name=getattr(args, "name", None),
+            start_point=getattr(args, "start_point", None),
+            delete=delete_flag,
+            force=force_flag,
+            verbose=bool(getattr(args, "verbose", False)),
+            all=bool(getattr(args, "all", False)),
+        )
 
 
 class BranchCommand(BaseCommand):
@@ -67,37 +93,44 @@ class BranchCommand(BaseCommand):
         )
 
     @classmethod
-    def run(cls, args: argparse.Namespace) -> int:
+    def parse_options(cls, args: argparse.Namespace | BranchOptions) -> BranchOptions:
+        if isinstance(args, BranchOptions):
+            return args
+        return BranchOptions.from_namespace(args)
+
+    @classmethod
+    def run(cls, args: argparse.Namespace | BranchOptions) -> int:
+        options = cls.parse_options(args)
         try:
             repo_root = find_repo_root()
         except WorktreeError as e:
             print(f"fatal: {e}", file=sys.stderr)
             return 1
 
-        is_delete = bool(args.delete or args.D)
-        is_force_delete = bool(args.D or (args.delete and args.force))
+        is_delete = options.delete
+        is_force_delete = options.force
 
         # 1. Deletion Mode
         if is_delete:
-            if not args.name:
+            if not options.name:
                 print("fatal: branch name required", file=sys.stderr)
                 return 1
             try:
-                old_sha = delete_branch(repo_root, args.name, force=is_force_delete)
-                print(f"Deleted branch {args.name} (was {old_sha[:7]}).")
+                old_sha = delete_branch(repo_root, options.name, force=is_force_delete)
+                print(f"Deleted branch {options.name} (was {old_sha[:7]}).")
                 return 0
             except RefError as e:
                 print(str(e), file=sys.stderr)
                 return 1
 
         # 2. Creation Mode
-        if args.name:
+        if options.name:
             try:
                 create_branch(
                     repo_root,
-                    args.name,
-                    start_point=args.start_point,
-                    force=bool(args.force),
+                    options.name,
+                    start_point=options.start_point,
+                    force=options.force,
                 )
                 return 0
             except RefError as e:
@@ -122,7 +155,7 @@ class BranchCommand(BaseCommand):
                     prefix = f"  {branch_name}"
                     label_width = len(branch_name) + 2
 
-                if args.verbose:
+                if options.verbose:
                     sha = resolve_ref(repo_root, branch_name) or ""
                     subject = ""
                     if sha:

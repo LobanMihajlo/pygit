@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from pygit.cli import main
 from pygit.core.branch import (
     create_branch,
     delete_branch,
@@ -206,17 +207,7 @@ def test_cli_branch_list_and_verbose(repo_with_commit: tuple[Path, str], capsys:
     create_branch(repo, "dev")
 
     # Standard listing
-    res = BranchCommand.run(
-        argparse.Namespace(
-            name=None,
-            start_point=None,
-            delete=False,
-            D=False,
-            force=False,
-            verbose=False,
-            all=False,
-        )
-    )
+    res = main(["branch"])
     assert res == 0
     captured = capsys.readouterr()
     lines = [line.strip() for line in captured.out.strip().split("\n")]
@@ -224,17 +215,7 @@ def test_cli_branch_list_and_verbose(repo_with_commit: tuple[Path, str], capsys:
     assert "* main" in captured.out
 
     # Verbose listing (-v)
-    res_v = BranchCommand.run(
-        argparse.Namespace(
-            name=None,
-            start_point=None,
-            delete=False,
-            D=False,
-            force=False,
-            verbose=True,
-            all=False,
-        )
-    )
+    res_v = main(["branch", "-v"])
     assert res_v == 0
     captured_v = capsys.readouterr()
     assert sha[:7] in captured_v.out
@@ -245,32 +226,12 @@ def test_cli_branch_create_and_delete(repo_with_commit: tuple[Path, str], capsys
     repo, sha = repo_with_commit
 
     # Create via CLI
-    ret_create = BranchCommand.run(
-        argparse.Namespace(
-            name="release-1.0",
-            start_point=None,
-            delete=False,
-            D=False,
-            force=False,
-            verbose=False,
-            all=False,
-        )
-    )
+    ret_create = main(["branch", "release-1.0"])
     assert ret_create == 0
     assert resolve_ref(repo, "release-1.0") == sha
 
     # Delete via CLI
-    ret_del = BranchCommand.run(
-        argparse.Namespace(
-            name="release-1.0",
-            start_point=None,
-            delete=True,
-            D=False,
-            force=False,
-            verbose=False,
-            all=False,
-        )
-    )
+    ret_del = main(["branch", "-d", "release-1.0"])
     assert ret_del == 0
     captured = capsys.readouterr()
     assert f"Deleted branch release-1.0 (was {sha[:7]})." in captured.out
@@ -326,16 +287,6 @@ def test_delete_branch_cli_rejects_traversal(repo_with_commit: tuple[Path, str])
     CLI branch deletion with directory traversal path must fail and leave HEAD intact.
     """
     repo, _ = repo_with_commit
-    ret = BranchCommand.run(
-        argparse.Namespace(
-            name="../../HEAD",
-            start_point=None,
-            delete=True,
-            D=False,
-            force=False,
-            verbose=False,
-            all=False,
-        )
-    )
+    ret = main(["branch", "-d", "../../HEAD"])
     assert ret == 1
     assert (repo / ".pygit" / "HEAD").is_file()
