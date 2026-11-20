@@ -197,3 +197,73 @@ def test_unified_diff_lone_cr_is_not_a_line_break(compat_repo: Path, capsysbinar
     f.write_bytes(b"one\rtwo\nTHREE\n")
     pygit_out, git_out = _pygit_and_git_diff(compat_repo, capsysbinary, cached=False)
     assert pygit_out == git_out
+
+
+def test_unified_diff_reports_mode_change(compat_repo: Path, capsysbinary):
+    """chmod +x on a tracked file: git diff prints 'old mode'/'new mode'; pygit diff must match."""
+    f = compat_repo / "run.sh"
+    f.write_text("echo hi\n")
+    f.chmod(0o644)
+    AddCommand.run(argparse.Namespace(paths=["run.sh"]))
+    _commit(compat_repo, "c1")
+    f.chmod(0o755)
+    pygit_out, git_out = _pygit_and_git_diff(compat_repo, capsysbinary, cached=False)
+    assert pygit_out == git_out
+
+
+def test_unified_diff_new_and_deleted_file_headers(compat_repo: Path, capsysbinary):
+    """Header lines for added, deleted and added-binary files must match git byte for byte."""
+    (compat_repo / "base.txt").write_text("base\n")
+    AddCommand.run(argparse.Namespace(paths=["base.txt"]))
+    _commit(compat_repo, "c1")
+    (compat_repo / "added.txt").write_text("hello\n")
+    (compat_repo / "added.bin").write_bytes(b"\x00\x01bin")
+    (compat_repo / "base.txt").unlink()
+    AddCommand.run(argparse.Namespace(paths=["added.txt", "added.bin", "base.txt"]))
+    pygit_out, git_out = _pygit_and_git_diff(compat_repo, capsysbinary, cached=True)
+    assert pygit_out == git_out
+
+
+def test_diff_single_revision_compares_with_worktree(compat_repo: Path, capsys):
+    """diff HEAD (one revision) compares HEAD with the working tree."""
+    f = compat_repo / "f.txt"
+    f.write_text("one\n")
+    assert main(["add", "f.txt"]) == 0
+    _commit(compat_repo, "c1")
+    f.write_text("two\n")
+    assert main(["add", "f.txt"]) == 0
+    capsys.readouterr()
+
+    assert main(["diff", "--numstat", "HEAD"]) == 0
+    assert capsys.readouterr().out == "1\t1\tf.txt\n"
+
+
+def test_diff_single_revision_full_output_matches_git(compat_repo: Path, capsysbinary):
+    """diff HEAD matches native git byte for byte against the worktree."""
+    f = compat_repo / "f.txt"
+    f.write_text("one\n")
+    assert main(["add", "f.txt"]) == 0
+    _commit(compat_repo, "c1")
+    f.write_text("two\n")
+    assert main(["add", "f.txt"]) == 0
+    f.write_text("three\n")
+
+    capsysbinary.readouterr()
+    assert main(["diff", "HEAD"]) == 0
+    pygit_out = capsysbinary.readouterr().out
+    git = subprocess.run(["git", "diff", "HEAD"], cwd=compat_repo, env=GIT_ENV, capture_output=True, check=True)
+    assert pygit_out == git.stdout
+
+
+def test_diff_rejects_ambiguous_or_bad_revision(compat_repo: Path, capsys):
+    """An unknown revision name must be rejected with fatal ambiguous argument error."""
+    f = compat_repo / "f.txt"
+    f.write_text("one\n")
+    assert main(["add", "f.txt"]) == 0
+    _commit(compat_repo, "c1")
+
+    assert main(["diff", "badrev", "HEAD"]) == 128
+    assert "fatal: ambiguous argument 'badrev'" in capsys.readouterr().err
+
+    assert main(["diff", "nonexistent_file"]) == 128
+    assert "fatal: ambiguous argument 'nonexistent_file'" in capsys.readouterr().err

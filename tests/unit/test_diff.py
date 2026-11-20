@@ -21,6 +21,10 @@ from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
 from pygit.core.commands.diff import DiffCommand
 from pygit.core.diff import (
+    Added,
+    Deleted,
+    FileDiff,
+    Modified,
     diff_commits,
     diff_staged,
     diff_unstaged,
@@ -417,3 +421,88 @@ def test_split_lines_preserves_bare_cr():
     data = b"one\rtwo\nthree\n"
     lines = split_lines(data)
     assert lines == [b"one\rtwo\n", b"three\n"]
+
+
+def test_file_diff_change_variants():
+    """FileDiff properly represents Added, Deleted, and Modified variants."""
+    added = FileDiff(
+        path="a.txt",
+        status="added",
+        old_sha=None,
+        new_sha="1111111",
+        old_mode=None,
+        new_mode=0o100644,
+        edits=[],
+        hunks=[],
+        is_binary=False,
+        change=Added(mode=0o100644, sha="1111111"),
+    )
+    assert isinstance(added.change, Added)
+    assert added.change.mode == 0o100644
+    assert added.change.sha == "1111111"
+
+    deleted = FileDiff(
+        path="d.txt",
+        status="deleted",
+        old_sha="2222222",
+        new_sha=None,
+        old_mode=0o100755,
+        new_mode=None,
+        edits=[],
+        hunks=[],
+        is_binary=False,
+        change=Deleted(mode=0o100755, sha="2222222"),
+    )
+    assert isinstance(deleted.change, Deleted)
+    assert deleted.change.mode == 0o100755
+
+    modified = FileDiff(
+        path="m.txt",
+        status="modified",
+        old_sha="2222222",
+        new_sha="3333333",
+        old_mode=0o100644,
+        new_mode=0o100755,
+        edits=[],
+        hunks=[],
+        is_binary=False,
+        change=Modified(old_mode=0o100644, new_mode=0o100755, old_sha="2222222", new_sha="3333333"),
+    )
+    assert isinstance(modified.change, Modified)
+    assert modified.change.old_mode == 0o100644
+    assert modified.change.new_mode == 0o100755
+
+
+def test_format_file_diff_mode_change_only():
+    """Mode-only change produces 'old mode' / 'new mode' without index or hunks."""
+    fd = FileDiff(
+        path="script.sh",
+        status="modified",
+        old_sha="abcdef1234567890",
+        new_sha="abcdef1234567890",
+        old_mode=0o100644,
+        new_mode=0o100755,
+        edits=[],
+        hunks=[],
+        is_binary=False,
+    )
+    formatted = format_file_diff(fd)
+    assert formatted == "diff --git a/script.sh b/script.sh\nold mode 100644\nnew mode 100755\n"
+
+
+def test_diff_staged_added_binary_detection(repo: Path, capsys: pytest.CaptureFixture):
+    """diff --cached of a newly added binary file emits /dev/null and b/path differ."""
+    (repo / "new.bin").write_bytes(b"\x00\x01\x02\x03")
+    AddCommand.run(argparse.Namespace(paths=["new.bin"]))
+    capsys.readouterr()
+
+    DiffCommand.run(argparse.Namespace(cached=True, numstat=False, paths=[]))
+    captured = capsys.readouterr().out
+    assert "new file mode 100644\n" in captured
+    assert "index 0000000.." in captured
+    assert " 100644" not in captured.splitlines()[2]
+    assert "Binary files /dev/null and b/new.bin differ\n" in captured
+
+    DiffCommand.run(argparse.Namespace(cached=True, numstat=True, paths=[]))
+    captured_num = capsys.readouterr().out
+    assert "-\t-\tnew.bin\n" in captured_num

@@ -20,10 +20,33 @@ from pygit.algo.diff import (
 )
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index
-from pygit.core.refs import RefError, get_head, resolve_ref
+from pygit.core.refs import RefError, get_head, resolve_commit, resolve_ref
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import is_modified
-from pygit.storage.objects import hash_object, read_object
+from pygit.storage.objects import ObjectError, hash_object, read_object
+
+
+@dataclass(frozen=True)
+class Added:
+    mode: int
+    sha: str
+
+
+@dataclass(frozen=True)
+class Deleted:
+    mode: int
+    sha: str
+
+
+@dataclass(frozen=True)
+class Modified:
+    old_mode: int
+    new_mode: int
+    old_sha: str
+    new_sha: str
+
+
+FileChange = Added | Deleted | Modified
 
 
 @dataclass(frozen=True)
@@ -38,6 +61,7 @@ class FileDiff:
     edits: List[Edit]
     hunks: List[Hunk]
     is_binary: bool
+    change: Optional[FileChange] = None
 
 
 def matches_pathspecs(path: str, pathspecs: Optional[List[str]]) -> bool:
@@ -77,6 +101,19 @@ def _compute_single_file_diff(
         edits = myers_diff(lines_a, lines_b)
         hunks = generate_unified_hunks(edits)
 
+    change: FileChange
+    if status == "added":
+        change = Added(mode=new_mode or 0o100644, sha=new_sha or "")
+    elif status == "deleted":
+        change = Deleted(mode=old_mode or 0o100644, sha=old_sha or "")
+    else:
+        change = Modified(
+            old_mode=old_mode or 0o100644,
+            new_mode=new_mode or 0o100644,
+            old_sha=old_sha or "",
+            new_sha=new_sha or "",
+        )
+
     return FileDiff(
         path=path,
         status=status,
@@ -87,6 +124,7 @@ def _compute_single_file_diff(
         edits=edits,
         hunks=hunks,
         is_binary=binary_flag,
+        change=change,
     )
 
 
@@ -117,7 +155,7 @@ def diff_unstaged(
 
         disk_path = repo_root / path
 
-        if not disk_path.exists():
+        if not (disk_path.exists() or disk_path.is_symlink()):
             # File deleted on disk
             try:
                 _, old_bytes = read_object(repo_root, entry.sha1)
@@ -152,6 +190,9 @@ def diff_unstaged(
                 new_mode = 0o100755 if bool(stat_res.st_mode & 0o111) else 0o100644
 
             disk_sha, _ = hash_object("blob", disk_data)
+            if disk_sha == entry.sha1 and new_mode == entry.mode:
+                continue
+
             _, old_bytes = read_object(repo_root, entry.sha1)
 
             file_diffs.append(
@@ -174,15 +215,24 @@ def diff_unstaged(
 
 def diff_staged(
     repo_root: Path,
+    rev: Optional[str] = None,
     pathspecs: Optional[List[str]] = None,
 ) -> List[FileDiff]:
     """
-    Compute staged changes: compares the HEAD commit tree against the Index.
+    Compute staged changes: compares a commit tree (defaults to HEAD) against the Index.
     """
     index = Index.read_from(repo_root)
 
-    # Resolve HEAD commit tree
-    _, head_commit_sha = get_head(repo_root)
+    # Resolve commit tree (defaults to HEAD)
+    head_commit_sha = None
+    if rev is not None:
+        head_commit_sha = resolve_commit(repo_root, rev)
+    else:
+        try:
+            _, head_commit_sha = get_head(repo_root)
+        except Exception:
+            head_commit_sha = None
+
     head_tree_files: Dict[str, Tuple[int, str]] = {}
 
     if head_commit_sha:
@@ -256,6 +306,112 @@ def diff_staged(
                     new_mode=None,
                 )
             )
+
+    return file_diffs
+
+
+def diff_commit_worktree(
+    repo_root: Path,
+    rev: str,
+    pathspecs: Optional[List[str]] = None,
+) -> List[FileDiff]:
+    """
+    Compute differences between a commit tree and the working tree.
+    """
+    commit_sha = resolve_commit(repo_root, rev)
+    _, commit_payload = read_object(repo_root, commit_sha)
+    commit = parse_commit(commit_payload)
+    tree_files = flatten_tree(repo_root, commit.tree_sha)
+
+    index = Index.read_from(repo_root)
+    all_paths = sorted(set(tree_files.keys()) | set(index.entries.keys()))
+    file_diffs: List[FileDiff] = []
+
+    for path in all_paths:
+        if not matches_pathspecs(path, pathspecs):
+            continue
+
+        disk_path = repo_root / path
+        disk_exists = disk_path.is_file() or disk_path.is_symlink()
+        in_tree = path in tree_files
+
+        if in_tree and disk_exists:
+            tree_mode, tree_sha = tree_files[path]
+            try:
+                stat_res = disk_path.lstat()
+                mode_val = stat_res.st_mode
+                if (mode_val & 0o170000) == 0o120000:
+                    disk_data = os.readlink(str(disk_path)).encode("utf-8")
+                    disk_mode = 0o120000
+                else:
+                    disk_data = disk_path.read_bytes()
+                    disk_mode = 0o100755 if bool(mode_val & 0o111) else 0o100644
+
+                disk_sha, _ = hash_object("blob", disk_data)
+                if disk_sha == tree_sha and disk_mode == tree_mode:
+                    continue
+
+                _, old_bytes = read_object(repo_root, tree_sha)
+                file_diffs.append(
+                    _compute_single_file_diff(
+                        path=path,
+                        status="modified",
+                        old_bytes=old_bytes,
+                        new_bytes=disk_data,
+                        old_sha=tree_sha,
+                        new_sha=disk_sha,
+                        old_mode=tree_mode,
+                        new_mode=disk_mode,
+                    )
+                )
+            except OSError:
+                continue
+
+        elif in_tree and not disk_exists:
+            tree_mode, tree_sha = tree_files[path]
+            try:
+                _, old_bytes = read_object(repo_root, tree_sha)
+            except Exception:
+                old_bytes = b""
+            file_diffs.append(
+                _compute_single_file_diff(
+                    path=path,
+                    status="deleted",
+                    old_bytes=old_bytes,
+                    new_bytes=None,
+                    old_sha=tree_sha,
+                    new_sha=None,
+                    old_mode=tree_mode,
+                    new_mode=None,
+                )
+            )
+
+        elif not in_tree and disk_exists:
+            try:
+                stat_res = disk_path.lstat()
+                mode_val = stat_res.st_mode
+                if (mode_val & 0o170000) == 0o120000:
+                    disk_data = os.readlink(str(disk_path)).encode("utf-8")
+                    disk_mode = 0o120000
+                else:
+                    disk_data = disk_path.read_bytes()
+                    disk_mode = 0o100755 if bool(mode_val & 0o111) else 0o100644
+
+                disk_sha, _ = hash_object("blob", disk_data)
+                file_diffs.append(
+                    _compute_single_file_diff(
+                        path=path,
+                        status="added",
+                        old_bytes=None,
+                        new_bytes=disk_data,
+                        old_sha=None,
+                        new_sha=disk_sha,
+                        old_mode=None,
+                        new_mode=disk_mode,
+                    )
+                )
+            except OSError:
+                continue
 
     return file_diffs
 
@@ -380,33 +536,71 @@ def format_file_diff(file_diff: FileDiff, numstat: bool = False) -> str:
     if file_diff.status == "added":
         mode_oct = f"{file_diff.new_mode:o}" if file_diff.new_mode else "100644"
         out.append(f"new file mode {mode_oct}\n")
-        old_label = "/dev/null"
-        new_label = f"b/{file_diff.path}"
+        new_hash = file_diff.new_sha[:7] if file_diff.new_sha else "0000000"
+        out.append(f"index 0000000..{new_hash}\n")
+        if file_diff.is_binary:
+            out.append(f"Binary files /dev/null and b/{file_diff.path} differ\n")
+            return "".join(out)
+        diff_body = format_unified_diff(
+            a_path=file_diff.path,
+            b_path=file_diff.path,
+            hunks=file_diff.hunks,
+            a_label="/dev/null",
+            b_label=f"b/{file_diff.path}",
+        )
+        out.append(diff_body)
+        return "".join(out)
+
     elif file_diff.status == "deleted":
         mode_oct = f"{file_diff.old_mode:o}" if file_diff.old_mode else "100644"
         out.append(f"deleted file mode {mode_oct}\n")
-        old_label = f"a/{file_diff.path}"
-        new_label = "/dev/null"
-    else:
-        old_label = f"a/{file_diff.path}"
-        new_label = f"b/{file_diff.path}"
-
-    old_hash = file_diff.old_sha[:7] if file_diff.old_sha else "0000000"
-    new_hash = file_diff.new_sha[:7] if file_diff.new_sha else "0000000"
-    mode_str = f"{file_diff.new_mode:o}" if file_diff.new_mode else (f"{file_diff.old_mode:o}" if file_diff.old_mode else "100644")
-
-    out.append(f"index {old_hash}..{new_hash} {mode_str}\n")
-
-    if file_diff.is_binary:
-        out.append(f"Binary files a/{file_diff.path} and b/{file_diff.path} differ\n")
+        old_hash = file_diff.old_sha[:7] if file_diff.old_sha else "0000000"
+        out.append(f"index {old_hash}..0000000\n")
+        if file_diff.is_binary:
+            out.append(f"Binary files a/{file_diff.path} and /dev/null differ\n")
+            return "".join(out)
+        diff_body = format_unified_diff(
+            a_path=file_diff.path,
+            b_path=file_diff.path,
+            hunks=file_diff.hunks,
+            a_label=f"a/{file_diff.path}",
+            b_label="/dev/null",
+        )
+        out.append(diff_body)
         return "".join(out)
 
-    diff_body = format_unified_diff(
-        a_path=file_diff.path,
-        b_path=file_diff.path,
-        hunks=file_diff.hunks,
-        a_label=old_label,
-        b_label=new_label,
-    )
-    out.append(diff_body)
-    return "".join(out)
+    else:
+        # status == "modified"
+        old_hash = file_diff.old_sha[:7] if file_diff.old_sha else "0000000"
+        new_hash = file_diff.new_sha[:7] if file_diff.new_sha else "0000000"
+        mode_changed = (
+            file_diff.old_mode is not None
+            and file_diff.new_mode is not None
+            and file_diff.old_mode != file_diff.new_mode
+        )
+        if mode_changed:
+            out.append(f"old mode {file_diff.old_mode:o}\n")
+            out.append(f"new mode {file_diff.new_mode:o}\n")
+
+        content_changed = (file_diff.old_sha != file_diff.new_sha)
+        if content_changed:
+            if mode_changed:
+                out.append(f"index {old_hash}..{new_hash}\n")
+            else:
+                mode_str = f"{file_diff.new_mode:o}" if file_diff.new_mode else (f"{file_diff.old_mode:o}" if file_diff.old_mode else "100644")
+                out.append(f"index {old_hash}..{new_hash} {mode_str}\n")
+
+            if file_diff.is_binary:
+                out.append(f"Binary files a/{file_diff.path} and b/{file_diff.path} differ\n")
+                return "".join(out)
+
+            diff_body = format_unified_diff(
+                a_path=file_diff.path,
+                b_path=file_diff.path,
+                hunks=file_diff.hunks,
+                a_label=f"a/{file_diff.path}",
+                b_label=f"b/{file_diff.path}",
+            )
+            out.append(diff_body)
+
+        return "".join(out)

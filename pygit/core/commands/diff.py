@@ -8,15 +8,20 @@ from pathlib import Path
 from typing import List
 
 from pygit.core.commands.base import BaseCommand
+from pygit.core.commit import parse_commit
 from pygit.core.diff import (
     FileDiff,
+    diff_commit_worktree,
     diff_commits,
     diff_staged,
     diff_unstaged,
     format_file_diff,
 )
-from pygit.core.refs import RefError, resolve_ref
+from pygit.core.index import Index
+from pygit.core.refs import RefError, get_head, resolve_commit, resolve_ref
+from pygit.core.tree import flatten_tree
 from pygit.core.worktree import find_repo_root
+from pygit.storage.objects import ObjectError, read_object
 
 
 class DiffCommand(BaseCommand):
@@ -54,29 +59,119 @@ class DiffCommand(BaseCommand):
             return 128
 
         file_diffs: List[FileDiff] = []
+        raw_positional = args.paths or []
 
-        # Inspect positional arguments for revision specifications
-        positional = args.paths or []
-        is_rev_comparison = False
+        if "--" in raw_positional:
+            dash_idx = raw_positional.index("--")
+            rev_args = raw_positional[:dash_idx]
+            pathspec_args = raw_positional[dash_idx + 1:]
+            is_explicit_pathspec = True
+        else:
+            rev_args = raw_positional
+            pathspec_args = []
+            is_explicit_pathspec = False
 
-        if len(positional) >= 2:
-            rev1_sha = resolve_ref(repo_root, positional[0])
-            rev2_sha = resolve_ref(repo_root, positional[1])
-            if rev1_sha and rev2_sha:
-                is_rev_comparison = True
-                pathspecs = positional[2:] if len(positional) > 2 else None
-                try:
-                    file_diffs = diff_commits(repo_root, positional[0], positional[1], pathspecs=pathspecs)
-                except RefError as err:
-                    sys.stderr.write(f"fatal: {err}\n")
+        def _is_rev(r: str) -> bool:
+            try:
+                resolve_commit(repo_root, r)
+                return True
+            except (RefError, ObjectError):
+                return False
+
+        def _path_exists_in_repo(p: str) -> bool:
+            clean = p.strip().rstrip("/")
+            if not clean:
+                return True
+            if (repo_root / clean).exists() or (repo_root / clean).is_symlink():
+                return True
+            try:
+                idx = Index.read_from(repo_root)
+                if any(k == clean or k.startswith(clean + "/") for k in idx.entries):
+                    return True
+            except Exception:
+                pass
+            try:
+                _, head_sha = get_head(repo_root)
+                if head_sha:
+                    _, payload = read_object(repo_root, head_sha)
+                    commit = parse_commit(payload)
+                    tf = flatten_tree(repo_root, commit.tree_sha)
+                    if any(k == clean or k.startswith(clean + "/") for k in tf):
+                        return True
+            except Exception:
+                pass
+            return False
+
+        if is_explicit_pathspec:
+            pathspecs = pathspec_args if pathspec_args else None
+            if len(rev_args) == 0:
+                if args.cached:
+                    file_diffs = diff_staged(repo_root, pathspecs=pathspecs)
+                else:
+                    file_diffs = diff_unstaged(repo_root, pathspecs=pathspecs)
+            elif len(rev_args) == 1:
+                if not _is_rev(rev_args[0]):
+                    sys.stderr.write(
+                        f"fatal: ambiguous argument '{rev_args[0]}': unknown revision or path not in the working tree.\n"
+                    )
+                    return 128
+                if args.cached:
+                    file_diffs = diff_staged(repo_root, rev=rev_args[0], pathspecs=pathspecs)
+                else:
+                    file_diffs = diff_commit_worktree(repo_root, rev_args[0], pathspecs=pathspecs)
+            elif len(rev_args) == 2:
+                if not _is_rev(rev_args[0]):
+                    sys.stderr.write(
+                        f"fatal: ambiguous argument '{rev_args[0]}': unknown revision or path not in the working tree.\n"
+                    )
+                    return 128
+                if not _is_rev(rev_args[1]):
+                    sys.stderr.write(
+                        f"fatal: ambiguous argument '{rev_args[1]}': unknown revision or path not in the working tree.\n"
+                    )
+                    return 128
+                file_diffs = diff_commits(repo_root, rev_args[0], rev_args[1], pathspecs=pathspecs)
+            else:
+                sys.stderr.write(f"fatal: more than two revisions specified: {rev_args}\n")
+                return 128
+        else:
+            if len(rev_args) == 0:
+                if args.cached:
+                    file_diffs = diff_staged(repo_root)
+                else:
+                    file_diffs = diff_unstaged(repo_root)
+            elif len(rev_args) >= 2 and _is_rev(rev_args[0]) and _is_rev(rev_args[1]):
+                pathspecs = rev_args[2:] if len(rev_args) > 2 else None
+                file_diffs = diff_commits(repo_root, rev_args[0], rev_args[1], pathspecs=pathspecs)
+            elif len(rev_args) >= 1 and _is_rev(rev_args[0]):
+                pathspecs = rev_args[1:] if len(rev_args) > 1 else None
+                if args.cached:
+                    file_diffs = diff_staged(repo_root, rev=rev_args[0], pathspecs=pathspecs)
+                else:
+                    file_diffs = diff_commit_worktree(repo_root, rev_args[0], pathspecs=pathspecs)
+            else:
+                if any(_is_rev(r) for r in rev_args[1:]):
+                    sys.stderr.write(
+                        f"fatal: ambiguous argument '{rev_args[0]}': unknown revision or path not in the working tree.\n"
+                        f"Use '--' to separate paths from revisions, like this:\n"
+                        f"'git <command> [<revision>...] -- [<file>...]'\n"
+                    )
                     return 128
 
-        if not is_rev_comparison:
-            pathspecs = positional if positional else None
-            if args.cached:
-                file_diffs = diff_staged(repo_root, pathspecs=pathspecs)
-            else:
-                file_diffs = diff_unstaged(repo_root, pathspecs=pathspecs)
+                for p in rev_args:
+                    if not _path_exists_in_repo(p):
+                        sys.stderr.write(
+                            f"fatal: ambiguous argument '{p}': unknown revision or path not in the working tree.\n"
+                            f"Use '--' to separate paths from revisions, like this:\n"
+                            f"'git <command> [<revision>...] -- [<file>...]'\n"
+                        )
+                        return 128
+
+                pathspecs = rev_args
+                if args.cached:
+                    file_diffs = diff_staged(repo_root, pathspecs=pathspecs)
+                else:
+                    file_diffs = diff_unstaged(repo_root, pathspecs=pathspecs)
 
         # Format and output results
         for fd in file_diffs:
