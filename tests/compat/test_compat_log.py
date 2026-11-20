@@ -209,3 +209,47 @@ def test_compat_pygit_log_merge_history_matches_git_log(repo: Path, capsys: pyte
         check=True,
     ).stdout
     assert pygit_full == git_full
+
+
+def test_log_order_matches_git_on_merge_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    """
+    DD Section 3.5.2 Level 3:
+    pygit log on a branching history with a merge created by native git must match native git log.
+    Validates reverse-chronological traversal across concurrent branch lines.
+    """
+    import os
+    repo_dir = tmp_path / "native_merge_repo"
+    repo_dir.mkdir()
+    monkeypatch.chdir(repo_dir)
+    subprocess.run(["git", "init", "-q", "-b", "main"], check=True)
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="N",
+        GIT_AUTHOR_EMAIL="n@example.com",
+        GIT_COMMITTER_NAME="N",
+        GIT_COMMITTER_EMAIL="n@example.com",
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_CONFIG_NOSYSTEM="1",
+    )
+
+    def commit(name: str, t: int):
+        (repo_dir / name).write_text(name + "\n", encoding="utf-8")
+        subprocess.run(["git", "add", name], check=True)
+        e = dict(env, GIT_AUTHOR_DATE=f"{t} +0000", GIT_COMMITTER_DATE=f"{t} +0000")
+        subprocess.run(["git", "commit", "-q", "-m", name], env=e, check=True)
+
+    commit("A", 1000000001)
+    subprocess.run(["git", "checkout", "-q", "-b", "feature"], check=True)
+    commit("D", 1000000003)
+    commit("E", 1000000004)
+    subprocess.run(["git", "checkout", "-q", "main"], check=True)
+    commit("B", 1000000002)
+    commit("C", 1000000005)
+    e = dict(env, GIT_AUTHOR_DATE="1000000006 +0000", GIT_COMMITTER_DATE="1000000006 +0000")
+    subprocess.run(["git", "merge", "-q", "--no-ff", "feature", "-m", "M"], env=e, check=True)
+    git_out = subprocess.run(["git", "log", "--oneline"], capture_output=True, text=True, check=True).stdout
+    shutil.move(str(repo_dir / ".git"), str(repo_dir / ".pygit"))
+
+    capsys.readouterr()
+    assert main(["log", "--oneline"]) == 0
+    assert capsys.readouterr().out == git_out
