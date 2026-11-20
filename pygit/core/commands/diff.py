@@ -81,6 +81,10 @@ class DiffCommand(BaseCommand):
         # Format and output results
         for fd in file_diffs:
             formatted = format_file_diff(fd, numstat=args.numstat)
-            sys.stdout.write(formatted)
+            raw = formatted.encode("utf-8", errors="surrogateescape")
+            try:
+                sys.stdout.buffer.write(raw)
+            except AttributeError:
+                sys.stdout.write(formatted)
 
         return 0

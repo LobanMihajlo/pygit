@@ -36,12 +36,16 @@ def is_binary(data: bytes) -> bool:
 
 def split_lines(data: bytes) -> List[bytes]:
     """
-    Split data into lines preserving trailing line terminators (\n, \r\n).
-    If data is empty, returns an empty list.
+    Split data into lines strictly delimited by LF (\\n), preserving trailing line terminators.
+    Bare carriage returns (\\r) are treated as regular characters within a line.
     """
     if not data:
         return []
-    return data.splitlines(keepends=True)
+    parts = data.split(b"\n")
+    if parts[-1] == b"":
+        parts.pop()
+        return [p + b"\n" for p in parts]
+    return [p + b"\n" for p in parts[:-1]] + [parts[-1]]
 
 
 def compute_numstat(edits: List[Edit]) -> Tuple[int, int]:
@@ -377,11 +381,11 @@ def format_unified_diff(
         out.append(format_hunk_header(hunk))
         for edit in hunk.edits:
             prefix = " " if edit.op == "equal" else ("-" if edit.op == "delete" else "+")
-            line_str = edit.line.decode("utf-8", errors="replace")
+            line_str = edit.line.decode("utf-8", errors="surrogateescape")
             out.append(f"{prefix}{line_str}")
 
             # Check if line had no trailing newline
-            if not edit.line.endswith(b"\n") and not edit.line.endswith(b"\r\n"):
+            if not edit.line.endswith(b"\n"):
                 out.append("\n\\ No newline at end of file\n")
 
     return "".join(out)

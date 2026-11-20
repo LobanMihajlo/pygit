@@ -3,8 +3,9 @@ Bilateral compatibility tests for Myers Diff and 'pygit diff' against native Git
 """
 
 import argparse
-import subprocess
+import os
 from pathlib import Path
+import subprocess
 import pytest
 
 from pygit.algo.diff import (
@@ -12,6 +13,7 @@ from pygit.algo.diff import (
     myers_diff,
     split_lines,
 )
+from pygit.cli import main
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
 from pygit.core.commands.diff import DiffCommand
@@ -170,4 +172,28 @@ def test_compat_revision_diff_numstat(compat_repo: Path, capsys: pytest.CaptureF
     pygit_out = capsys.readouterr().out.strip()
 
     git_out = _run_native_git_diff(repo, [c1, c2, "--numstat"])
+    assert pygit_out == git_out
+
+
+GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def _pygit_and_git_diff(repo: Path, capsysbinary, cached: bool = False) -> tuple[bytes, bytes]:
+    """Run pygit diff and native git diff on the same state; return both outputs as raw bytes."""
+    args = ["diff"] + (["--cached"] if cached else [])
+    capsysbinary.readouterr()
+    assert main(args) == 0
+    pygit_out = capsysbinary.readouterr().out
+    git = subprocess.run(["git"] + args, cwd=repo, env=GIT_ENV, capture_output=True, check=True)
+    return pygit_out, git.stdout
+
+
+def test_unified_diff_lone_cr_is_not_a_line_break(compat_repo: Path, capsysbinary):
+    """git splits lines on LF only; a bare CR inside a line must not create a new line."""
+    f = compat_repo / "f.txt"
+    f.write_bytes(b"one\rtwo\nthree\n")
+    AddCommand.run(argparse.Namespace(paths=["f.txt"]))
+    _commit(compat_repo, "c1")
+    f.write_bytes(b"one\rtwo\nTHREE\n")
+    pygit_out, git_out = _pygit_and_git_diff(compat_repo, capsysbinary, cached=False)
     assert pygit_out == git_out

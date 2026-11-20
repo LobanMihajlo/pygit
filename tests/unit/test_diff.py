@@ -401,3 +401,19 @@ def test_diff_binary_file_detection(repo: Path, capsys: pytest.CaptureFixture):
     DiffCommand.run(argparse.Namespace(cached=False, numstat=True, paths=[]))
     captured_num = capsys.readouterr()
     assert "-\t-\timage.png" in captured_num.out
+
+
+def test_unified_diff_keeps_non_utf8_bytes():
+    """Diff formatting must preserve non-UTF-8 bytes without replacing with U+FFFD."""
+    a = [b"caf\xe9\n"]
+    b = [b"caf\xe9 au lait\n"]
+    out = format_unified_diff("f", "f", generate_unified_hunks(myers_diff(a, b)))
+    out_bytes = out if isinstance(out, bytes) else out.encode("utf-8", "surrogateescape")
+    assert out_bytes == b"--- a/f\n+++ b/f\n@@ -1 +1 @@\n-caf\xe9\n+caf\xe9 au lait\n"
+
+
+def test_split_lines_preserves_bare_cr():
+    """split_lines must split strictly on LF, leaving bare CR within line bytes."""
+    data = b"one\rtwo\nthree\n"
+    lines = split_lines(data)
+    assert lines == [b"one\rtwo\n", b"three\n"]
