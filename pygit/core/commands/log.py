@@ -3,6 +3,7 @@ import datetime
 import sys
 from typing import List, Optional, Set, Tuple
 
+from pygit.algo.graph import traverse_commits
 from pygit.core.commands.base import BaseCommand
 from pygit.core.commit import Commit, parse_commit
 from pygit.core.refs import RefError, get_head, resolve_ref
@@ -115,44 +116,18 @@ class LogCommand(BaseCommand):
                 )
                 return 1
 
-        # 2. Traverse history DAG
-        # Pending queue items: (committer_time, sha)
-        visited: Set[str] = set()
-        queue: List[str] = [start_sha]
-        count = 0
+        # 2. Traverse history DAG using algo.graph
         output_blocks: List[str] = []
-
-        while queue:
-            if args.max_count is not None and count >= args.max_count:
-                break
-
-            current_sha = queue.pop(0)
-            if current_sha in visited:
-                continue
-            visited.add(current_sha)
-
-            try:
-                _, payload = read_object(repo_root, current_sha)
-                commit = parse_commit(payload)
-            except Exception as e:
-                sys.stderr.write(f"error: Could not read commit {current_sha}: {e}\n")
-                return 1
-
+        for current_sha, commit in traverse_commits(
+            repo_root,
+            [start_sha],
+            max_count=args.max_count,
+            first_parent=args.first_parent,
+        ):
             if args.oneline:
                 sys.stdout.write(f"{format_commit_oneline(current_sha, commit)}\n")
             else:
                 output_blocks.append(format_commit_standard(current_sha, commit))
-
-            count += 1
-
-            # Determine next parents
-            parents = commit.parent_shas
-            if args.first_parent and parents:
-                parents = [parents[0]]
-
-            for p in parents:
-                if p not in visited:
-                    queue.append(p)
 
         # Print standard formatted output with double newlines between commits
         if not args.oneline and output_blocks:

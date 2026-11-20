@@ -15,6 +15,7 @@ from pygit.algo.graph import (
     is_ancestor,
     load_commit_graph,
     topological_sort,
+    traverse_commits,
 )
 from pygit.core.commit import Commit, serialize_commit
 from pygit.storage.objects import write_object
@@ -248,3 +249,69 @@ def test_load_commit_graph_from_storage(repo: Path):
     assert graph[sha_r] == []
 
     assert find_merge_base(graph, sha_a, sha_b) == sha_r
+
+
+def test_traverse_commits_chronological_order(repo: Path):
+    """
+    traverse_commits yields commits in descending order of committer timestamp,
+    ensuring that across merge branches, newer commits are yielded before older commits.
+    """
+    tree_sha = write_object(repo, "tree", b"")
+
+    # Root commit at t = 100
+    c_root = Commit(tree_sha, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "root", [])
+    sha_root = write_object(repo, "commit", serialize_commit(c_root))
+
+    # Parent 1 on branch 1 at t = 200 (older branch)
+    c_p1 = Commit(tree_sha, "A", "a@ex.com", 200, "+0000", "A", "a@ex.com", 200, "+0000", "p1 (older)", [sha_root])
+    sha_p1 = write_object(repo, "commit", serialize_commit(c_p1))
+
+    # Parent 2 on branch 2 at t = 300 (newer branch)
+    c_p2 = Commit(tree_sha, "A", "a@ex.com", 300, "+0000", "A", "a@ex.com", 300, "+0000", "p2 (newer)", [sha_root])
+    sha_p2 = write_object(repo, "commit", serialize_commit(c_p2))
+
+    # Merge commit at t = 400 with parents [p1, p2]
+    c_merge = Commit(tree_sha, "A", "a@ex.com", 400, "+0000", "A", "a@ex.com", 400, "+0000", "merge", [sha_p1, sha_p2])
+    sha_merge = write_object(repo, "commit", serialize_commit(c_merge))
+
+    # Traversal must follow: merge (400) -> p2 (300) -> p1 (200) -> root (100)
+    shas = [sha for sha, _ in traverse_commits(repo, [sha_merge])]
+    assert shas == [sha_merge, sha_p2, sha_p1, sha_root]
+
+
+def test_traverse_commits_first_parent_flag(repo: Path):
+    """first_parent=True ignores secondary parents of merge commits."""
+    tree_sha = write_object(repo, "tree", b"")
+
+    c_root = Commit(tree_sha, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "root", [])
+    sha_root = write_object(repo, "commit", serialize_commit(c_root))
+
+    c_p1 = Commit(tree_sha, "A", "a@ex.com", 200, "+0000", "A", "a@ex.com", 200, "+0000", "p1", [sha_root])
+    sha_p1 = write_object(repo, "commit", serialize_commit(c_p1))
+
+    c_p2 = Commit(tree_sha, "A", "a@ex.com", 300, "+0000", "A", "a@ex.com", 300, "+0000", "p2", [sha_root])
+    sha_p2 = write_object(repo, "commit", serialize_commit(c_p2))
+
+    c_merge = Commit(tree_sha, "A", "a@ex.com", 400, "+0000", "A", "a@ex.com", 400, "+0000", "merge", [sha_p1, sha_p2])
+    sha_merge = write_object(repo, "commit", serialize_commit(c_merge))
+
+    # First parent only: merge -> p1 -> root (p2 is completely omitted)
+    shas = [sha for sha, _ in traverse_commits(repo, [sha_merge], first_parent=True)]
+    assert shas == [sha_merge, sha_p1, sha_root]
+
+
+def test_traverse_commits_max_count(repo: Path):
+    """max_count limits the total number of yielded commits."""
+    tree_sha = write_object(repo, "tree", b"")
+
+    c1 = Commit(tree_sha, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "c1", [])
+    sha1 = write_object(repo, "commit", serialize_commit(c1))
+
+    c2 = Commit(tree_sha, "A", "a@ex.com", 200, "+0000", "A", "a@ex.com", 200, "+0000", "c2", [sha1])
+    sha2 = write_object(repo, "commit", serialize_commit(c2))
+
+    c3 = Commit(tree_sha, "A", "a@ex.com", 300, "+0000", "A", "a@ex.com", 300, "+0000", "c3", [sha2])
+    sha3 = write_object(repo, "commit", serialize_commit(c3))
+
+    shas = [sha for sha, _ in traverse_commits(repo, [sha3], max_count=2)]
+    assert shas == [sha3, sha2]

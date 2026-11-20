@@ -22,24 +22,24 @@ def test_compat_pygit_log_matches_native_git_log_default(repo: Path, capsys: pyt
     """
     pygit_dir = str(repo / ".pygit")
 
-    # 1. Commit 1
+    # 1. Commit 1 (negative timezone offset: -0500)
     (repo / "file1.txt").write_bytes(b"first\n")
     main(["add", "file1.txt"])
     main([
         "commit",
         "-m", "feat: first commit\n\nDetailed body line 1.",
         "--author", "Alice Smith <alice@example.com>",
-        "--date", "1700000000 +0200",
+        "--date", "1700000000 -0500",
     ])
 
-    # 2. Commit 2
+    # 2. Commit 2 (half-hour timezone offset: +0530)
     (repo / "file2.txt").write_bytes(b"second\n")
     main(["add", "file2.txt"])
     main([
         "commit",
         "-m", "feat: second commit\n\nDetailed body line 2.",
         "--author", "Alice Smith <alice@example.com>",
-        "--date", "1700000100 +0200",
+        "--date", "1700000100 +0530",
     ])
 
     # 3. Run pygit log
@@ -57,7 +57,7 @@ def test_compat_pygit_log_matches_native_git_log_default(repo: Path, capsys: pyt
     git_output = git_res.stdout
 
     # Assert character-for-character equivalence
-    assert pygit_output.strip() == git_output.strip()
+    assert pygit_output == git_output
 
 
 def test_compat_pygit_log_matches_native_git_log_oneline(repo: Path, capsys: pytest.CaptureFixture):
@@ -134,3 +134,78 @@ def test_compat_cross_traversal_git_to_pygit(tmp_path: Path, monkeypatch: pytest
     assert len(lines) == 2
     assert "native commit 2" in lines[0]
     assert "native commit 1" in lines[1]
+
+
+def test_compat_pygit_log_merge_history_matches_git_log(repo: Path, capsys: pytest.CaptureFixture):
+    """
+    On a branching history with a merge commit, pygit log and native git log
+    must produce identical commit order, sorting commits by committer date descending.
+    """
+    pygit_dir = str(repo / ".pygit")
+
+    # Root commit
+    (repo / "root.txt").write_bytes(b"root\n")
+    main(["add", "root.txt"])
+    main(["commit", "-m", "root commit", "--author", "A <a@ex.com>", "--date", "1700000000 +0000"])
+
+    # Branch feat
+    main(["checkout", "-b", "feat"])
+    (repo / "feat.txt").write_bytes(b"feat\n")
+    main(["add", "feat.txt"])
+    main(["commit", "-m", "feat commit (newer)", "--author", "A <a@ex.com>", "--date", "1700000300 +0000"])
+    from pygit.core.refs import get_head
+    _, feat_sha = get_head(repo)
+
+    # Back to main
+    main(["checkout", "main"])
+    (repo / "main.txt").write_bytes(b"main\n")
+    main(["add", "main.txt"])
+    main(["commit", "-m", "main commit (older)", "--author", "A <a@ex.com>", "--date", "1700000100 +0000"])
+    _, main_sha = get_head(repo)
+
+    # Merge commit with parents [main_sha, feat_sha]
+    from pygit.core.commit import Commit, serialize_commit
+    from pygit.storage.objects import write_object
+    from pygit.core.refs import update_head
+
+    merge_commit = Commit(
+        tree_sha=write_object(repo, "tree", b""),
+        author_name="A",
+        author_email="a@ex.com",
+        author_time=1700000400,
+        author_tz="+0000",
+        committer_name="A",
+        committer_email="a@ex.com",
+        committer_time=1700000400,
+        committer_tz="+0000",
+        message="Merge branch 'feat'\n",
+        parent_shas=[main_sha, feat_sha],
+    )
+    merge_sha = write_object(repo, "commit", serialize_commit(merge_commit))
+    update_head(repo, merge_sha, expected_old_sha=main_sha)
+
+    # 1. Compare --oneline output
+    capsys.readouterr()
+    assert main(["log", "--oneline"]) == 0
+    pygit_oneline = capsys.readouterr().out
+
+    git_oneline = subprocess.run(
+        ["git", f"--git-dir={pygit_dir}", "log", "--oneline"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert pygit_oneline == git_oneline
+
+    # 2. Compare full log output
+    capsys.readouterr()
+    assert main(["log"]) == 0
+    pygit_full = capsys.readouterr().out
+
+    git_full = subprocess.run(
+        ["git", f"--git-dir={pygit_dir}", "log"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert pygit_full == git_full

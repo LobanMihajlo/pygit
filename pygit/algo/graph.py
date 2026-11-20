@@ -5,10 +5,11 @@ Provides pure graph functions decoupled from disk I/O, along with a disk commit 
 """
 
 from collections import deque
+import heapq
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Set
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-from pygit.core.commit import parse_commit
+from pygit.core.commit import Commit, parse_commit
 from pygit.storage.objects import read_object
 
 
@@ -192,3 +193,66 @@ def load_commit_graph(repo_root: Path, start_shas: Iterable[str]) -> Dict[str, L
                 queue.append(parent)
 
     return graph
+
+
+def traverse_commits(
+    repo_root: Path,
+    start_shas: Iterable[str],
+    max_count: Optional[int] = None,
+    first_parent: bool = False,
+) -> Iterable[Tuple[str, Commit]]:
+    """
+    Traverse commit history DAG in reverse chronological order matching Git specification.
+    Commits are yielded in descending order of committer timestamp (newest first).
+    Uses a priority queue (max-heap) on committer timestamps, tie-breaking by discovery order.
+
+    Args:
+        repo_root: Root path of the repository containing the object store.
+        start_shas: One or more starting commit SHAs (e.g. HEAD or branch heads).
+        max_count: Optional maximum number of commits to yield.
+        first_parent: If True, only the first parent of merge commits is followed.
+
+    Yields:
+        Tuple of (commit_sha, Commit object) in canonical traversal order.
+    """
+    visited: Set[str] = set()
+    # Heap stores tuples: (-committer_time, counter, commit_sha, commit)
+    heap: List[Tuple[int, int, str, Commit]] = []
+    counter = 0
+    yielded = 0
+
+    def _enqueue(sha: str) -> None:
+        nonlocal counter
+        if not sha or sha in visited:
+            return
+        try:
+            obj_type, payload = read_object(repo_root, sha)
+        except Exception:
+            return
+        if obj_type != "commit":
+            return
+        commit = parse_commit(payload)
+        heapq.heappush(heap, (-commit.committer_time, counter, sha, commit))
+        counter += 1
+
+    for start_sha in start_shas:
+        _enqueue(start_sha)
+
+    while heap:
+        if max_count is not None and yielded >= max_count:
+            break
+
+        neg_time, _, current_sha, commit = heapq.heappop(heap)
+        if current_sha in visited:
+            continue
+        visited.add(current_sha)
+
+        yield current_sha, commit
+        yielded += 1
+
+        if first_parent:
+            if commit.parent_shas:
+                _enqueue(commit.parent_shas[0])
+        else:
+            for parent_sha in commit.parent_shas:
+                _enqueue(parent_sha)
