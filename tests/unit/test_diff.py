@@ -11,6 +11,7 @@ from pygit.algo.diff import (
     Hunk,
     apply_patch,
     compute_numstat,
+    format_hunk_header,
     format_unified_diff,
     generate_unified_hunks,
     is_binary,
@@ -100,8 +101,11 @@ def test_myers_diff_pure_insertion():
 
     hunks = generate_unified_hunks(edits)
     assert len(hunks) == 1
+    assert hunks[0].a_start == 0
     assert hunks[0].a_count == 0
+    assert hunks[0].b_start == 1
     assert hunks[0].b_count == 2
+    assert format_hunk_header(hunks[0]) == "@@ -0,0 +1,2 @@\n"
 
 
 def test_myers_diff_pure_deletion():
@@ -119,6 +123,14 @@ def test_myers_diff_pure_deletion():
     assert add == 0 and rm == 2
 
     assert apply_patch(b"line 1\nline 2\n", edits) == b""
+
+    hunks = generate_unified_hunks(edits)
+    assert len(hunks) == 1
+    assert hunks[0].a_start == 1
+    assert hunks[0].a_count == 2
+    assert hunks[0].b_start == 0
+    assert hunks[0].b_count == 0
+    assert format_hunk_header(hunks[0]) == "@@ -1,2 +0,0 @@\n"
 
 
 def test_myers_diff_paper_example():
@@ -215,11 +227,95 @@ def test_unified_diff_hunk_generation():
     assert h.b_count == 7
 
     diff_text = format_unified_diff("file.txt", "file.txt", hunks)
-    assert "--- a/file.txt\n" in diff_text
-    assert "+++ b/file.txt\n" in diff_text
-    assert "@@ -7,7 +7,7 @@\n" in diff_text
-    assert "-line 10\n" in diff_text
-    assert "+modified line 10\n" in diff_text
+    expected_diff = (
+        "--- a/file.txt\n"
+        "+++ b/file.txt\n"
+        "@@ -7,7 +7,7 @@\n"
+        " line 7\n"
+        " line 8\n"
+        " line 9\n"
+        "-line 10\n"
+        "+modified line 10\n"
+        " line 11\n"
+        " line 12\n"
+        " line 13\n"
+    )
+    assert diff_text == expected_diff
+
+
+def test_myers_tie_breaking_deletions_before_insertions():
+    """
+    Myers diff canonical tie-breaking: on replaced lines, deletions (-)
+    must strictly precede insertions (+) in the edit script and formatted diff.
+    """
+    a = [b"apple\n"]
+    b = [b"orange\n"]
+
+    edits = myers_diff(a, b)
+    assert len(edits) == 2
+    assert edits[0].op == "delete" and edits[0].line == b"apple\n"
+    assert edits[1].op == "insert" and edits[1].line == b"orange\n"
+
+    hunks = generate_unified_hunks(edits)
+    diff_text = format_unified_diff("fruit.txt", "fruit.txt", hunks)
+    expected = (
+        "--- a/fruit.txt\n"
+        "+++ b/fruit.txt\n"
+        "@@ -1 +1 @@\n"
+        "-apple\n"
+        "+orange\n"
+    )
+    assert diff_text == expected
+
+
+def test_apply_patch_detects_corrupt_script():
+    """apply_patch raises ValueError on any script with inconsistent lines, indices, or unconsumed input."""
+    a = b"line 1\nline 2\n"
+
+    # 1. Mismatching equal line content
+    bad_line_edits = [
+        Edit(op="equal", line=b"wrong line\n", a_idx=0, b_idx=0),
+        Edit(op="equal", line=b"line 2\n", a_idx=1, b_idx=1),
+    ]
+    with pytest.raises(ValueError, match="Equal line mismatch at index 0"):
+        apply_patch(a, bad_line_edits)
+
+    # 2. Corrupt a_idx
+    bad_a_idx_edits = [
+        Edit(op="equal", line=b"line 1\n", a_idx=99, b_idx=0),
+        Edit(op="equal", line=b"line 2\n", a_idx=1, b_idx=1),
+    ]
+    with pytest.raises(ValueError, match="Equal edit a_idx mismatch"):
+        apply_patch(a, bad_a_idx_edits)
+
+    # 3. Corrupt b_idx
+    bad_b_idx_edits = [
+        Edit(op="equal", line=b"line 1\n", a_idx=0, b_idx=5),
+        Edit(op="equal", line=b"line 2\n", a_idx=1, b_idx=1),
+    ]
+    with pytest.raises(ValueError, match="Equal edit b_idx mismatch"):
+        apply_patch(a, bad_b_idx_edits)
+
+    # 4. Insert with an a_idx
+    bad_insert_edits = [
+        Edit(op="insert", line=b"new\n", a_idx=0, b_idx=0),
+    ]
+    with pytest.raises(ValueError, match="Insert edit must have a_idx=None"):
+        apply_patch(b"", bad_insert_edits)
+
+    # 5. Delete with a b_idx
+    bad_delete_edits = [
+        Edit(op="delete", line=b"line 1\n", a_idx=0, b_idx=0),
+    ]
+    with pytest.raises(ValueError, match="Delete edit must have b_idx=None"):
+        apply_patch(b"line 1\n", bad_delete_edits)
+
+    # 6. Unconsumed input lines in sequence A
+    incomplete_edits = [
+        Edit(op="equal", line=b"line 1\n", a_idx=0, b_idx=0),
+    ]
+    with pytest.raises(ValueError, match="Edit script did not consume all lines"):
+        apply_patch(a, incomplete_edits)
 
 
 def test_unified_diff_two_distant_hunks():

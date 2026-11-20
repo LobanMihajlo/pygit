@@ -267,3 +267,25 @@ def test_diff_rejects_ambiguous_or_bad_revision(compat_repo: Path, capsys):
 
     assert main(["diff", "nonexistent_file"]) == 128
     assert "fatal: ambiguous argument 'nonexistent_file'" in capsys.readouterr().err
+
+
+def test_compat_unified_diff_pure_insertion_and_deletion_hunk_headers(compat_repo: Path, capsysbinary):
+    """diff --cached matches git byte for byte on pure insertion (@@ -0,0 +1,2 @@) and deletion (@@ -1,2 +0,0 @@)."""
+    # 1. Pure insertion
+    f_new = compat_repo / "new.txt"
+    f_new.write_text("line 1\nline 2\n")
+    assert main(["add", "new.txt"]) == 0
+
+    pygit_out, git_out = _pygit_and_git_diff(compat_repo, capsysbinary, cached=True)
+    assert pygit_out == git_out
+    assert b"@@ -0,0 +1,2 @@\n" in pygit_out
+
+    _commit(compat_repo, "commit new file")
+
+    # 2. Pure deletion
+    f_new.unlink()
+    assert main(["add", "new.txt"]) == 0
+
+    pygit_out, git_out = _pygit_and_git_diff(compat_repo, capsysbinary, cached=True)
+    assert pygit_out == git_out
+    assert b"@@ -1,2 +0,0 @@\n" in pygit_out

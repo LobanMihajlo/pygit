@@ -3,7 +3,8 @@ Property-based tests for Myers Diff Algorithm using Hypothesis (DD Section 6.3).
 Mathematically proves reversibility, identity, and symmetry across pseudo-random text and byte sequences.
 """
 
-from hypothesis import given, settings
+import itertools
+from hypothesis import example, given, settings
 import hypothesis.strategies as st
 
 from pygit.algo.diff import (
@@ -15,7 +16,7 @@ from pygit.algo.diff import (
 
 # Strategy for generating realistic lines of text
 line_strategy = st.text(
-    alphabet=st.characters(blacklist_categories=("Cs",)),  # avoid surrogate pairs
+    alphabet=st.characters(blacklist_categories=("Cs",), blacklist_characters=("\n",)),  # avoid surrogate pairs and embedded newlines
     min_size=0,
     max_size=40,
 ).map(lambda s: (s + "\n").encode("utf-8"))
@@ -90,3 +91,80 @@ def test_diff_arbitrary_binary_stream_reversibility(raw_bytes_a, raw_bytes_b):
     reconstructed = apply_patch(raw_bytes_a, edits)
 
     assert reconstructed == raw_bytes_b
+
+
+def lcs_len(a: list[bytes], b: list[bytes]) -> int:
+    """Textbook dynamic-programming Longest Common Subsequence length."""
+    dp = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(len(a)):
+        for j in range(len(b)):
+            if a[i] == b[j]:
+                dp[i + 1][j + 1] = dp[i][j] + 1
+            else:
+                dp[i + 1][j + 1] = max(dp[i + 1][j], dp[i][j + 1])
+    return dp[len(a)][len(b)]
+
+
+small_alphabet_line = st.sampled_from([b"a\n", b"b\n", b"c\n"])
+small_sequence_strategy = st.lists(small_alphabet_line, min_size=0, max_size=15)
+
+
+@settings(max_examples=100)
+@given(a_lines=small_sequence_strategy, b_lines=small_sequence_strategy)
+@example(
+    a_lines=[b"a\n", b"b\n", b"b\n", b"b\n", b"b\n"],
+    b_lines=[b"b\n", b"b\n", b"a\n", b"b\n", b"b\n", b"a\n"],
+)
+def test_diff_lcs_minimality_property(a_lines, b_lines):
+    """
+    Myers diff produces the Shortest Edit Script (SES).
+    The edit distance D = len(insertions) + len(deletions) must equal
+    len(a) + len(b) - 2 * LCS(a, b).
+    """
+    edits = myers_diff(a_lines, b_lines)
+    add, rm = compute_numstat(edits)
+    d = add + rm
+    expected_d = len(a_lines) + len(b_lines) - 2 * lcs_len(a_lines, b_lines)
+    assert d == expected_d
+
+
+def test_diff_small_scope_exhaustive_minimality():
+    """
+    Exhaustively tests all pairs of sequences over alphabet {a, b, c}
+    up to length 4 (14,641 pairs) against the DP LCS minimality oracle.
+    Guarantees that no sub-optimal path is chosen on small inputs.
+    """
+    chars = [b"a\n", b"b\n", b"c\n"]
+    seqs: list[list[bytes]] = []
+    for length in range(5):
+        for p in itertools.product(chars, repeat=length):
+            seqs.append(list(p))
+
+    for a in seqs:
+        for b in seqs:
+            edits = myers_diff(a, b)
+            add, rm = compute_numstat(edits)
+            d = add + rm
+            expected_d = len(a) + len(b) - 2 * lcs_len(a, b)
+            assert d == expected_d
+
+
+@settings(max_examples=100)
+@given(a_lines=line_list_strategy, b_lines=line_list_strategy)
+def test_diff_indices_monotonic_and_consecutive(a_lines, b_lines):
+    """
+    Verifies that a_idx and b_idx are strictly consecutive and monotonic:
+    - a_idx spans 0..len(a)-1 exactly across equal and delete edits.
+    - b_idx spans 0..len(b)-1 exactly across equal and insert edits.
+    - insert edits have a_idx is None, and delete edits have b_idx is None.
+    """
+    edits = myers_diff(a_lines, b_lines)
+
+    a_indices = [e.a_idx for e in edits if e.op in ("equal", "delete")]
+    b_indices = [e.b_idx for e in edits if e.op in ("equal", "insert")]
+
+    assert a_indices == list(range(len(a_lines)))
+    assert b_indices == list(range(len(b_lines)))
+
+    assert all(e.a_idx is None for e in edits if e.op == "insert")
+    assert all(e.b_idx is None for e in edits if e.op == "delete")

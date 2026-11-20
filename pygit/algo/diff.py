@@ -59,15 +59,59 @@ def compute_numstat(edits: List[Edit]) -> Tuple[int, int]:
     return additions, deletions
 
 
-def apply_patch(a_data: bytes, edits: List[Edit]) -> bytes:
+def apply_patch(a_data: bytes | List[bytes], edits: List[Edit]) -> bytes:
     """
     Apply an edit script to original content A to mathematically reconstruct B.
+    Strictly verifies that:
+    1. Equal and delete operations match sequence A lines and indices exactly.
+    2. Insert operations contain valid b_idx and no a_idx.
+    3. All lines in sequence A are consumed in order.
     Mathematical invariant: apply_patch(A, myers_diff(split_lines(A), split_lines(B))) == B.
     """
+    if isinstance(a_data, list):
+        a_lines = a_data
+    else:
+        a_lines = split_lines(a_data)
     result = bytearray()
+    cursor_a = 0
+    cursor_b = 0
+
     for edit in edits:
-        if edit.op in ("equal", "insert"):
+        if edit.op == "equal":
+            if cursor_a >= len(a_lines):
+                raise ValueError(f"Edit script extends beyond sequence A (cursor_a={cursor_a}, len={len(a_lines)})")
+            if edit.line != a_lines[cursor_a]:
+                raise ValueError(f"Equal line mismatch at index {cursor_a}: expected {a_lines[cursor_a]!r}, got {edit.line!r}")
+            if edit.a_idx != cursor_a:
+                raise ValueError(f"Equal edit a_idx mismatch: expected {cursor_a}, got {edit.a_idx}")
+            if edit.b_idx != cursor_b:
+                raise ValueError(f"Equal edit b_idx mismatch: expected {cursor_b}, got {edit.b_idx}")
             result.extend(edit.line)
+            cursor_a += 1
+            cursor_b += 1
+        elif edit.op == "delete":
+            if cursor_a >= len(a_lines):
+                raise ValueError(f"Delete edit extends beyond sequence A (cursor_a={cursor_a}, len={len(a_lines)})")
+            if edit.line != a_lines[cursor_a]:
+                raise ValueError(f"Delete line mismatch at index {cursor_a}: expected {a_lines[cursor_a]!r}, got {edit.line!r}")
+            if edit.a_idx != cursor_a:
+                raise ValueError(f"Delete edit a_idx mismatch: expected {cursor_a}, got {edit.a_idx}")
+            if edit.b_idx is not None:
+                raise ValueError(f"Delete edit must have b_idx=None, got {edit.b_idx}")
+            cursor_a += 1
+        elif edit.op == "insert":
+            if edit.a_idx is not None:
+                raise ValueError(f"Insert edit must have a_idx=None, got {edit.a_idx}")
+            if edit.b_idx != cursor_b:
+                raise ValueError(f"Insert edit b_idx mismatch: expected {cursor_b}, got {edit.b_idx}")
+            result.extend(edit.line)
+            cursor_b += 1
+        else:
+            raise ValueError(f"Unknown edit operation: {edit.op}")
+
+    if cursor_a != len(a_lines):
+        raise ValueError(f"Edit script did not consume all lines of sequence A: processed {cursor_a}/{len(a_lines)}")
+
     return bytes(result)
 
 
@@ -304,25 +348,24 @@ def generate_unified_hunks(
             a_start = a_lines[0].a_idx + 1
         else:
             # Pure insertion: line in A before the insertion point
-            # Look at preceding edit or default to 0/1
-            if start_idx > 0 and edits[start_idx - 1].a_idx is not None:
-                a_start = edits[start_idx - 1].a_idx + 1
-            elif hunk_edits and hunk_edits[0].b_idx is not None:
-                a_start = 0
-            else:
-                a_start = 1
+            prev_a_idx = None
+            for e in reversed(edits[:start_idx]):
+                if e.a_idx is not None:
+                    prev_a_idx = e.a_idx
+                    break
+            a_start = prev_a_idx + 1 if prev_a_idx is not None else 0
 
         if b_lines:
             assert b_lines[0].b_idx is not None
             b_start = b_lines[0].b_idx + 1
         else:
             # Pure deletion: line in B before the deletion point
-            if start_idx > 0 and edits[start_idx - 1].b_idx is not None:
-                b_start = edits[start_idx - 1].b_idx + 1
-            elif hunk_edits and hunk_edits[0].a_idx is not None:
-                b_start = 0
-            else:
-                b_start = 1
+            prev_b_idx = None
+            for e in reversed(edits[:start_idx]):
+                if e.b_idx is not None:
+                    prev_b_idx = e.b_idx
+                    break
+            b_start = prev_b_idx + 1 if prev_b_idx is not None else 0
 
         hunks.append(
             Hunk(
