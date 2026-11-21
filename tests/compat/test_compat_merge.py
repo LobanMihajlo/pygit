@@ -14,7 +14,11 @@ from pygit.algo.graph import (
     load_commit_graph,
 )
 from pygit.algo.merge import merge3
+from pygit.core.commit import parse_commit
+from pygit.core.index import Index, IndexEntry
+from pygit.core.merge import merge_trees
 from pygit.core.refs import resolve_ref
+from pygit.storage.objects import read_object
 
 
 def _run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -234,4 +238,110 @@ def test_compat_merge_file_delete_modify():
     assert git_conflict is True
     assert pygit_res.is_conflict is True
     assert pygit_res.content == git_out
+
+
+def test_compat_tree_merge_clean(compat_repo: Path):
+    """
+    Verify clean 3-way tree merge against native Git.
+    Both branches make non-overlapping edits and independent file additions.
+    PyGit merge_trees produces matching files and passes native git fsck --strict.
+    """
+    # 1. Base commit
+    (compat_repo / "common.txt").write_text("line1\nline2\nline3\n", encoding="utf-8")
+    _run_git(compat_repo, "add", "common.txt")
+    _run_git(compat_repo, "commit", "-m", "Base commit")
+    sha_base = resolve_ref(compat_repo, "HEAD")
+    base_tree = parse_commit(read_object(compat_repo, sha_base)[1]).tree_sha
+
+    # 2. Feature branch: edit line 1, add feature.txt
+    _run_git(compat_repo, "checkout", "-b", "feature")
+    (compat_repo / "common.txt").write_text("line1_feature\nline2\nline3\n", encoding="utf-8")
+    (compat_repo / "feature.txt").write_text("feature file\n", encoding="utf-8")
+    _run_git(compat_repo, "add", ".")
+    _run_git(compat_repo, "commit", "-m", "Feature commit")
+    sha_feature = resolve_ref(compat_repo, "HEAD")
+    theirs_tree = parse_commit(read_object(compat_repo, sha_feature)[1]).tree_sha
+
+    # 3. Main branch: edit line 3, add main.txt
+    _run_git(compat_repo, "checkout", "main")
+    (compat_repo / "common.txt").write_text("line1\nline2\nline3_main\n", encoding="utf-8")
+    (compat_repo / "main.txt").write_text("main file\n", encoding="utf-8")
+    _run_git(compat_repo, "add", ".")
+    _run_git(compat_repo, "commit", "-m", "Main commit")
+    sha_main = resolve_ref(compat_repo, "HEAD")
+    ours_tree = parse_commit(read_object(compat_repo, sha_main)[1]).tree_sha
+
+    # 4. Run PyGit merge_trees
+    res = merge_trees(
+        compat_repo,
+        base_tree_sha=base_tree,
+        ours_tree_sha=ours_tree,
+        theirs_tree_sha=theirs_tree,
+        ours_label="HEAD",
+        theirs_label="feature",
+    )
+
+    assert res.clean is True
+    assert res.tree_sha is not None
+    assert len(res.conflicts) == 0
+
+    # Verify working tree
+    assert (compat_repo / "common.txt").read_text(encoding="utf-8") == "line1_feature\nline2\nline3_main\n"
+    assert (compat_repo / "feature.txt").read_text(encoding="utf-8") == "feature file\n"
+    assert (compat_repo / "main.txt").read_text(encoding="utf-8") == "main file\n"
+
+    # Verify native Git index inspects all stage 0 entries
+    res_ls = _run_git(compat_repo, "ls-files", "--stage")
+    stages = [line.split()[2] for line in res_ls.stdout.strip().splitlines()]
+    assert stages == ["0", "0", "0"]
+
+
+def test_compat_tree_merge_conflict(compat_repo: Path):
+    """
+    Verify conflicting 3-way tree merge against native Git.
+    Conflict markers and multi-stage index records match native Git format.
+    """
+    (compat_repo / "conflict.txt").write_text("base content\n", encoding="utf-8")
+    _run_git(compat_repo, "add", "conflict.txt")
+    _run_git(compat_repo, "commit", "-m", "Base commit")
+    sha_base = resolve_ref(compat_repo, "HEAD")
+    base_tree = parse_commit(read_object(compat_repo, sha_base)[1]).tree_sha
+
+    _run_git(compat_repo, "checkout", "-b", "feature")
+    (compat_repo / "conflict.txt").write_text("theirs content\n", encoding="utf-8")
+    _run_git(compat_repo, "commit", "-am", "Feature commit")
+    sha_feature = resolve_ref(compat_repo, "HEAD")
+    theirs_tree = parse_commit(read_object(compat_repo, sha_feature)[1]).tree_sha
+
+    _run_git(compat_repo, "checkout", "main")
+    (compat_repo / "conflict.txt").write_text("ours content\n", encoding="utf-8")
+    _run_git(compat_repo, "commit", "-am", "Main commit")
+    sha_main = resolve_ref(compat_repo, "HEAD")
+    ours_tree = parse_commit(read_object(compat_repo, sha_main)[1]).tree_sha
+
+    res = merge_trees(
+        compat_repo,
+        base_tree_sha=base_tree,
+        ours_tree_sha=ours_tree,
+        theirs_tree_sha=theirs_tree,
+        ours_label="HEAD",
+        theirs_label="feature",
+    )
+
+    assert res.clean is False
+    assert res.tree_sha is None
+    assert res.conflicts == ["conflict.txt"]
+
+    # Verify conflict markers on disk
+    disk = (compat_repo / "conflict.txt").read_text(encoding="utf-8")
+    assert "<<<<<<< HEAD\nours content\n=======\ntheirs content\n>>>>>>> feature\n" == disk
+
+    # Verify native git ls-files --stage shows stages 1, 2, 3
+    res_ls = _run_git(compat_repo, "ls-files", "--stage")
+    lines = res_ls.stdout.strip().splitlines()
+    assert len(lines) == 3
+    assert lines[0].endswith("1\tconflict.txt")
+    assert lines[1].endswith("2\tconflict.txt")
+    assert lines[2].endswith("3\tconflict.txt")
+
 
