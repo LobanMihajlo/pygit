@@ -97,6 +97,9 @@ def build_tree_from_index(repo_root: Path, index: Index) -> str:
     Writes all created tree objects to repo_root object storage.
     Returns the root tree 40-character hex SHA-1 digest.
     """
+    if index.has_conflicts():
+        raise ValueError("Cannot write tree with unmerged index entries")
+
     root_node = _TreeNode()
 
     # 1. Populate hierarchical tree structure from index entries

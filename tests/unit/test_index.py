@@ -217,3 +217,136 @@ def test_lockfile_atomic_write_and_read(tmp_path: Path):
     read_back = Index.read_from(tmp_path)
     assert len(read_back.entries) == 1
     assert "a.txt" in read_back.entries
+
+
+def _blob_sha(content: bytes) -> str:
+    return hashlib.sha1(b"blob " + str(len(content)).encode() + b"\x00" + content).hexdigest()
+
+
+def test_multi_stage_index_roundtrip():
+    idx = Index()
+    sha_base = _blob_sha(b"base version content\n")
+    sha_ours = _blob_sha(b"our version content\n")
+    sha_theirs = _blob_sha(b"their version content\n")
+
+    idx.set_conflict("conflict.txt", base_sha=sha_base, ours_sha=sha_ours, theirs_sha=sha_theirs)
+    assert idx.has_conflicts()
+    assert len(idx.all_entries()) == 3
+    assert "conflict.txt" in idx.entries
+
+    # Dominant entry in idx.entries is stage 2 (ours)
+    dominant = idx.get("conflict.txt")
+    assert dominant is not None
+    assert dominant.stage == 2
+    assert dominant.sha1 == sha_ours
+
+    # Stage specific retrievals
+    assert idx.get_stage("conflict.txt", 1).sha1 == sha_base
+    assert idx.get_stage("conflict.txt", 2).sha1 == sha_ours
+    assert idx.get_stage("conflict.txt", 3).sha1 == sha_theirs
+
+    # Binary roundtrip
+    data = idx.to_bytes()
+    parsed = Index.from_bytes(data)
+
+    assert parsed.has_conflicts()
+    assert len(parsed.all_entries()) == 3
+    conflicts = parsed.conflicts()
+    assert "conflict.txt" in conflicts
+    assert set(conflicts["conflict.txt"].keys()) == {1, 2, 3}
+    assert conflicts["conflict.txt"][1].sha1 == sha_base
+    assert conflicts["conflict.txt"][2].sha1 == sha_ours
+    assert conflicts["conflict.txt"][3].sha1 == sha_theirs
+
+
+def test_index_add_resolves_conflict():
+    idx = Index()
+    sha_base = _blob_sha(b"initial base\n")
+    sha_ours = _blob_sha(b"local edit\n")
+    sha_theirs = _blob_sha(b"remote edit\n")
+    resolved_sha = _blob_sha(b"manually resolved edit\n")
+
+    idx.set_conflict(
+        "file.txt",
+        base_sha=sha_base,
+        ours_sha=sha_ours,
+        theirs_sha=sha_theirs,
+    )
+    assert idx.has_conflicts()
+    assert len(idx.all_entries()) == 3
+
+    # Resolve by adding normal stage 0 entry
+    idx.add(IndexEntry.for_conflict("file.txt", resolved_sha, stage=0))
+
+    assert not idx.has_conflicts()
+    assert len(idx.all_entries()) == 1
+    assert idx.get("file.txt").stage == 0
+    assert idx.get("file.txt").sha1 == resolved_sha
+    assert idx.get_stage("file.txt", 1) is None
+    assert idx.get_stage("file.txt", 2) is None
+    assert idx.get_stage("file.txt", 3) is None
+
+
+def test_partial_conflict_stages_add_add_and_modify_delete():
+    """
+    Test 2-stage conflict scenarios:
+      - Add/Add conflict: only stage 2 (ours) and stage 3 (theirs), no ancestor (stage 1).
+      - Modify/Delete conflict: only stage 1 (base) and stage 2 (ours), no remote (stage 3).
+    """
+    idx = Index()
+    sha_ours = _blob_sha(b"new file on ours\n")
+    sha_theirs = _blob_sha(b"new file on theirs\n")
+
+    # 1. Add/Add conflict
+    idx.set_conflict("added_both.txt", ours_sha=sha_ours, theirs_sha=sha_theirs)
+    assert idx.has_conflicts()
+    assert len(idx.conflicts()["added_both.txt"]) == 2
+    assert idx.get_stage("added_both.txt", 1) is None
+    assert idx.get_stage("added_both.txt", 2).sha1 == sha_ours
+    assert idx.get_stage("added_both.txt", 3).sha1 == sha_theirs
+    # Dominant entry picks stage 2 (ours)
+    assert idx.get("added_both.txt").stage == 2
+
+    # 2. Modify/Delete conflict (ours modified, theirs deleted)
+    sha_base = _blob_sha(b"original base content\n")
+    sha_mod = _blob_sha(b"ours modified content\n")
+    idx.set_conflict("mod_del.txt", base_sha=sha_base, ours_sha=sha_mod)
+    assert len(idx.conflicts()["mod_del.txt"]) == 2
+    assert idx.get_stage("mod_del.txt", 1).sha1 == sha_base
+    assert idx.get_stage("mod_del.txt", 2).sha1 == sha_mod
+    assert idx.get_stage("mod_del.txt", 3) is None
+    assert idx.get("mod_del.txt").stage == 2
+
+    # Binary roundtrip preserves both partial conflicts
+    data = idx.to_bytes()
+    parsed = Index.from_bytes(data)
+    assert set(parsed.conflicts()["added_both.txt"].keys()) == {2, 3}
+    assert set(parsed.conflicts()["mod_del.txt"].keys()) == {1, 2}
+
+
+def test_index_remove_resolves_conflict_for_deletion():
+    """Resolving a conflict by deleting the file (pygit rm) removes all conflict stages."""
+    idx = Index()
+    idx.set_conflict(
+        "del_conflict.txt",
+        base_sha=_blob_sha(b"base\n"),
+        ours_sha=_blob_sha(b"ours\n"),
+    )
+    assert idx.has_conflicts()
+    assert "del_conflict.txt" in idx.entries
+
+    idx.remove("del_conflict.txt")
+    assert not idx.has_conflicts()
+    assert "del_conflict.txt" not in idx.entries
+    assert len(idx.all_entries()) == 0
+
+
+def test_build_tree_raises_on_conflict(tmp_path: Path):
+    from pygit.core.tree import build_tree_from_index
+
+    idx = Index()
+    sha_ours = _blob_sha(b"ours\n")
+    sha_theirs = _blob_sha(b"theirs\n")
+    idx.set_conflict("conflict.txt", ours_sha=sha_ours, theirs_sha=sha_theirs)
+    with pytest.raises(ValueError, match="unmerged index entries"):
+        build_tree_from_index(tmp_path, idx)

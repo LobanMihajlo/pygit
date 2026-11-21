@@ -8,7 +8,7 @@ import hashlib
 import os
 from pathlib import Path
 import struct
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from pygit.storage.lockfile import LockFile
 
@@ -75,14 +75,66 @@ class IndexEntry:
             path=path,
         )
 
+    @classmethod
+    def for_conflict(cls, path: str, sha1: str, mode: int = 0o100644, stage: int = 1) -> "IndexEntry":
+        """Construct a minimal index entry for conflict recording (stages 1, 2, 3)."""
+        path_len = min(len(path.encode("utf-8")), 0xFFF)
+        flags = ((stage & 0x3) << 12) | path_len
+        return cls(
+            ctime_s=0,
+            ctime_ns=0,
+            mtime_s=0,
+            mtime_ns=0,
+            dev=0,
+            ino=0,
+            mode=mode,
+            uid=0,
+            gid=0,
+            file_size=0,
+            sha1=sha1,
+            flags=flags,
+            path=path,
+        )
+
 
 class Index:
-    """Represents the Git Index (Staging Area)."""
+    """
+    Represents the Git Index (Staging Area).
+    Directly models Git index_state holding cache_entry records keyed by (path, stage).
+    """
 
-    def __init__(self, entries: Optional[Dict[str, IndexEntry]] = None):
-        # Store entries by path. Normal stages map path -> entry.
-        self.entries: Dict[str, IndexEntry] = entries or {}
+    def __init__(
+        self,
+        entries: Optional[Dict[str, IndexEntry] | Dict[Tuple[str, int], IndexEntry]] = None,
+    ):
+        self._entries: Dict[Tuple[str, int], IndexEntry] = {}
+        self._path_view: Dict[str, IndexEntry] = {}
         self._deleted_paths: Set[str] = set()
+
+        if entries:
+            for k, v in entries.items():
+                if isinstance(k, tuple):
+                    self._entries[k] = v
+                else:
+                    self._entries[(k, v.stage)] = v
+            self._rebuild_path_view()
+
+    @property
+    def entries(self) -> Dict[str, IndexEntry]:
+        """Path-keyed dictionary of dominant entries (stage 0 > stage 2 > stage 3 > stage 1)."""
+        return self._path_view
+
+    def _rebuild_path_view(self) -> None:
+        """Reconstruct dominant path view from _entries."""
+        self._path_view.clear()
+        priority = {0: 4, 2: 3, 3: 2, 1: 1}
+        for (path, stage), entry in self._entries.items():
+            if path not in self._path_view:
+                self._path_view[path] = entry
+            else:
+                curr_stage = self._path_view[path].stage
+                if priority.get(stage, 0) > priority.get(curr_stage, 0):
+                    self._path_view[path] = entry
 
     def add(self, entry: IndexEntry) -> None:
         """Add or update an index entry, resolving file/directory conflicts."""
@@ -90,38 +142,108 @@ class Index:
         parts = entry.path.split("/")
         for i in range(1, len(parts)):
             parent_dir = "/".join(parts[:i])
-            if parent_dir in self.entries:
+            if parent_dir in self._path_view:
                 self.remove(parent_dir)
 
         # 2. If adding 'file', remove any existing entries starting with 'file/'
         prefix = entry.path + "/"
-        for existing_path in list(self.entries.keys()):
+        for existing_path in list(self._path_view.keys()):
             if existing_path.startswith(prefix):
                 self.remove(existing_path)
 
-        self.entries[entry.path] = entry
+        # 3. Add to _entries and update _path_view
+        if entry.stage == 0:
+            # Resolves any conflict: purge all stages for this path
+            for s in (0, 1, 2, 3):
+                self._entries.pop((entry.path, s), None)
+            self._entries[(entry.path, 0)] = entry
+            self._path_view[entry.path] = entry
+        else:
+            # Adding conflict stage: remove stage 0
+            self._entries.pop((entry.path, 0), None)
+            self._entries[(entry.path, entry.stage)] = entry
+            # Update path_view with dominant stage
+            priority = {0: 4, 2: 3, 3: 2, 1: 1}
+            current = self._path_view.get(entry.path)
+            if current is None or current.stage == 0 or priority.get(entry.stage, 0) > priority.get(current.stage, 0):
+                self._path_view[entry.path] = entry
+
         self._deleted_paths.discard(entry.path)
 
+    def add_stage(self, entry: IndexEntry) -> None:
+        """Add a specific stage entry (stages 1, 2, or 3) during merge."""
+        self.add(entry)
+
+    def set_conflict(
+        self,
+        path: str,
+        base_sha: Optional[str] = None,
+        base_mode: int = 0o100644,
+        ours_sha: Optional[str] = None,
+        ours_mode: int = 0o100644,
+        theirs_sha: Optional[str] = None,
+        theirs_mode: int = 0o100644,
+    ) -> None:
+        """Record conflict entries for path across stages 1 (base), 2 (ours), and 3 (theirs)."""
+        self.remove(path)
+        if base_sha is not None:
+            self.add(IndexEntry.for_conflict(path, base_sha, base_mode, stage=1))
+        if ours_sha is not None:
+            self.add(IndexEntry.for_conflict(path, ours_sha, ours_mode, stage=2))
+        if theirs_sha is not None:
+            self.add(IndexEntry.for_conflict(path, theirs_sha, theirs_mode, stage=3))
+
     def remove(self, path: str) -> None:
-        """Remove an entry by path."""
-        self.entries.pop(path, None)
+        """Remove an entry by path across all stages."""
+        for s in (0, 1, 2, 3):
+            self._entries.pop((path, s), None)
+        self._path_view.pop(path, None)
         self._deleted_paths.add(path)
 
+    def remove_stage(self, path: str, stage: int) -> None:
+        """Remove a specific stage entry by (path, stage)."""
+        self._entries.pop((path, stage), None)
+        remaining = [e for (p, _), e in self._entries.items() if p == path]
+        if not remaining:
+            self._path_view.pop(path, None)
+        else:
+            priority = {0: 4, 2: 3, 3: 2, 1: 1}
+            remaining.sort(key=lambda e: priority.get(e.stage, 0), reverse=True)
+            self._path_view[path] = remaining[0]
+
     def get(self, path: str) -> Optional[IndexEntry]:
-        """Retrieve an entry by path."""
-        return self.entries.get(path)
+        """Retrieve an entry by path (stage 0 or dominant stage)."""
+        return self._path_view.get(path)
+
+    def get_stage(self, path: str, stage: int) -> Optional[IndexEntry]:
+        """Retrieve an entry by (path, stage)."""
+        return self._entries.get((path, stage))
+
+    def has_conflicts(self) -> bool:
+        """Check if index contains any unmerged entries (stage > 0)."""
+        return any(stage > 0 for _, stage in self._entries.keys())
+
+    def conflicts(self) -> Dict[str, Dict[int, IndexEntry]]:
+        """Return all conflicted paths mapped to their stage entries."""
+        res: Dict[str, Dict[int, IndexEntry]] = {}
+        for (path, stage), entry in self._entries.items():
+            if stage > 0:
+                res.setdefault(path, {})[stage] = entry
+        return res
+
+    def all_entries(self) -> List[IndexEntry]:
+        """Return all index entries across all stages, sorted strictly by (path, stage)."""
+        return sorted(self._entries.values(), key=lambda e: (e.path.encode("utf-8"), e.stage))
 
     def to_bytes(self) -> bytes:
         """
         Serialize index entries into Git Index v2 binary format with SHA-1 trailer.
-        Entries are strictly sorted by path bytes in ascending order.
+        Entries are strictly sorted by (path, stage) bytes in ascending order.
         """
+        sorted_entries = self.all_entries()
         # Header: DIRC (4 bytes), Version (4 bytes), Count (4 bytes)
-        header = struct.pack(">4sII", INDEX_SIGNATURE, INDEX_VERSION, len(self.entries))
+        header = struct.pack(">4sII", INDEX_SIGNATURE, INDEX_VERSION, len(sorted_entries))
         body = bytearray(header)
-
-        # Sort entries strictly by raw UTF-8 path bytes
-        sorted_entries = sorted(self.entries.values(), key=lambda e: e.path.encode("utf-8"))
 
         for entry in sorted_entries:
             raw_sha = bytes.fromhex(entry.sha1)
@@ -182,7 +304,7 @@ class Index:
         if version != INDEX_VERSION:
             raise IndexCorruptError(f"Unsupported index version: {version}, expected {INDEX_VERSION}")
 
-        entries: Dict[str, IndexEntry] = {}
+        idx = cls()
         curr = 12
         payload_end = len(data) - 20
 
@@ -234,12 +356,10 @@ class Index:
                 flags=flags,
                 path=path,
             )
-            entries[path] = entry
+            idx._entries[(entry.path, entry.stage)] = entry
 
-        # Note: Any remaining data between curr and payload_end represents optional extension
-        # blocks (e.g. TREE, REUC), which are ignored per DD Section 3.5.3.
-
-        return cls(entries=entries)
+        idx._rebuild_path_view()
+        return idx
 
     @classmethod
     def read_from(cls, repo_dir: Path) -> "Index":
@@ -263,11 +383,12 @@ class Index:
                 if raw_existing:
                     try:
                         disk_index = Index.from_bytes(raw_existing)
-                        for path, entry in disk_index.entries.items():
+                        for (path, stage), entry in disk_index._entries.items():
                             if path not in self.entries and path not in self._deleted_paths:
                                 prefix = path + "/"
                                 if not any(e.startswith(prefix) or path.startswith(e + "/") for e in self.entries):
-                                    self.entries[path] = entry
+                                    self._entries[(path, stage)] = entry
+                        self._rebuild_path_view()
                     except Exception:
                         pass
 

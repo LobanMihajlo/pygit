@@ -105,3 +105,106 @@ def test_native_git_ls_files_stage_reads_pygit_index(repo: Path):
     assert lines[0] == f"100644 {sha1} 0\tfile.txt"
     assert lines[1] == f"100755 {sha2} 0\trun.sh"
     assert lines[2] == f"100644 {sha3} 0\tsrc/module.py"
+
+
+def test_native_git_ls_files_stage_reads_conflicted_index(repo: Path):
+    """
+    Verify that native Git reads multi-stage conflict entries (stages 1, 2, 3)
+    created by PyGit and verifies them without error.
+    """
+    pygit_dir = str(repo / ".pygit")
+
+    sha_base = write_object(repo, "blob", b"base content\n")
+    sha_ours = write_object(repo, "blob", b"ours content\n")
+    sha_theirs = write_object(repo, "blob", b"theirs content\n")
+
+    idx = Index()
+    idx.set_conflict("conflict.txt", base_sha=sha_base, ours_sha=sha_ours, theirs_sha=sha_theirs)
+    idx.write_to(repo)
+
+    res = subprocess.run(
+        ["git", f"--git-dir={pygit_dir}", "ls-files", "--stage"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    lines = res.stdout.strip().splitlines()
+    assert len(lines) == 3
+    assert lines[0] == f"100644 {sha_base} 1\tconflict.txt"
+    assert lines[1] == f"100644 {sha_ours} 2\tconflict.txt"
+    assert lines[2] == f"100644 {sha_theirs} 3\tconflict.txt"
+
+
+def test_native_git_ls_files_stage_reads_mixed_clean_and_conflicted_index(repo: Path):
+    """
+    Verify that native Git reads an index containing both clean stage 0 entries
+    and multi-stage conflict entries, with proper deterministic byte-sorting.
+    """
+    pygit_dir = str(repo / ".pygit")
+
+    sha_a = write_object(repo, "blob", b"alpha content\n")
+    sha_b_base = write_object(repo, "blob", b"beta base content\n")
+    sha_b_ours = write_object(repo, "blob", b"beta ours content\n")
+    sha_b_theirs = write_object(repo, "blob", b"beta theirs content\n")
+    sha_c = write_object(repo, "blob", b"gamma content\n")
+
+    idx = Index()
+    # 1. Clean file "a.txt" (stage 0)
+    idx.add(
+        IndexEntry(
+            ctime_s=1700000000,
+            ctime_ns=0,
+            mtime_s=1700000000,
+            mtime_ns=0,
+            dev=1,
+            ino=1,
+            mode=0o100644,
+            uid=1000,
+            gid=1000,
+            file_size=len(b"alpha content\n"),
+            sha1=sha_a,
+            flags=len("a.txt"),
+            path="a.txt",
+        )
+    )
+
+    # 2. Conflicted file "b.txt" (stages 1, 2, 3)
+    idx.set_conflict("b.txt", base_sha=sha_b_base, ours_sha=sha_b_ours, theirs_sha=sha_b_theirs)
+
+    # 3. Clean file "c.txt" (stage 0)
+    idx.add(
+        IndexEntry(
+            ctime_s=1700000000,
+            ctime_ns=0,
+            mtime_s=1700000000,
+            mtime_ns=0,
+            dev=1,
+            ino=3,
+            mode=0o100644,
+            uid=1000,
+            gid=1000,
+            file_size=len(b"gamma content\n"),
+            sha1=sha_c,
+            flags=len("c.txt"),
+            path="c.txt",
+        )
+    )
+
+    idx.write_to(repo)
+
+    # Verify via native git ls-files --stage
+    res = subprocess.run(
+        ["git", f"--git-dir={pygit_dir}", "ls-files", "--stage"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    lines = res.stdout.strip().splitlines()
+    assert len(lines) == 5
+    assert lines[0] == f"100644 {sha_a} 0\ta.txt"
+    assert lines[1] == f"100644 {sha_b_base} 1\tb.txt"
+    assert lines[2] == f"100644 {sha_b_ours} 2\tb.txt"
+    assert lines[3] == f"100644 {sha_b_theirs} 3\tb.txt"
+    assert lines[4] == f"100644 {sha_c} 0\tc.txt"
