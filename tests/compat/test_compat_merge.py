@@ -15,6 +15,7 @@ from pygit.algo.graph import (
 )
 from pygit.algo.merge import merge3
 from pygit.core.commit import parse_commit
+from pygit.core.commands.merge import MergeCommand, MergeOptions
 from pygit.core.index import Index, IndexEntry
 from pygit.core.merge import merge_trees
 from pygit.core.refs import resolve_ref
@@ -343,5 +344,108 @@ def test_compat_tree_merge_conflict(compat_repo: Path):
     assert lines[0].endswith("1\tconflict.txt")
     assert lines[1].endswith("2\tconflict.txt")
     assert lines[2].endswith("3\tconflict.txt")
+
+
+def test_compat_cli_merge_fast_forward(compat_repo: Path):
+    """
+    Verify CLI fast-forward merge against native Git.
+    PyGit fast-forward advances ref, and native git fsck / status confirm clean repository.
+    """
+    (compat_repo / "common.txt").write_text("v1\n", encoding="utf-8")
+    _run_git(compat_repo, "add", "common.txt")
+    _run_git(compat_repo, "commit", "-m", "Initial commit")
+
+    _run_git(compat_repo, "checkout", "-b", "feature")
+    (compat_repo / "feature.txt").write_text("feature content\n", encoding="utf-8")
+    _run_git(compat_repo, "add", "feature.txt")
+    _run_git(compat_repo, "commit", "-m", "Feature commit")
+    sha_feat = resolve_ref(compat_repo, "HEAD")
+
+    _run_git(compat_repo, "checkout", "main")
+
+    # Run PyGit CLI merge
+    ret = MergeCommand.run(MergeOptions(branch="feature"))
+    assert ret == 0
+
+    # Verify native Git confirms fast-forward
+    assert resolve_ref(compat_repo, "HEAD") == sha_feat
+    res_status = _run_git(compat_repo, "status", "--porcelain")
+    assert res_status.stdout.strip() == ""
+    assert (compat_repo / "feature.txt").read_text(encoding="utf-8") == "feature content\n"
+
+
+def test_compat_cli_merge_3way_clean(compat_repo: Path):
+    """
+    Verify CLI 3-way clean merge against native Git.
+    PyGit creates a 2-parent merge commit recognized by native Git.
+    """
+    (compat_repo / "base.txt").write_text("base\n", encoding="utf-8")
+    _run_git(compat_repo, "add", "base.txt")
+    _run_git(compat_repo, "commit", "-m", "Base commit")
+
+    _run_git(compat_repo, "checkout", "-b", "feature")
+    (compat_repo / "feat.txt").write_text("feature file\n", encoding="utf-8")
+    _run_git(compat_repo, "add", "feat.txt")
+    _run_git(compat_repo, "commit", "-m", "Feature commit")
+    sha_feat = resolve_ref(compat_repo, "HEAD")
+
+    _run_git(compat_repo, "checkout", "main")
+    (compat_repo / "main.txt").write_text("main file\n", encoding="utf-8")
+    _run_git(compat_repo, "add", "main.txt")
+    _run_git(compat_repo, "commit", "-m", "Main commit")
+    sha_main = resolve_ref(compat_repo, "HEAD")
+
+    # Configure user in .pygit/config
+    (compat_repo / ".pygit" / "config").write_text("[user]\nname = Tester\nemail = tester@example.com\n", encoding="utf-8")
+
+    # Run PyGit CLI merge
+    ret = MergeCommand.run(MergeOptions(branch="feature"))
+    assert ret == 0
+
+    # Native Git checks
+    merge_sha = resolve_ref(compat_repo, "HEAD")
+    parents = _run_git(compat_repo, "log", "-1", "--format=%P", merge_sha).stdout.strip().split()
+    assert parents == [sha_main, sha_feat]
+
+    res_status = _run_git(compat_repo, "status", "--porcelain")
+    assert res_status.stdout.strip() == ""
+    assert (compat_repo / "feat.txt").is_file()
+    assert (compat_repo / "main.txt").is_file()
+
+
+def test_compat_cli_merge_conflict_and_abort(compat_repo: Path):
+    """
+    Verify conflicting CLI merge against native Git.
+    Native Git sees unmerged files, and PyGit --abort cleanly restores repository.
+    """
+    (compat_repo / "conflict.txt").write_text("base content\n", encoding="utf-8")
+    _run_git(compat_repo, "add", "conflict.txt")
+    _run_git(compat_repo, "commit", "-m", "Base commit")
+
+    _run_git(compat_repo, "checkout", "-b", "feature")
+    (compat_repo / "conflict.txt").write_text("feature content\n", encoding="utf-8")
+    _run_git(compat_repo, "commit", "-am", "Feature commit")
+
+    _run_git(compat_repo, "checkout", "main")
+    (compat_repo / "conflict.txt").write_text("main content\n", encoding="utf-8")
+    _run_git(compat_repo, "commit", "-am", "Main commit")
+
+    # Run PyGit merge -> expect conflict (exit 1)
+    ret = MergeCommand.run(MergeOptions(branch="feature"))
+    assert ret == 1
+
+    # Native Git recognizes unmerged conflict state
+    res_status = _run_git(compat_repo, "status", "--porcelain")
+    assert "UU conflict.txt" in res_status.stdout or "M  conflict.txt" in res_status.stdout
+
+    # Now abort merge via PyGit
+    ret_abort = MergeCommand.run(MergeOptions(abort=True))
+    assert ret_abort == 0
+
+    # Native git status is clean and content restored to main
+    res_clean_status = _run_git(compat_repo, "status", "--porcelain")
+    assert res_clean_status.stdout.strip() == ""
+    assert (compat_repo / "conflict.txt").read_text(encoding="utf-8") == "main content\n"
+
 
 

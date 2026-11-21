@@ -4,21 +4,54 @@ Coordinates content reconciliation (merge3), structural conflicts (modify/delete
 add/add, file/directory), plan-then-execute safety checks, and multi-stage index recording.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import shutil
 from typing import Dict, List, Optional, Set, Tuple
 
+from pygit.algo.graph import (
+    MultipleMergeBasesError,
+    NoMergeBaseError,
+    find_merge_base,
+    load_commit_graph,
+)
 from pygit.algo.merge import merge3
+from pygit.core.checkout import checkout
+from pygit.core.commit import (
+    Commit,
+    parse_commit,
+    serialize_commit,
+)
 from pygit.core.index import Index, IndexEntry
+from pygit.core.refs import (
+    ConcurrencyError,
+    IdentityError,
+    RefError,
+    get_head,
+    resolve_commit,
+    resolve_identity,
+    resolve_timestamp,
+    update_head,
+)
 from pygit.core.tree import build_tree_from_index, flatten_tree
 from pygit.core.worktree import entry_from_disk, is_modified, materialize_entry
+from pygit.storage.lockfile import LockError
 from pygit.storage.objects import read_object, write_object
 
 
 class MergeError(Exception):
     """Base exception for merge errors."""
+    pass
+
+
+class UnresolvedMergeError(MergeError):
+    """Raised when attempting to merge while an unresolved merge conflict exists."""
+    pass
+
+
+class NoMergeToAbortError(MergeError):
+    """Raised when attempting to abort a merge when no MERGE_HEAD exists."""
     pass
 
 
@@ -358,3 +391,185 @@ def merge_trees(
         conflicts=[],
         messages=messages,
     )
+
+
+@dataclass(frozen=True)
+class MergeResult:
+    """High-level result of a branch or commit merge operation."""
+    status: str  # "ALREADY_UP_TO_DATE", "FAST_FORWARD", "CLEAN", "CONFLICT"
+    head_sha: str
+    target_sha: str
+    merge_base: str
+    merge_commit_sha: Optional[str] = None
+    old_head_sha: Optional[str] = None
+    conflicts: List[str] = field(default_factory=list)
+    messages: List[str] = field(default_factory=list)
+
+
+def abort_merge(repo_root: Path) -> None:
+    """
+    Abort the current in-progress merge and restore the pre-merge state.
+    """
+    merge_head_path = repo_root / ".pygit" / "MERGE_HEAD"
+    if not merge_head_path.exists():
+        raise NoMergeToAbortError("There is no merge to abort (MERGE_HEAD missing).")
+
+    current_branch, head_sha = get_head(repo_root)
+    if head_sha is None:
+        raise NoMergeToAbortError("There is no merge to abort.")
+
+    # Restore working directory and index to pre-merge HEAD
+    checkout(repo_root, target=current_branch or head_sha, force=True)
+
+    if merge_head_path.exists():
+        merge_head_path.unlink()
+    merge_msg_path = repo_root / ".pygit" / "MERGE_MSG"
+    if merge_msg_path.exists():
+        merge_msg_path.unlink()
+
+
+def merge(
+    repo_root: Path,
+    branch_or_commit: str,
+    message: Optional[str] = None,
+) -> MergeResult:
+    """
+    High-level merge orchestrator (DD Section 5.2, 5.3, 7 M5).
+    Performs fast-forward or 3-way tree merge using Lowest Common Ancestor (LCA).
+    """
+    if not branch_or_commit:
+        raise ValueError("No branch or commit specified to merge")
+
+    # Guard against starting a merge while an unmerged conflict exists
+    merge_head_path = repo_root / ".pygit" / "MERGE_HEAD"
+    if merge_head_path.exists():
+        raise UnresolvedMergeError(
+            "error: Merging is not possible because you have unmerged files.\n"
+            "fatal: Exiting because of an unresolved conflict."
+        )
+
+    index = Index.read_from(repo_root)
+    if index.has_conflicts():
+        raise UnresolvedMergeError(
+            "error: Merging is not possible because you have unmerged files.\n"
+            "fatal: Exiting because of an unresolved conflict."
+        )
+
+    # Resolve HEAD and Target
+    current_branch, head_sha = get_head(repo_root)
+    if head_sha is None:
+        raise RefError(f"merge: {branch_or_commit} - not something we can merge")
+
+    try:
+        target_sha = resolve_commit(repo_root, branch_or_commit)
+    except RefError:
+        raise RefError(f"merge: {branch_or_commit} - not something we can merge")
+
+    # Build Commit DAG & Compute Merge Base (LCA)
+    graph = load_commit_graph(repo_root, [head_sha, target_sha])
+    merge_base = find_merge_base(graph, head_sha, target_sha)
+
+    # Case 1: Already up to date
+    if merge_base == target_sha:
+        return MergeResult(
+            status="ALREADY_UP_TO_DATE",
+            head_sha=head_sha,
+            target_sha=target_sha,
+            merge_base=merge_base,
+        )
+
+    # Retrieve tree SHAs
+    _, head_payload = read_object(repo_root, head_sha)
+    head_commit = parse_commit(head_payload)
+    ours_tree_sha = head_commit.tree_sha
+
+    _, target_payload = read_object(repo_root, target_sha)
+    target_commit = parse_commit(target_payload)
+    theirs_tree_sha = target_commit.tree_sha
+
+    _, base_payload = read_object(repo_root, merge_base)
+    base_commit = parse_commit(base_payload)
+    base_tree_sha = base_commit.tree_sha
+
+    # Case 2: Fast-forward (merge_base == head_sha)
+    if merge_base == head_sha:
+        merge_trees(
+            repo_root=repo_root,
+            base_tree_sha=ours_tree_sha,
+            ours_tree_sha=ours_tree_sha,
+            theirs_tree_sha=theirs_tree_sha,
+            ours_label="HEAD",
+            theirs_label=branch_or_commit,
+        )
+        update_head(repo_root, target_sha, expected_old_sha=head_sha)
+        return MergeResult(
+            status="FAST_FORWARD",
+            head_sha=target_sha,
+            old_head_sha=head_sha,
+            target_sha=target_sha,
+            merge_base=merge_base,
+        )
+
+    # Case 3: True 3-way merge
+    res = merge_trees(
+        repo_root=repo_root,
+        base_tree_sha=base_tree_sha,
+        ours_tree_sha=ours_tree_sha,
+        theirs_tree_sha=theirs_tree_sha,
+        ours_label="HEAD",
+        theirs_label=branch_or_commit,
+    )
+
+    if res.clean:
+        author_name, author_email = resolve_identity(repo_root)
+        epoch, tz = resolve_timestamp()
+        commit_msg = message if message else f"Merge branch '{branch_or_commit}'\n"
+        if not commit_msg.endswith("\n"):
+            commit_msg += "\n"
+
+        commit = Commit(
+            tree_sha=res.tree_sha,
+            author_name=author_name,
+            author_email=author_email,
+            author_time=epoch,
+            author_tz=tz,
+            committer_name=author_name,
+            committer_email=author_email,
+            committer_time=epoch,
+            committer_tz=tz,
+            message=commit_msg,
+            parent_shas=[head_sha, target_sha],
+        )
+        commit_payload = serialize_commit(commit)
+        commit_sha = write_object(repo_root, "commit", commit_payload)
+
+        update_head(repo_root, commit_sha, expected_old_sha=head_sha)
+        return MergeResult(
+            status="CLEAN",
+            head_sha=commit_sha,
+            old_head_sha=head_sha,
+            target_sha=target_sha,
+            merge_base=merge_base,
+            merge_commit_sha=commit_sha,
+            messages=res.messages,
+        )
+    else:
+        # Write MERGE_HEAD
+        merge_head_path = repo_root / ".pygit" / "MERGE_HEAD"
+        merge_head_path.write_text(f"{target_sha}\n", encoding="utf-8")
+
+        # Write MERGE_MSG
+        conflicts_str = "".join(f"#\t{c}\n" for c in res.conflicts)
+        default_title = message.strip() if message else f"Merge branch '{branch_or_commit}'"
+        msg_body = f"{default_title}\n\n# Conflicts:\n{conflicts_str}"
+        merge_msg_path = repo_root / ".pygit" / "MERGE_MSG"
+        merge_msg_path.write_text(msg_body, encoding="utf-8")
+
+        return MergeResult(
+            status="CONFLICT",
+            head_sha=head_sha,
+            target_sha=target_sha,
+            merge_base=merge_base,
+            conflicts=res.conflicts,
+            messages=res.messages,
+        )

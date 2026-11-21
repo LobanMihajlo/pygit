@@ -1,17 +1,42 @@
+"""
+CLI merge command implementation (DD Section 2.3, 5.2, 5.3, 7 M5).
+Thin CLI adapter delegating to pygit.core.merge.
+"""
+
 import argparse
 from dataclasses import dataclass
+import sys
+from typing import Optional
 
+from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError
 from pygit.core.commands.base import BaseCommand
+from pygit.core.merge import (
+    MergeError,
+    NoMergeToAbortError,
+    UnresolvedMergeError,
+    WorkingTreeCollisionError,
+    abort_merge,
+    merge,
+)
+from pygit.core.refs import ConcurrencyError, IdentityError, RefError
+from pygit.core.worktree import WorktreeError, find_repo_root
+from pygit.storage.lockfile import LockError
 
 
 @dataclass(frozen=True)
 class MergeOptions:
     """Typed options for 'pygit merge' execution."""
     branch: str = ""
+    message: Optional[str] = None
+    abort: bool = False
 
     @classmethod
     def from_namespace(cls, args: argparse.Namespace) -> "MergeOptions":
-        return cls(branch=getattr(args, "branch", "") or "")
+        return cls(
+            branch=getattr(args, "branch", "") or "",
+            message=getattr(args, "message", None),
+            abort=bool(getattr(args, "abort", False)),
+        )
 
 
 class MergeCommand(BaseCommand):
@@ -23,7 +48,19 @@ class MergeCommand(BaseCommand):
     def register_arguments(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             "branch",
-            help="The branch name to merge into current HEAD",
+            nargs="?",
+            default="",
+            help="The branch name or commit to merge into current HEAD",
+        )
+        parser.add_argument(
+            "-m", "--message",
+            default=None,
+            help="Set the commit message to be used for the merge commit",
+        )
+        parser.add_argument(
+            "--abort",
+            action="store_true",
+            help="Abort the current in-progress merge and restore the pre-merge state",
         )
 
     @classmethod
@@ -35,4 +72,64 @@ class MergeCommand(BaseCommand):
     @classmethod
     def run(cls, args: argparse.Namespace | MergeOptions) -> int:
         options = cls.parse_options(args)
-        raise NotImplementedError(f"'{cls.name}' command is not implemented yet")
+        try:
+            repo_root = find_repo_root()
+        except WorktreeError as e:
+            print(str(e), file=sys.stderr)
+            return 128
+
+        # 1. Handle --abort
+        if options.abort:
+            try:
+                abort_merge(repo_root)
+                return 0
+            except NoMergeToAbortError as e:
+                print(f"fatal: {e}", file=sys.stderr)
+                return 128
+            except Exception as e:
+                print(f"fatal: {e}", file=sys.stderr)
+                return 1
+
+        # 2. Validate branch argument
+        if not options.branch:
+            print("fatal: No commit specified to merge.", file=sys.stderr)
+            return 1
+
+        # 3. Execute merge orchestration
+        try:
+            result = merge(repo_root, options.branch, message=options.message)
+        except UnresolvedMergeError as e:
+            print(str(e), file=sys.stderr)
+            return 128
+        except NoMergeBaseError:
+            print("fatal: refusing to merge unrelated histories", file=sys.stderr)
+            return 1
+        except MultipleMergeBasesError:
+            print("fatal: multiple merge bases found", file=sys.stderr)
+            return 1
+        except (RefError, WorkingTreeCollisionError, IdentityError) as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        except (LockError, ConcurrencyError) as e:
+            print(f"fatal: {e}", file=sys.stderr)
+            return 1
+        except Exception as e:
+            print(f"fatal: {e}", file=sys.stderr)
+            return 1
+
+        for msg in result.messages:
+            print(msg)
+
+        if result.status == "ALREADY_UP_TO_DATE":
+            print("Already up to date.")
+            return 0
+        elif result.status == "FAST_FORWARD":
+            print(f"Updating {result.old_head_sha[:7]}..{result.head_sha[:7]}")
+            print("Fast-forward")
+            return 0
+        elif result.status == "CLEAN":
+            print("Merge made by the '3way' strategy.")
+            return 0
+        elif result.status == "CONFLICT":
+            return 1
+        return 0
