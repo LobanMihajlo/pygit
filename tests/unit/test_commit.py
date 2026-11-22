@@ -6,9 +6,20 @@ from pathlib import Path
 import pytest
 
 from pygit.cli import main
-from pygit.core.commit import Commit, CommitCorruptError, parse_commit, serialize_commit
+from pygit.core.commit import (
+    Commit,
+    CommitCorruptError,
+    CommitResult,
+    EmptyCommitMessageError,
+    NothingToCommitError,
+    UnmergedConflictsError,
+    commit,
+    parse_commit,
+    serialize_commit,
+)
+from pygit.core.index import Index, IndexEntry
 from pygit.core.refs import get_head
-from pygit.storage.objects import read_object
+from pygit.storage.objects import read_object, write_object
 
 
 def test_commit_object_roundtrip():
@@ -195,3 +206,168 @@ def test_commit_rejects_malformed_timezone(repo: Path, bad_tz: str):
     ret = main(["commit", "-m", "m", "--author", "A <a@example.com>", "--date", f"1700000000 {bad_tz}"])
     assert ret == 1
     assert get_head(repo)[1] is None
+
+
+def test_commit_unmerged_conflicts_rejected(repo: Path, capsys: pytest.CaptureFixture):
+    """
+    DD Section 5.3 & 7 (M5):
+    Attempting 'pygit commit' when index.has_conflicts() is True must be rejected:
+    outputs 'U\t<file>' to stdout, writes conflict error to stderr, exits with code 128.
+    """
+    (repo / "f.txt").write_bytes(b"initial\n")
+    main(["add", "f.txt"])
+    main(["commit", "-m", "init", "--author", "A <a@ex.com>"])
+
+    # Simulate multi-stage unmerged conflict in index with valid blob objects
+    conflict_file = repo / "conflict.txt"
+    conflict_file.write_bytes(b"conflict data\n")
+    st = conflict_file.stat()
+    sha1 = write_object(repo, "blob", b"base version\n")
+    sha2 = write_object(repo, "blob", b"ours version\n")
+
+    idx = Index()
+    idx.add(IndexEntry.from_stat("conflict.txt", sha1, st, stage=1))
+    idx.add(IndexEntry.from_stat("conflict.txt", sha2, st, stage=2))
+    idx.write_to(repo)
+
+    ret = main(["commit", "-m", "try to commit", "--author", "A <a@ex.com>"])
+    assert ret == 128
+
+    captured = capsys.readouterr()
+    assert "U\tconflict.txt\n" in captured.out
+    assert "error: Committing is not possible because you have unmerged files." in captured.err
+    assert "fatal: Exiting because of an unresolved conflict." in captured.err
+
+
+def test_commit_merge_head_creates_two_parent_commit(repo: Path, make_commit):
+    """
+    DD Section 5.2, 5.3:
+    When .pygit/MERGE_HEAD exists, committing (without -m) creates a 2-parent commit
+    [parent_sha, merge_head_sha], defaults to message in .pygit/MERGE_MSG, and cleans up
+    both MERGE_HEAD and MERGE_MSG.
+    """
+    (repo / "f.txt").write_bytes(b"v1\n")
+    main(["add", "f.txt"])
+    main(["commit", "-m", "c1", "--author", "A <a@ex.com>"])
+    _, c1_sha = get_head(repo)
+    assert c1_sha is not None
+
+    c2_sha = make_commit(repo, "c2", parents=[c1_sha])
+
+    # Simulate pending merge state
+    (repo / ".pygit" / "MERGE_HEAD").write_text(f"{c2_sha}\n", encoding="utf-8")
+    expected_msg = "Merge branch 'feature'\n\n# Conflicts:\n#\tf.txt\n"
+    (repo / ".pygit" / "MERGE_MSG").write_text(expected_msg, encoding="utf-8")
+
+    # Update file resolving conflict
+    (repo / "f.txt").write_bytes(b"v2\n")
+    main(["add", "f.txt"])
+
+    ret = main(["commit", "--author", "A <a@ex.com>"])
+    assert ret == 0
+
+    _, merge_sha = get_head(repo)
+    assert merge_sha is not None
+    _, payload = read_object(repo, merge_sha)
+    commit = parse_commit(payload)
+
+    assert commit.parent_shas == [c1_sha, c2_sha]
+    assert commit.message == expected_msg
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+    assert not (repo / ".pygit" / "MERGE_MSG").exists()
+
+
+def test_commit_merge_head_bypasses_clean_tree_check(repo: Path, make_commit):
+    """
+    In native Git, committing during a merge is permitted even if the resulting tree
+    matches HEAD (e.g. conflict resolved by choosing HEAD's version).
+    """
+    (repo / "f.txt").write_bytes(b"v1\n")
+    main(["add", "f.txt"])
+    main(["commit", "-m", "c1", "--author", "A <a@ex.com>"])
+    _, c1_sha = get_head(repo)
+    assert c1_sha is not None
+
+    c2_sha = make_commit(repo, "c2", parents=[c1_sha])
+
+    (repo / ".pygit" / "MERGE_HEAD").write_text(f"{c2_sha}\n", encoding="utf-8")
+    (repo / ".pygit" / "MERGE_MSG").write_text("Merge branch 'other'\n", encoding="utf-8")
+
+    # Working tree and index are clean / match c1 tree
+    ret = main(["commit", "--author", "A <a@ex.com>"])
+    assert ret == 0
+
+    _, merge_sha = get_head(repo)
+    assert merge_sha != c1_sha
+    _, payload = read_object(repo, merge_sha)
+    commit = parse_commit(payload)
+    assert commit.parent_shas == [c1_sha, c2_sha]
+
+
+def test_commit_merge_head_with_custom_message(repo: Path, make_commit):
+    """
+    Verify that providing -m overrides MERGE_MSG when committing a merge.
+    """
+    (repo / "f.txt").write_bytes(b"v1\n")
+    main(["add", "f.txt"])
+    main(["commit", "-m", "c1", "--author", "A <a@ex.com>"])
+    _, c1_sha = get_head(repo)
+
+    c2_sha = make_commit(repo, "c2", parents=[c1_sha])
+
+    (repo / ".pygit" / "MERGE_HEAD").write_text(f"{c2_sha}\n", encoding="utf-8")
+    (repo / ".pygit" / "MERGE_MSG").write_text("Default merge message\n", encoding="utf-8")
+
+    (repo / "f.txt").write_bytes(b"v2\n")
+    main(["add", "f.txt"])
+
+    ret = main(["commit", "-m", "Custom merge message", "--author", "A <a@ex.com>"])
+    assert ret == 0
+
+    _, merge_sha = get_head(repo)
+    _, payload = read_object(repo, merge_sha)
+    commit = parse_commit(payload)
+    assert commit.message == "Custom merge message\n"
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+    assert not (repo / ".pygit" / "MERGE_MSG").exists()
+
+
+def test_commit_no_message_when_not_merging_fails(repo: Path, capsys: pytest.CaptureFixture):
+    """
+    When not merging and -m is omitted, commit must fail with an informative message.
+    """
+    (repo / "f.txt").write_bytes(b"content\n")
+    main(["add", "f.txt"])
+
+    ret = main(["commit", "--author", "A <a@ex.com>"])
+    assert ret == 1
+
+    captured = capsys.readouterr()
+    assert "no commit message specified" in captured.err
+
+
+def test_commit_domain_function_direct(repo: Path):
+    """
+    Directly test the domain function 'commit()' in pygit.core.commit.
+    """
+    (repo / "f.txt").write_bytes(b"hello world\n")
+    main(["add", "f.txt"])
+
+    res = commit(repo, message="domain commit", author="Dev <dev@pygit.org>")
+    assert isinstance(res, CommitResult)
+    assert res.is_root_commit is True
+    assert res.is_merge is False
+    assert res.message == "domain commit"
+    assert res.branch_display == "main"
+
+    # Subsequent commit without changes raises NothingToCommitError
+    with pytest.raises(NothingToCommitError):
+        commit(repo, message="empty commit", author="Dev <dev@pygit.org>")
+
+    # Empty message raises EmptyCommitMessageError
+    (repo / "f.txt").write_bytes(b"hello world 2\n")
+    main(["add", "f.txt"])
+    with pytest.raises(EmptyCommitMessageError):
+        commit(repo, message="", author="Dev <dev@pygit.org>")
+
+

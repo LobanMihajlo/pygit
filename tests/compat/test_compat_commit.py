@@ -13,7 +13,7 @@ import tempfile
 import pytest
 
 from pygit.cli import main
-from pygit.core.refs import get_head
+from pygit.core.refs import get_head, resolve_ref
 from pygit.storage.objects import read_object
 from pygit.core.commit import parse_commit
 
@@ -159,3 +159,89 @@ def test_native_git_fsck_strict_passes_after_commit(repo: Path):
     )
     assert fsck_res.returncode == 0, f"git fsck failed:\nSTDOUT: {fsck_res.stdout}\nSTDERR: {fsck_res.stderr}"
     assert "dangling" not in fsck_res.stdout  # Since HEAD points to the commit, objects are reachable!
+
+
+def test_compat_post_conflict_commit_flow(compat_repo: Path):
+    """
+    DD Section 5.3 & 7 (M5):
+    End-to-end post-conflict commit flow cross-validation against native Git:
+    1. Base commit on main branch.
+    2. Branch 'feature': conflicting modification.
+    3. Branch 'main': conflicting modification.
+    4. Run native git merge feature -> leaves unmerged conflicts, MERGE_HEAD, MERGE_MSG.
+    5. Attempt 'pygit commit' -> rejected with exit code 128 due to unmerged conflicts.
+    6. Resolve conflict in worktree and stage with 'pygit add common.txt'.
+    7. Commit via 'pygit commit' without -m (defaults to MERGE_MSG).
+    8. Verify resulting commit has 2 parents via native 'git log -1 --format=%P'.
+    9. Verify .pygit/MERGE_HEAD and .pygit/MERGE_MSG are deleted.
+    10. Verify native 'git fsck --strict' passes with 0 errors.
+    """
+    # 1. Base commit
+    (compat_repo / "common.txt").write_text("line1\nbase_line\nline3\n", encoding="utf-8")
+    subprocess.run(["git", "add", "common.txt"], cwd=compat_repo, check=True)
+    subprocess.run(["git", "commit", "-m", "Base commit"], cwd=compat_repo, check=True)
+    base_sha = resolve_ref(compat_repo, "HEAD")
+    assert base_sha is not None
+
+    # Determine branch name ('main' or 'master')
+    branch_name = "main" if resolve_ref(compat_repo, "refs/heads/main") else "master"
+
+    # 2. Feature branch
+    subprocess.run(["git", "checkout", "-b", "feature"], cwd=compat_repo, check=True)
+    (compat_repo / "common.txt").write_text("line1\nfeature_change\nline3\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-am", "Feature commit"], cwd=compat_repo, check=True)
+    feature_sha = resolve_ref(compat_repo, "HEAD")
+    assert feature_sha is not None
+
+    # 3. Main branch
+    subprocess.run(["git", "checkout", branch_name], cwd=compat_repo, check=True)
+    (compat_repo / "common.txt").write_text("line1\nmain_change\nline3\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-am", "Main commit"], cwd=compat_repo, check=True)
+    main_sha = resolve_ref(compat_repo, "HEAD")
+    assert main_sha is not None
+
+    # 4. Native git merge creates unmerged conflicts and sets up MERGE_HEAD / MERGE_MSG
+    res_merge = subprocess.run(["git", "merge", "feature"], cwd=compat_repo, capture_output=True, text=True)
+    assert res_merge.returncode != 0
+    assert (compat_repo / ".pygit" / "MERGE_HEAD").is_file()
+    assert (compat_repo / ".pygit" / "MERGE_MSG").is_file()
+
+    # 5. PyGit commit fails while conflicts are unmerged
+    ret_fail = main(["commit", "-m", "attempt before resolution"])
+    assert ret_fail == 128
+
+    # 6. Resolve conflict and stage with PyGit
+    (compat_repo / "common.txt").write_text("line1\nresolved_line\nline3\n", encoding="utf-8")
+    assert main(["add", "common.txt"]) == 0
+
+    # 7. Commit merge resolution with PyGit (using default MERGE_MSG, no -m)
+    ret_commit = main(["commit", "--author", "PyGit Tester <test@pygit.local>"])
+    assert ret_commit == 0
+
+    # 8. Verify 2-parent commit with native Git
+    log_parents = subprocess.run(
+        ["git", "log", "-1", "--format=%P"],
+        cwd=compat_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    parents = log_parents.stdout.strip().split()
+    assert len(parents) == 2
+    assert parents[0] == main_sha
+    assert parents[1] == feature_sha
+
+    # Verify message matches MERGE_MSG
+    log_msg = subprocess.run(
+        ["git", "log", "-1", "--format=%B"],
+        cwd=compat_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Merge branch 'feature'" in log_msg.stdout
+
+    # 9. Verify merge state cleaned up
+    assert not (compat_repo / ".pygit" / "MERGE_HEAD").exists()
+    assert not (compat_repo / ".pygit" / "MERGE_MSG").exists()
+

@@ -20,6 +20,7 @@ from pygit.algo.merge import merge3
 from pygit.core.checkout import checkout
 from pygit.core.commit import (
     Commit,
+    create_commit,
     parse_commit,
     serialize_commit,
 )
@@ -521,27 +522,13 @@ def merge(
     )
 
     if res.clean:
-        author_name, author_email = resolve_identity(repo_root)
-        epoch, tz = resolve_timestamp()
         commit_msg = message if message else f"Merge branch '{branch_or_commit}'\n"
-        if not commit_msg.endswith("\n"):
-            commit_msg += "\n"
-
-        commit = Commit(
+        commit_sha = create_commit(
+            repo_root=repo_root,
             tree_sha=res.tree_sha,
-            author_name=author_name,
-            author_email=author_email,
-            author_time=epoch,
-            author_tz=tz,
-            committer_name=author_name,
-            committer_email=author_email,
-            committer_time=epoch,
-            committer_tz=tz,
-            message=commit_msg,
             parent_shas=[head_sha, target_sha],
+            message=commit_msg,
         )
-        commit_payload = serialize_commit(commit)
-        commit_sha = write_object(repo_root, "commit", commit_payload)
 
         update_head(repo_root, commit_sha, expected_old_sha=head_sha)
         return MergeResult(
