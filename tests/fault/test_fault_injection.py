@@ -464,3 +464,40 @@ def test_read_fault_injection_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     # Ensure git fsck is clean
     fsck = run_git_fsck(repo)
     assert fsck.returncode == 0
+
+
+def test_checkout_worktree_writes_are_visible_to_fault_injector(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    Worktree files are written through storage.fs.write_file (os.open/os.write), so the
+    syscall injector can observe and fail them. Before, checkout used Path.write_bytes,
+    which the injector never saw, so checkout could not be fault-tested at all.
+    """
+    from pygit.cli import main
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    author = ["--author", "A <a@example.com>", "--date", "1700000000 +0000"]
+    assert main(["init"]) == 0
+    (repo / "a.txt").write_bytes(b"v1\n")
+    assert main(["add", "a.txt"]) == 0
+    assert main(["commit", "-m", "v1", *author]) == 0
+    assert main(["checkout", "-b", "feat"]) == 0
+    (repo / "a.txt").write_bytes(b"v2\n")
+    assert main(["add", "a.txt"]) == 0
+    assert main(["commit", "-m", "v2", *author]) == 0
+    assert main(["checkout", "main"]) == 0
+    worktree_file = str((repo / "a.txt").resolve())
+
+    # 1. Tracing: the worktree write is recorded.
+    with SyscallFaultInjector(repo) as tracer:
+        assert main(["checkout", "feat"]) == 0
+    assert any(op == "write" and path == worktree_file for op, path, _ in tracer.calls)
+
+    # 2. Injection: failing that write makes checkout fail instead of silently succeeding.
+    assert main(["checkout", "main"]) == 0
+    with SyscallFaultInjector(repo, fail_on_pattern="a.txt") as injector:
+        ret = main(["checkout", "feat"])
+    assert injector.fault_injected
+    assert ret != 0
+    assert get_head(repo)[0] == "main"

@@ -14,7 +14,7 @@ from pygit.core.commit import parse_commit
 from pygit.core.index import Index, IndexEntry
 from pygit.core.refs import RefError, _read_ref_file, get_head, resolve_ref
 from pygit.core.tree import flatten_tree
-from pygit.core.worktree import is_modified, materialize_entry
+from pygit.core.worktree import is_modified, materialize_entry, remove_worktree_path
 from pygit.storage.lockfile import LockFile
 from pygit.storage.objects import read_object
 
@@ -38,17 +38,6 @@ class CheckoutResult:
     already_on_branch: bool
     files_updated: int
     files_removed: int
-
-
-def _clean_empty_parent_dirs(repo_root: Path, dir_path: Path) -> None:
-    """Recursively prune empty parent directories up to repo_root."""
-    parent = dir_path
-    while parent != repo_root and parent.is_dir():
-        try:
-            parent.rmdir()
-            parent = parent.parent
-        except OSError:
-            break
 
 
 def check_checkout_conflicts(
@@ -222,11 +211,8 @@ def checkout(
     # Delete tracked files not in target tree
     for path in list(current_index.entries.keys()):
         if path not in target_tree_files:
-            file_path = repo_root / path
-            if file_path.is_file() or file_path.is_symlink():
-                file_path.unlink()
+            if remove_worktree_path(repo_root, path):
                 files_removed += 1
-            _clean_empty_parent_dirs(repo_root, file_path.parent)
 
     # Write / update target files
     for path, (mode, blob_sha) in target_tree_files.items():

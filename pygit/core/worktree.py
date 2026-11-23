@@ -7,7 +7,8 @@ from pathlib import Path
 import shutil
 from typing import List, Optional, Set, Tuple
 
-from pygit.core.index import MODE_EXECUTABLE, MODE_SYMLINK, IndexEntry, git_mode_from_stat
+from pygit.core.index import MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, IndexEntry, git_mode_from_stat
+from pygit.storage.fs import remove_empty_parents, write_file
 from pygit.storage.objects import hash_object
 
 
@@ -228,26 +229,45 @@ def materialize_entry(
     blob_data: bytes,
 ) -> None:
     """
-    Materialize a tree/index entry into the working tree.
-    Safely writes regular files (0644), executables (0755), and symlinks (0120000).
+    Write a tree/index entry into the working tree at `rel_path`, replacing whatever
+    is there (file, symlink or directory) with a regular file (100644 / 100755, with
+    permissions decided by the umask as in git) or a symlink (120000) whose target
+    is `blob_data`.
+
+    The old path is removed first and the new file is created fresh (git's
+    unlink + O_EXCL create), so a symlink at the path is never followed and a
+    hard-linked copy elsewhere is never modified.
+    A directory in the way is removed recursively: callers must have verified before
+    any write that it holds nothing untracked (checkout/merge pre-flight checks).
     """
+    if mode not in (MODE_REGULAR, MODE_EXECUTABLE, MODE_SYMLINK):
+        raise ValueError(f"Cannot materialize {rel_path!r}: unsupported mode {mode:o}")
+
     file_path = Path(repo_root) / rel_path
     file_path.parent.mkdir(parents=True, exist_ok=True)
 
+    if file_path.is_symlink() or file_path.is_file():
+        file_path.unlink()
+    elif file_path.is_dir():
+        shutil.rmtree(file_path)
+
     if mode == MODE_SYMLINK:
-        if file_path.is_symlink() or file_path.is_file():
-            file_path.unlink()
-        elif file_path.is_dir():
-            shutil.rmtree(file_path)
         # Both arguments as bytes: the blob is the raw target, which need not be UTF-8.
         os.symlink(blob_data, os.fsencode(file_path))
     else:
-        if file_path.is_symlink():
-            file_path.unlink()
-        elif file_path.is_dir():
-            shutil.rmtree(file_path)
-        file_path.write_bytes(blob_data)
-        if mode == MODE_EXECUTABLE:
-            os.chmod(file_path, 0o755)
-        else:
-            os.chmod(file_path, 0o644)
+        write_file(file_path, blob_data, executable=(mode == MODE_EXECUTABLE))
+
+
+def remove_worktree_path(repo_root: Path, rel_path: str) -> bool:
+    """
+    Delete the file or symlink at `rel_path` (never a directory tree) and prune
+    parent directories left empty, up to but excluding `repo_root`.
+    Returns True if something was deleted.
+    """
+    file_path = Path(repo_root) / rel_path
+    removed = False
+    if file_path.is_symlink() or file_path.is_file():
+        file_path.unlink()
+        removed = True
+    remove_empty_parents(file_path.parent, Path(repo_root))
+    return removed

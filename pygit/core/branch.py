@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from pygit.core.refs import RefError, _read_ref_file, get_head, resolve_commit
+from pygit.storage.fs import remove_empty_parents
 from pygit.storage.lockfile import LockFile
 
 
@@ -131,14 +132,7 @@ def delete_branch(
     old_sha = _read_ref_file(ref_path)
     ref_path.unlink()
 
-    # Clean empty parent directories up to refs/heads
-    heads_dir = repo_root / ".pygit" / "refs" / "heads"
-    parent = ref_path.parent
-    while parent != heads_dir and parent.is_dir():
-        try:
-            parent.rmdir()
-            parent = parent.parent
-        except OSError:
-            break
+    # Hierarchical names (feature/ui) leave directories behind; prune up to refs/heads
+    remove_empty_parents(ref_path.parent, repo_root / ".pygit" / "refs" / "heads")
 
     return old_sha

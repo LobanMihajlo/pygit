@@ -4,11 +4,15 @@ Unit tests for worktree <-> blob conversion helpers in pygit.core.worktree.
 
 import os
 from pathlib import Path
+import stat
+
+import pytest
 
 from pygit.cli import main
+from pygit.core import worktree
 from pygit.core.diff import diff_unstaged
-from pygit.core.index import MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, Index
-from pygit.core.worktree import materialize_entry, read_worktree_blob
+from pygit.core.index import MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, Index, IndexEntry
+from pygit.core.worktree import is_modified, materialize_entry, read_worktree_blob, remove_worktree_path
 from pygit.storage.objects import hash_object, read_object
 
 NON_UTF8_TARGET = b"caf\xe9"  # Latin-1 'café': not valid UTF-8
@@ -67,3 +71,241 @@ def test_add_and_diff_symlink_with_non_utf8_target(repo: Path):
     assert entry.sha1 == hash_object("blob", NON_UTF8_TARGET)[0]
     assert read_object(repo, entry.sha1) == ("blob", NON_UTF8_TARGET)
     assert diff_unstaged(repo) == []
+
+
+# --- materialize_entry: every "what is on disk" x "what must be written" pair ------
+
+def _make_initial_state(root: Path, kind: str) -> None:
+    path = root / "p"
+    if kind == "absent":
+        return
+    if kind == "regular":
+        path.write_bytes(b"old content\n")
+        os.chmod(path, 0o644)
+    elif kind == "executable":
+        path.write_bytes(b"old script\n")
+        os.chmod(path, 0o755)
+    elif kind == "symlink":
+        (root / "old_target.txt").write_bytes(b"old target\n")
+        path.symlink_to("old_target.txt")
+    elif kind == "dangling_symlink":
+        path.symlink_to("nowhere")
+    elif kind == "empty_dir":
+        path.mkdir()
+    elif kind == "dir_with_file":
+        path.mkdir()
+        (path / "inner.txt").write_bytes(b"inner\n")
+    else:
+        raise AssertionError(kind)
+
+
+INITIAL_STATES = ["absent", "regular", "executable", "symlink", "dangling_symlink", "empty_dir", "dir_with_file"]
+TARGETS = [
+    (MODE_REGULAR, b"new content\n", 0o666),
+    (MODE_EXECUTABLE, b"#!/bin/sh\necho new\n", 0o777),
+    (MODE_SYMLINK, b"new_target.txt", None),
+]
+
+
+def _current_umask() -> int:
+    """Read the process umask (os.umask can only be read by setting it, so set it back)."""
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
+@pytest.mark.parametrize("initial", INITIAL_STATES)
+@pytest.mark.parametrize("mode, data, perms", TARGETS, ids=["regular", "executable", "symlink"])
+def test_materialize_replaces_any_existing_type(tmp_path: Path, initial: str, mode: int, data: bytes, perms):
+    """
+    Whatever occupies the path (nothing, file, exec file, symlink, dangling symlink,
+    directory), afterwards the path holds exactly the requested entry, with the
+    permissions git would create (0o666/0o777 filtered by the umask). In particular
+    the old file's permissions never leak into the new one.
+    """
+    _make_initial_state(tmp_path, initial)
+
+    materialize_entry(tmp_path, "p", mode, data)
+
+    assert read_worktree_blob(tmp_path / "p") == (mode, data)
+    if perms is not None:
+        assert stat.S_IMODE(os.lstat(tmp_path / "p").st_mode) == perms & ~_current_umask()
+    if initial == "symlink":
+        # The old link was replaced, not followed: its target file is untouched.
+        assert (tmp_path / "old_target.txt").read_bytes() == b"old target\n"
+
+
+def test_materialize_creates_missing_parent_directories(tmp_path: Path):
+    materialize_entry(tmp_path, "a/b/c.txt", MODE_REGULAR, b"x\n")
+    assert (tmp_path / "a" / "b" / "c.txt").read_bytes() == b"x\n"
+
+
+def test_materialize_does_not_modify_a_hard_linked_copy(tmp_path: Path):
+    """Replacing (unlink + create) instead of overwriting in place keeps other links intact."""
+    other = tmp_path / "other.txt"
+    other.write_bytes(b"shared\n")
+    os.link(other, tmp_path / "p")
+
+    materialize_entry(tmp_path, "p", MODE_REGULAR, b"new\n")
+
+    assert (tmp_path / "p").read_bytes() == b"new\n"
+    assert other.read_bytes() == b"shared\n"
+
+
+@pytest.mark.parametrize("bad_mode", [0o040000, 0o160000, 0o100664])
+def test_materialize_rejects_modes_that_are_not_blob_modes(tmp_path: Path, bad_mode: int):
+    with pytest.raises(ValueError):
+        materialize_entry(tmp_path, "p", bad_mode, b"x")
+    assert not (tmp_path / "p").exists()
+
+
+# --- remove_worktree_path ---------------------------------------------------------
+
+def test_remove_worktree_path_deletes_file_and_prunes_empty_parents(tmp_path: Path):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "b" / "f.txt").write_bytes(b"x")
+    assert remove_worktree_path(tmp_path, "a/b/f.txt") is True
+    assert not (tmp_path / "a").exists()
+    assert tmp_path.is_dir()
+
+
+def test_remove_worktree_path_keeps_non_empty_parent(tmp_path: Path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "f.txt").write_bytes(b"x")
+    (tmp_path / "a" / "other.txt").write_bytes(b"y")
+    assert remove_worktree_path(tmp_path, "a/f.txt") is True
+    assert (tmp_path / "a" / "other.txt").is_file()
+
+
+def test_remove_worktree_path_removes_symlink_not_its_target(tmp_path: Path):
+    (tmp_path / "target.txt").write_bytes(b"keep\n")
+    (tmp_path / "link").symlink_to("target.txt")
+    assert remove_worktree_path(tmp_path, "link") is True
+    assert not (tmp_path / "link").is_symlink()
+    assert (tmp_path / "target.txt").read_bytes() == b"keep\n"
+
+
+def test_remove_worktree_path_missing_path_returns_false(tmp_path: Path):
+    assert remove_worktree_path(tmp_path, "nope.txt") is False
+
+
+def test_remove_worktree_path_never_deletes_a_directory_tree(tmp_path: Path):
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "untracked.txt").write_bytes(b"x")
+    assert remove_worktree_path(tmp_path, "d") is False
+    assert (tmp_path / "d" / "untracked.txt").is_file()
+
+
+# --- is_modified: the decision table ------------------------------------------------
+
+def _stage(root: Path, rel: str) -> IndexEntry:
+    """Build the index entry `add` would record for the current disk state of `rel`."""
+    _, data = read_worktree_blob(root / rel)
+    return IndexEntry.from_stat(rel, hash_object("blob", data)[0], os.lstat(root / rel))
+
+
+def _same_size_edit_keeping_mtime(path: Path, new_content: bytes) -> None:
+    """Change content without changing size or mtime (what an editor can do within one tick)."""
+    st = os.lstat(path)
+    assert len(new_content) == st.st_size
+    path.write_bytes(new_content)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def _index_written_after(path: Path) -> int:
+    """An index mtime strictly newer than the file: the entry is NOT racy."""
+    return os.lstat(path).st_mtime_ns + 1_000_000_000
+
+
+def _index_written_same_tick(path: Path) -> int:
+    """An index mtime equal to the file's mtime: the entry IS racy."""
+    return os.lstat(path).st_mtime_ns
+
+
+def test_is_modified_clean_file_uses_stat_fast_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"one\n")
+    entry = _stage(tmp_path, "f.txt")
+
+    def must_not_read(_path):
+        raise AssertionError("fast path should not read the file")
+
+    monkeypatch.setattr(worktree, "read_worktree_blob", must_not_read)
+    assert is_modified(tmp_path, entry, index_mtime_ns=_index_written_after(f)) is False
+
+
+def test_is_modified_missing_file(tmp_path: Path):
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"one\n")
+    entry = _stage(tmp_path, "f.txt")
+    f.unlink()
+    assert is_modified(tmp_path, entry) is True
+
+
+def test_is_modified_mode_only_change(tmp_path: Path):
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"one\n")
+    os.chmod(f, 0o644)
+    entry = _stage(tmp_path, "f.txt")
+    os.chmod(f, 0o755)
+    assert is_modified(tmp_path, entry, index_mtime_ns=_index_written_after(f)) is True
+
+
+def test_is_modified_file_replaced_by_symlink_with_same_bytes(tmp_path: Path):
+    """Type change is detected even though the blob bytes are identical."""
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"target")
+    entry = _stage(tmp_path, "f.txt")
+    f.unlink()
+    f.symlink_to("target")
+    assert is_modified(tmp_path, entry) is True
+
+
+def test_is_modified_content_change_with_different_size(tmp_path: Path):
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"one\n")
+    entry = _stage(tmp_path, "f.txt")
+    f.write_bytes(b"one more\n")
+    assert is_modified(tmp_path, entry, index_mtime_ns=_index_written_after(f)) is True
+
+
+def test_is_modified_same_stat_edit_is_trusted_when_not_racy(tmp_path: Path):
+    """
+    Documents the accepted trade-off of the stat cache (git behaves the same way):
+    if size and mtime are unchanged and the entry is not racy, content is not re-read.
+    """
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"one\n")
+    entry = _stage(tmp_path, "f.txt")
+    index_mtime = _index_written_after(f)
+    _same_size_edit_keeping_mtime(f, b"ONE\n")
+    assert is_modified(tmp_path, entry, index_mtime_ns=index_mtime) is False
+
+
+def test_is_modified_same_stat_edit_is_detected_when_racy(tmp_path: Path):
+    """Racy-git rule: file mtime >= index mtime means the stat cannot be trusted, so hash."""
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"one\n")
+    entry = _stage(tmp_path, "f.txt")
+    index_mtime = _index_written_same_tick(f)
+    _same_size_edit_keeping_mtime(f, b"ONE\n")
+    assert is_modified(tmp_path, entry, index_mtime_ns=index_mtime) is True
+
+
+def test_is_modified_racy_but_unchanged_is_clean(tmp_path: Path):
+    """Racy entries are re-hashed, not automatically reported as modified."""
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"one\n")
+    entry = _stage(tmp_path, "f.txt")
+    assert is_modified(tmp_path, entry, index_mtime_ns=_index_written_same_tick(f)) is False
+
+
+def test_is_modified_symlink_unchanged_and_retargeted(tmp_path: Path):
+    link = tmp_path / "link"
+    link.symlink_to("a.txt")
+    entry = _stage(tmp_path, "link")
+    assert is_modified(tmp_path, entry) is False
+
+    link.unlink()
+    link.symlink_to("b.txt")
+    assert is_modified(tmp_path, entry) is True

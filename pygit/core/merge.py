@@ -5,7 +5,6 @@ add/add, file/directory), plan-then-execute safety checks, and multi-stage index
 """
 
 from dataclasses import dataclass, field
-import os
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -19,7 +18,7 @@ from pygit.core.commit import (
     create_commit,
     parse_commit,
 )
-from pygit.core.index import Index, IndexEntry
+from pygit.core.index import MODE_EXECUTABLE, MODE_REGULAR, Index, IndexEntry
 from pygit.core.refs import (
     RefError,
     get_head,
@@ -27,7 +26,7 @@ from pygit.core.refs import (
     update_head,
 )
 from pygit.core.tree import build_tree_from_index, flatten_tree
-from pygit.core.worktree import entry_from_disk, is_modified, materialize_entry
+from pygit.core.worktree import entry_from_disk, is_modified, materialize_entry, remove_worktree_path
 from pygit.storage.objects import read_object, write_object
 
 
@@ -75,20 +74,6 @@ class TreeMergeResult:
     tree_sha: Optional[str]
     conflicts: List[str]
     messages: List[str]
-
-
-def _prune_empty_dirs(repo_root: Path, rel_path: str) -> None:
-    """Recursively remove empty parent directories up to repo_root."""
-    parent = (repo_root / rel_path).parent
-    while parent != repo_root and parent.is_dir():
-        try:
-            if not any(parent.iterdir()):
-                parent.rmdir()
-                parent = parent.parent
-            else:
-                break
-        except OSError:
-            break
 
 
 def check_merge_collisions(
@@ -249,10 +234,7 @@ def merge_trees(
             current_index.add(entry)
 
         elif action == "DELETE":
-            disk_path = repo_root / path
-            if disk_path.is_file() or disk_path.is_symlink():
-                disk_path.unlink()
-                _prune_empty_dirs(repo_root, path)
+            remove_worktree_path(repo_root, path)
             current_index.remove(path)
 
         elif action == "MERGE_CONTENT":
@@ -279,13 +261,9 @@ def merge_trees(
                 messages.append(f"CONFLICT ({conflict_type}): Merge conflict in {path}")
 
                 # Write content with conflict markers to working tree
-                file_path = repo_root / path
-                file_path.parent.mkdir(parents=True, exist_ok=True)
-                file_path.write_bytes(m_res.content)
-                if ours_info[0] == 0o100755 or theirs_info[0] == 0o100755:
-                    os.chmod(file_path, 0o755)
-                else:
-                    os.chmod(file_path, 0o644)
+                exec_on_either_side = MODE_EXECUTABLE in (ours_info[0], theirs_info[0])
+                conflict_mode = MODE_EXECUTABLE if exec_on_either_side else MODE_REGULAR
+                materialize_entry(repo_root, path, conflict_mode, m_res.content)
 
                 # Record multi-stage index entries
                 current_index.set_conflict(
@@ -347,9 +325,7 @@ def merge_trees(
                 ours_mode, ours_sha = ours_files[path]
                 current_index.remove(path)
                 current_index.add(IndexEntry.for_conflict(rename_target, ours_sha, ours_mode, stage=2))
-                orig_file = repo_root / path
-                if orig_file.is_file() or orig_file.is_symlink():
-                    orig_file.unlink()
+                remove_worktree_path(repo_root, path)
                 _, blob_data = read_object(repo_root, ours_sha)
                 materialize_entry(repo_root, rename_target, ours_mode, blob_data)
             else:

@@ -27,6 +27,45 @@ def write_all(fd: int, data: bytes) -> None:
         total_written += written
 
 
+def write_file(path: Path, data: bytes, executable: bool) -> None:
+    """
+    Create a new regular file at `path` holding `data`, the way git checks out a
+    worktree file (entry.c: create_file + write_in_full).
+
+    - O_CREAT | O_EXCL: the file must not exist yet; the caller removes the old path
+      first. If anything is there, including a symlink (even a dangling one), open
+      fails with EEXIST, so a write can never be redirected through a link.
+    - Permissions 0o777 / 0o666 are filtered by the process umask, exactly like git:
+      the user's umask decides (umask 022 -> 0755/0644, umask 077 -> 0700/0600).
+    - Goes through os.open/os.write (write_all), so the fault-injection harness sees it.
+    - Not fsynced and not atomic: worktree files can always be re-created from
+      objects (DD 4.4, `checkout --force`); only repository state is made durable.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o777 if executable else 0o666)
+    try:
+        write_all(fd, data)
+    finally:
+        os.close(fd)
+
+
+def remove_empty_parents(start_dir: Path, stop_dir: Path) -> None:
+    """
+    Remove `start_dir`, then its parents, for as long as each one is empty.
+    Stops before reaching `stop_dir` and never touches anything outside it.
+
+    Best effort, like git: the first rmdir that fails (directory not empty, already
+    gone, no permission) ends the walk; the caller's real work already succeeded.
+    """
+    stop = Path(os.path.abspath(stop_dir))
+    current = Path(os.path.abspath(start_dir))
+    while current != stop and stop in current.parents:
+        try:
+            os.rmdir(current)
+        except OSError:
+            return
+        current = current.parent
+
+
 def fsync_dir(dir_path: Path) -> None:
     """
     Ensure directory entry changes (creates, unlinks, renames) are synced to disk.

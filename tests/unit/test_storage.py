@@ -11,7 +11,11 @@ from pathlib import Path
 import pytest
 
 from pygit.cli import main
-from pygit.storage.fs import atomic_write
+import errno
+import os
+import stat
+
+from pygit.storage.fs import atomic_write, remove_empty_parents, write_file
 from pygit.storage.objects import (
     CorruptObjectError,
     ObjectNotFoundError,
@@ -162,3 +166,89 @@ def test_pygit_init_fresh_and_reinit(temp_repo, capsys):
     assert f"Reinitialized existing PyGit repository in {expected_path}" in captured_reinit.out
     # Ensure HEAD content wasn't altered
     assert head_file.read_text() == "ref: refs/heads/main\n"
+
+
+# --- write_file -----------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "umask, regular_perms, exec_perms",
+    [(0o022, 0o644, 0o755), (0o077, 0o600, 0o700), (0o002, 0o664, 0o775)],
+    ids=["umask022", "umask077", "umask002"],
+)
+def test_write_file_permissions_follow_umask_like_git(tmp_path: Path, umask, regular_perms, exec_perms):
+    """Files are created 0o666 / 0o777 and the user's umask removes bits, as git does."""
+    old_umask = os.umask(umask)
+    try:
+        write_file(tmp_path / "a.txt", b"a\n", executable=False)
+        write_file(tmp_path / "run.sh", b"#!/bin/sh\n", executable=True)
+    finally:
+        os.umask(old_umask)
+    assert stat.S_IMODE(os.lstat(tmp_path / "a.txt").st_mode) == regular_perms
+    assert stat.S_IMODE(os.lstat(tmp_path / "run.sh").st_mode) == exec_perms
+    assert (tmp_path / "a.txt").read_bytes() == b"a\n"
+
+
+def test_write_file_refuses_an_existing_file(tmp_path: Path):
+    """O_EXCL: write_file only creates; replacing is the caller's job (unlink first)."""
+    f = tmp_path / "f"
+    f.write_bytes(b"old\n")
+    with pytest.raises(FileExistsError):
+        write_file(f, b"new\n", executable=False)
+    assert f.read_bytes() == b"old\n"
+
+
+@pytest.mark.parametrize("dangling", [False, True], ids=["symlink", "dangling_symlink"])
+def test_write_file_never_writes_through_a_symlink(tmp_path: Path, dangling: bool):
+    """
+    O_CREAT|O_EXCL fails with EEXIST if *anything* is at the path, symlinks included
+    (even dangling ones), so a write can never be redirected to the link's target.
+    """
+    outside = tmp_path / "outside.txt"
+    if not dangling:
+        outside.write_bytes(b"precious\n")
+    (tmp_path / "link").symlink_to(outside)
+
+    with pytest.raises(OSError) as exc:
+        write_file(tmp_path / "link", b"overwritten\n", executable=False)
+
+    assert exc.value.errno == errno.EEXIST
+    if dangling:
+        assert not outside.exists()  # a plain O_CREAT would have created the link target
+    else:
+        assert outside.read_bytes() == b"precious\n"
+
+
+# --- remove_empty_parents -------------------------------------------------------
+
+def test_remove_empty_parents_removes_empty_chain_but_not_stop_dir(tmp_path: Path):
+    (tmp_path / "a" / "b" / "c").mkdir(parents=True)
+    remove_empty_parents(tmp_path / "a" / "b" / "c", tmp_path)
+    assert not (tmp_path / "a").exists()
+    assert tmp_path.is_dir()
+
+
+def test_remove_empty_parents_stops_at_first_non_empty_dir(tmp_path: Path):
+    (tmp_path / "a" / "b" / "c").mkdir(parents=True)
+    (tmp_path / "a" / "keep.txt").write_bytes(b"x")
+    remove_empty_parents(tmp_path / "a" / "b" / "c", tmp_path)
+    assert not (tmp_path / "a" / "b").exists()
+    assert (tmp_path / "a" / "keep.txt").is_file()
+
+
+def test_remove_empty_parents_never_leaves_stop_dir(tmp_path: Path):
+    """A start directory outside stop_dir must not be touched (guards against climbing out)."""
+    stop = tmp_path / "repo"
+    stop.mkdir()
+    outside = tmp_path / "elsewhere" / "empty"
+    outside.mkdir(parents=True)
+    remove_empty_parents(outside, stop)
+    assert outside.is_dir()
+
+
+def test_remove_empty_parents_accepts_relative_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Mixed relative/absolute arguments must compare equal after normalisation."""
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    remove_empty_parents(Path("a/b"), tmp_path)
+    assert not (tmp_path / "a").exists()
+    assert tmp_path.is_dir()

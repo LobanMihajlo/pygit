@@ -154,3 +154,42 @@ def test_compat_detached_head_parity(compat_repo: Path):
 
     fsck = subprocess.run(["git", "fsck", "--strict"], cwd=compat_repo, capture_output=True, text=True)
     assert fsck.returncode == 0
+
+
+@pytest.mark.parametrize("umask", [0o022, 0o077, 0o002], ids=lambda m: f"umask{m:03o}")
+def test_checkout_file_permissions_match_native_git_under_umask(repo: Path, tmp_path: Path, umask: int):
+    """
+    pygit and git both create worktree files as 0o666/0o777 filtered by the umask.
+    Oracle: `git clone` (which checks the branch out) of the same repository,
+    run under the same umask.
+    """
+    from pygit.cli import main
+
+    date = ["--author", "A <a@example.com>", "--date", "1700000000 +0000"]
+    (repo / "a.txt").write_bytes(b"data\n")
+    (repo / "run.sh").write_bytes(b"#!/bin/sh\n")
+    os.chmod(repo / "run.sh", 0o755)
+    assert main(["add", "a.txt", "run.sh"]) == 0
+    assert main(["commit", "-m", "files", *date]) == 0
+    assert main(["checkout", "-b", "empty"]) == 0
+    (repo / "a.txt").unlink()
+    (repo / "run.sh").unlink()
+    assert main(["add", "a.txt", "run.sh"]) == 0  # stages both deletions
+    assert main(["commit", "-m", "empty", *date]) == 0
+
+    old_umask = os.umask(umask)
+    try:
+        assert main(["checkout", "main"]) == 0  # pygit creates both files
+    finally:
+        os.umask(old_umask)
+
+    native = tmp_path / "native"
+    subprocess.run(
+        ["git", "clone", "-q", "--branch", "main", str(repo / ".pygit"), str(native)],
+        check=True, umask=umask,
+    )
+
+    for name in ("a.txt", "run.sh"):
+        pygit_perms = oct(os.lstat(repo / name).st_mode & 0o777)
+        git_perms = oct(os.lstat(native / name).st_mode & 0o777)
+        assert pygit_perms == git_perms, name
