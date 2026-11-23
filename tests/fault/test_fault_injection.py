@@ -17,11 +17,10 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
-from pygit.cli import main
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
 from pygit.core.commands.init import InitCommand
@@ -239,7 +238,7 @@ def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.M
         injector = SyscallFaultInjector(test_run_dir, fail_on_count=fail_i)
         with injector:
             try:
-                ret = CommitCommand.run(
+                CommitCommand.run(
                     argparse.Namespace(
                         message="Second commit",
                         author="Author <author@example.com>",
@@ -247,7 +246,7 @@ def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.M
                     )
                 )
             except OSError:
-                ret = 1
+                pass
 
         assert injector.fault_injected, f"Fault injector was not triggered on call #{fail_i}"
 
@@ -318,9 +317,9 @@ def test_systematic_add_fault_injection(tmp_path: Path, monkeypatch: pytest.Monk
         injector = SyscallFaultInjector(run_dir, fail_on_count=fail_i)
         with injector:
             try:
-                ret = AddCommand.run(argparse.Namespace(paths=["."]))
+                AddCommand.run(argparse.Namespace(paths=["."]))
             except OSError:
-                ret = 1
+                pass
 
         assert injector.fault_injected, f"Fault injector was not triggered on call #{fail_i}"
 

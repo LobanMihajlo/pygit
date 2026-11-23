@@ -7,10 +7,7 @@ Verifies that:
 """
 
 from pathlib import Path
-import shutil
 import subprocess
-import tempfile
-import pytest
 
 from pygit.cli import main
 from pygit.core.refs import get_head, resolve_ref

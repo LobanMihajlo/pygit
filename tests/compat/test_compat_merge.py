@@ -16,7 +16,6 @@ from pygit.algo.graph import (
 from pygit.algo.merge import merge3
 from pygit.core.commit import parse_commit
 from pygit.core.commands.merge import MergeCommand, MergeOptions
-from pygit.core.index import Index, IndexEntry
 from pygit.core.merge import merge_trees
 from pygit.core.refs import resolve_ref
 from pygit.storage.objects import read_object

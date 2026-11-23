@@ -6,14 +6,12 @@ Cross-validates that PyGit checkout generates states 100% compliant with native 
 import argparse
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import pytest
 
 from pygit.core.checkout import CheckoutConflictError, checkout
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
-from pygit.core.commands.init import InitCommand
 from pygit.core.refs import get_head
 
 
@@ -141,7 +139,7 @@ def test_compat_detached_head_parity(compat_repo: Path):
     c1 = _commit_pygit(compat_repo, "c1")
 
     (compat_repo / "f.txt").write_text("v2", encoding="utf-8")
-    c2 = _commit_pygit(compat_repo, "c2")
+    _commit_pygit(compat_repo, "c2")
 
     # Detached checkout via PyGit
     checkout(compat_repo, c1)

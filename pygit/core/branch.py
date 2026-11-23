@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from pygit.core.refs import RefError, _read_ref_file, get_head, resolve_commit, resolve_ref
+from pygit.core.refs import RefError, _read_ref_file, get_head, resolve_commit
 from pygit.storage.lockfile import LockFile
 
 

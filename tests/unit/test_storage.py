@@ -3,8 +3,6 @@ Unit tests for storage utilities, object store, and repository initialization.
 """
 
 import hashlib
-import io
-import os
 import shutil
 import tempfile
 import zlib
@@ -13,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from pygit.cli import main
-from pygit.storage.fs import atomic_write, fsync_dir, fsync_file
+from pygit.storage.fs import atomic_write
 from pygit.storage.objects import (
     CorruptObjectError,
     ObjectNotFoundError,

@@ -11,7 +11,6 @@ from typing import Optional
 from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError
 from pygit.core.commands.base import BaseCommand
 from pygit.core.merge import (
-    MergeError,
     NoMergeToAbortError,
     UnresolvedMergeError,
     WorkingTreeCollisionError,

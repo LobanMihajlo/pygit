@@ -2,19 +2,13 @@
 Cross-compatibility tests for branch management against native Git (M4 Step 4.1).
 """
 
-import argparse
 from pathlib import Path
 import subprocess
 
-import pytest
 
 from pygit.cli import main
 from pygit.core.branch import list_branches
-from pygit.core.commands.add import AddCommand
-from pygit.core.commands.branch import BranchCommand
-from pygit.core.commands.commit import CommitCommand
-from pygit.core.commands.init import InitCommand
-from pygit.core.refs import get_head, resolve_ref
+from pygit.core.refs import resolve_ref
 
 
 def run_git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess:

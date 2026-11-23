@@ -3,15 +3,10 @@ Compatibility cross-validation tests between PyGit and native Git.
 Verifies SHA-1 parity with git hash-object, cat-file, and git fsck --strict.
 """
 
-import os
-import shutil
 import subprocess
-import tempfile
-from pathlib import Path
 
 import pytest
 
-from pygit.cli import main
 from pygit.storage.objects import hash_object, write_object
 
 
@@ -76,7 +71,7 @@ def test_git_fsck_strict_passes_on_pygit_repo(repo):
     # Format: "<mode> <name>\0<20-byte-raw-sha1>"
     raw_sha = bytes.fromhex(blob_sha)
     tree_entry = b"100644 file.txt\x00" + raw_sha
-    tree_sha = write_object(repo, "tree", tree_entry)
+    write_object(repo, "tree", tree_entry)
 
     # Run git fsck --strict
     fsck_res = subprocess.run(

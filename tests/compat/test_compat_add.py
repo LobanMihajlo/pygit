@@ -6,11 +6,8 @@ where files were staged using 'pygit add'.
 
 import os
 from pathlib import Path
-import shutil
 import subprocess
-import tempfile
 
-import pytest
 
 from pygit.cli import main
 from pygit.storage.objects import hash_object

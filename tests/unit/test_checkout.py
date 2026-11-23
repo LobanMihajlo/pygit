@@ -12,11 +12,9 @@ from pygit.cli import main
 from pygit.core.branch import create_branch
 from pygit.core.checkout import CheckoutConflictError, checkout
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.checkout import CheckoutCommand
 from pygit.core.commands.commit import CommitCommand
-from pygit.core.commands.init import InitCommand
 from pygit.core.index import Index
-from pygit.core.refs import RefError, get_head, resolve_ref
+from pygit.core.refs import RefError, get_head
 
 
 def _commit(repo: Path, message: str) -> str:
@@ -53,7 +51,7 @@ def test_checkout_switch_branch_success(repo: Path):
 
     # Add file_b.txt on feature branch
     (repo / "file_b.txt").write_text("content B", encoding="utf-8")
-    c2 = _commit(repo, "commit 2 on feature")
+    _commit(repo, "commit 2 on feature")
     assert (repo / "file_b.txt").is_file()
 
     # Switch back to main
@@ -94,7 +92,7 @@ def test_checkout_new_branch_with_start_point(repo: Path):
     c1 = _commit(repo, "first commit")
 
     (repo / "f.txt").write_text("v2", encoding="utf-8")
-    c2 = _commit(repo, "second commit")
+    _commit(repo, "second commit")
 
     res = checkout(repo, "from-c1", start_point=c1, create_branch_flag=True)
     assert res.target_commit_sha == c1
@@ -121,7 +119,7 @@ def test_checkout_detached_head(repo: Path):
     c1 = _commit(repo, "commit 1")
 
     (repo / "f.txt").write_text("v2", encoding="utf-8")
-    c2 = _commit(repo, "commit 2")
+    _commit(repo, "commit 2")
 
     res = checkout(repo, c1)
     assert res.is_detached is True

@@ -10,7 +10,6 @@ from typing import Optional
 
 from pygit.core.commands.base import BaseCommand
 from pygit.core.commit import (
-    CommitResult,
     EmptyCommitMessageError,
     NothingToCommitError,
     UnmergedConflictsError,

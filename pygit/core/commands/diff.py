@@ -5,7 +5,6 @@ CLI command adapter for 'pygit diff' (DD Section 5.1 & 7 M4).
 import argparse
 from dataclasses import dataclass, field
 import sys
-from pathlib import Path
 from typing import List
 
 from pygit.core.commands.base import BaseCommand
@@ -19,7 +18,7 @@ from pygit.core.diff import (
     format_file_diff,
 )
 from pygit.core.index import Index
-from pygit.core.refs import RefError, get_head, resolve_commit, resolve_ref
+from pygit.core.refs import RefError, get_head, resolve_commit
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import find_repo_root
 from pygit.storage.objects import ObjectError, read_object

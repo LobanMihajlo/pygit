@@ -7,7 +7,7 @@ name = "pygit"
 version = "0.1.0"
 description = "A lightweight Git-compatible Version Control System in Python"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 authors = [
     { name = "Mykhailo Loban" }
 ]
@@ -22,7 +22,16 @@ classifiers = [
 test = [
     "pytest>=7.0.0",
     "hypothesis>=6.0.0",
+    "ruff>=0.6.0",
 ]
 
 [project.scripts]
 pygit = "pygit.cli:main"
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+# Pyflakes only for now (unused imports/variables, undefined names).
+# Bugbear ("B") is planned once the swallowed-exception fixes land.
+select = ["F"]

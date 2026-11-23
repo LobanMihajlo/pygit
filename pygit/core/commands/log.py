@@ -2,14 +2,13 @@ import argparse
 from dataclasses import dataclass
 import datetime
 import sys
-from typing import List, Optional, Set, Tuple
+from typing import List, Optional
 
 from pygit.algo.graph import traverse_commits
 from pygit.core.commands.base import BaseCommand
-from pygit.core.commit import Commit, parse_commit
+from pygit.core.commit import Commit
 from pygit.core.refs import RefError, get_head, resolve_ref
 from pygit.core.worktree import WorktreeError, find_repo_root
-from pygit.storage.objects import read_object
 
 
 @dataclass(frozen=True)

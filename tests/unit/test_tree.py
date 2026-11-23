@@ -5,7 +5,6 @@ Unit tests for Git Tree object formatting and hierarchical builder (DD Section 3
 from pathlib import Path
 import pytest
 
-from pygit.cli import main
 from pygit.core.index import Index, IndexEntry
 from pygit.core.tree import (
     TreeEntry,

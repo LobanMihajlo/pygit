@@ -4,8 +4,6 @@ Unit tests for worktree scanning and 'pygit add' command (DD Section 2.3 & 3.5.2
 
 import os
 from pathlib import Path
-import shutil
-import tempfile
 
 import pytest
 

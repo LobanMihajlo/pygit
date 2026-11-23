@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 from pygit.storage.lockfile import LockFile
 

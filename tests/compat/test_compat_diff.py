@@ -16,7 +16,6 @@ from pygit.algo.diff import (
 from pygit.cli import main
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
-from pygit.core.commands.diff import DiffCommand
 
 
 def _commit(repo: Path, message: str) -> str:

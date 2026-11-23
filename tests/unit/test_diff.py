@@ -9,7 +9,6 @@ import pytest
 from pygit.cli import main
 from pygit.algo.diff import (
     Edit,
-    Hunk,
     apply_patch,
     compute_numstat,
     format_hunk_header,
@@ -21,15 +20,11 @@ from pygit.algo.diff import (
 )
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
-from pygit.core.commands.diff import DiffCommand
 from pygit.core.diff import (
     Added,
     Deleted,
     FileDiff,
     Modified,
-    diff_commits,
-    diff_staged,
-    diff_unstaged,
     format_file_diff,
 )
 from pygit.core.refs import get_head

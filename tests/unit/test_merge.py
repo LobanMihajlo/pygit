@@ -8,9 +8,7 @@ import os
 from pathlib import Path
 import pytest
 
-from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError
 from pygit.algo.merge import merge3
-from pygit.cli import main
 from pygit.core.checkout import checkout
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
@@ -18,16 +16,11 @@ from pygit.core.commands.merge import MergeCommand, MergeOptions
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index, IndexEntry
 from pygit.core.merge import (
-    MergeError,
-    MergeResult,
-    NoMergeToAbortError,
-    UnresolvedMergeError,
     WorkingTreeCollisionError,
-    abort_merge,
     merge,
     merge_trees,
 )
-from pygit.core.refs import get_head, resolve_commit, update_head
+from pygit.core.refs import get_head, update_head
 from pygit.core.tree import build_tree_from_index
 from pygit.storage.objects import read_object, write_object
 
@@ -741,7 +734,7 @@ def test_merge_fast_forward_untracked_collision(repo: Path, capsys):
 
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "collide.txt").write_text("feature file\n", encoding="utf-8")
-    c2 = _commit_all(repo, "Commit 2 on feature")
+    _commit_all(repo, "Commit 2 on feature")
 
     checkout(repo, "main")
     # Create untracked file colliding with feature's collide.txt
@@ -766,7 +759,7 @@ def test_merge_3way_clean(repo: Path, capsys):
     with parents [HEAD, target].
     """
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
-    c_base = _commit_all(repo, "Base commit")
+    _commit_all(repo, "Base commit")
 
     # Feature branch: add feat.txt
     checkout(repo, "feature", create_branch_flag=True)
@@ -834,7 +827,7 @@ def test_merge_3way_conflict_and_abort(repo: Path, capsys):
     --abort restores state back to pre-merge HEAD.
     """
     (repo / "conflict.txt").write_text("base line\n", encoding="utf-8")
-    c_base = _commit_all(repo, "Base commit")
+    _commit_all(repo, "Base commit")
 
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "conflict.txt").write_text("feature line\n", encoding="utf-8")
@@ -842,7 +835,7 @@ def test_merge_3way_conflict_and_abort(repo: Path, capsys):
 
     checkout(repo, "main")
     (repo / "conflict.txt").write_text("main line\n", encoding="utf-8")
-    c_main = _commit_all(repo, "Main edit", date="1700000200 +0000")
+    _commit_all(repo, "Main edit", date="1700000200 +0000")
 
     # Run merge -> expect conflict (exit 1)
     code = MergeCommand.run(MergeOptions(branch="feature"))
@@ -909,14 +902,14 @@ def test_merge_abort_without_active_merge(repo: Path, capsys):
 def test_merge_unrelated_histories(repo: Path, capsys):
     """Merging disconnected histories raises error and exits 1."""
     (repo / "f1.txt").write_text("root 1\n", encoding="utf-8")
-    c1 = _commit_all(repo, "Root 1 on main")
+    _commit_all(repo, "Root 1 on main")
 
     # Create orphan branch with unrelated root commit
     (repo / ".pygit" / "HEAD").write_text("ref: refs/heads/orphan\n", encoding="utf-8")
     (repo / "f2.txt").write_text("root 2\n", encoding="utf-8")
     (repo / "f1.txt").unlink()
     Index().write_to(repo)
-    c2 = _commit_all(repo, "Root 2 on orphan")
+    _commit_all(repo, "Root 2 on orphan")
 
     checkout(repo, "main")
     code = MergeCommand.run(MergeOptions(branch="orphan"))
@@ -931,7 +924,7 @@ def test_merge_multiple_merge_bases_criss_cross(repo: Path, capsys):
     'fatal: multiple merge bases found' and returns 1.
     """
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
-    c_base = _commit_all(repo, "Base commit")
+    _commit_all(repo, "Base commit")
 
     # Branch A from base
     checkout(repo, "branch_a", create_branch_flag=True)
@@ -942,7 +935,7 @@ def test_merge_multiple_merge_bases_criss_cross(repo: Path, capsys):
     checkout(repo, "main")
     checkout(repo, "branch_b", create_branch_flag=True)
     (repo / "b.txt").write_text("b\n", encoding="utf-8")
-    c_b = _commit_all(repo, "Commit B", date="1700000200 +0000")
+    _commit_all(repo, "Commit B", date="1700000200 +0000")
 
     # Merge B into A: creates cross commit A with parents [c_a, c_b]
     checkout(repo, "branch_a")

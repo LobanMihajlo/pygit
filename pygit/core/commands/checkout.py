@@ -4,7 +4,6 @@ CLI checkout command implementation (DD Section 2.3 & 7 M4).
 
 import argparse
 from dataclasses import dataclass
-from pathlib import Path
 import sys
 from typing import Optional
 

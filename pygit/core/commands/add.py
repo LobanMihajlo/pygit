@@ -6,7 +6,6 @@ Stages working tree changes in the Index v2 format (DD Section 2.3 & 3.5.2).
 import argparse
 from dataclasses import dataclass, field
 import os
-from pathlib import Path
 import sys
 from typing import List
 

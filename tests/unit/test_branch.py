@@ -15,9 +15,7 @@ from pygit.core.branch import (
     validate_branch_name,
 )
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.branch import BranchCommand
 from pygit.core.commands.commit import CommitCommand
-from pygit.core.commands.init import InitCommand
 from pygit.core.refs import (
     RefError,
     get_head,

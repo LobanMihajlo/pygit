@@ -23,7 +23,7 @@ from pygit.core.index import Index
 from pygit.core.refs import RefError, get_head, resolve_commit, resolve_ref
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import is_modified
-from pygit.storage.objects import ObjectError, hash_object, read_object
+from pygit.storage.objects import hash_object, read_object
 
 
 @dataclass(frozen=True)

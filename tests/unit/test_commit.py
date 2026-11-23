@@ -12,7 +12,6 @@ from pygit.core.commit import (
     CommitResult,
     EmptyCommitMessageError,
     NothingToCommitError,
-    UnmergedConflictsError,
     commit,
     parse_commit,
     serialize_commit,

@@ -2,7 +2,6 @@
 Unit tests for LockFile state mutation primitive (DD Section 4.2).
 """
 
-import os
 from pathlib import Path
 
 import pytest

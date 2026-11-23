@@ -9,15 +9,12 @@ from typing import List, Optional
 
 from pygit.core.index import Index
 from pygit.core.refs import (
-    IdentityError,
-    RefError,
     get_head,
     resolve_identity,
     resolve_timestamp,
     update_head,
 )
 from pygit.core.tree import build_tree_from_index
-from pygit.storage.lockfile import LockError
 from pygit.storage.objects import read_object, write_object
 
 

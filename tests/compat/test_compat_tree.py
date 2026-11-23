@@ -5,11 +5,8 @@ Verifies that 'build_tree_from_index' produces the exact same root tree SHA-1 as
 
 import os
 from pathlib import Path
-import shutil
 import subprocess
-import tempfile
 
-import pytest
 
 from pygit.cli import main
 from pygit.core.index import Index

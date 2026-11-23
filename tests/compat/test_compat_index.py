@@ -4,13 +4,9 @@ Verifies that native 'git ls-files --stage' reads PyGit index files without erro
 """
 
 from pathlib import Path
-import shutil
 import subprocess
-import tempfile
 
-import pytest
 
-from pygit.cli import main
 from pygit.core.index import Index, IndexEntry
 from pygit.storage.objects import write_object
 

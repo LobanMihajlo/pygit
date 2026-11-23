@@ -7,16 +7,16 @@ conflict detection pre-flight invariants, index rebuilding, and atomic ref updat
 from dataclasses import dataclass
 import os
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from pygit.core.branch import create_branch, validate_branch_name
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index, IndexEntry
 from pygit.core.refs import RefError, _read_ref_file, get_head, resolve_ref
 from pygit.core.tree import flatten_tree
-from pygit.core.worktree import entry_from_disk, is_modified, materialize_entry
+from pygit.core.worktree import is_modified, materialize_entry
 from pygit.storage.lockfile import LockFile
-from pygit.storage.objects import hash_object, read_object
+from pygit.storage.objects import read_object
 
 
 class CheckoutConflictError(RefError):

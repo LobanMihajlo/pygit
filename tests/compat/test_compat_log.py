@@ -9,7 +9,6 @@ Verifies that:
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 import pytest
 
 from pygit.cli import main

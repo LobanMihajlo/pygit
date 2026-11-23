@@ -8,13 +8,13 @@ import pytest
 
 from pygit.cli import main
 from pygit.core.commands.add import AddCommand, AddOptions
-from pygit.core.commands.branch import BranchCommand, BranchOptions
-from pygit.core.commands.checkout import CheckoutCommand, CheckoutOptions
+from pygit.core.commands.branch import BranchOptions
+from pygit.core.commands.checkout import CheckoutOptions
 from pygit.core.commands.commit import CommitCommand, CommitOptions
-from pygit.core.commands.diff import DiffCommand, DiffOptions
+from pygit.core.commands.diff import DiffOptions
 from pygit.core.commands.init import InitCommand, InitOptions
 from pygit.core.commands.log import LogCommand, LogOptions
-from pygit.core.commands.merge import MergeCommand, MergeOptions
+from pygit.core.commands.merge import MergeOptions
 from pygit.core.refs import get_head
 
 

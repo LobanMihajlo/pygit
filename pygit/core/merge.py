@@ -7,37 +7,27 @@ add/add, file/directory), plan-then-execute safety checks, and multi-stage index
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
-import shutil
 from typing import Dict, List, Optional, Set, Tuple
 
 from pygit.algo.graph import (
-    MultipleMergeBasesError,
-    NoMergeBaseError,
     find_merge_base,
     load_commit_graph,
 )
 from pygit.algo.merge import merge3
 from pygit.core.checkout import checkout
 from pygit.core.commit import (
-    Commit,
     create_commit,
     parse_commit,
-    serialize_commit,
 )
 from pygit.core.index import Index, IndexEntry
 from pygit.core.refs import (
-    ConcurrencyError,
-    IdentityError,
     RefError,
     get_head,
     resolve_commit,
-    resolve_identity,
-    resolve_timestamp,
     update_head,
 )
 from pygit.core.tree import build_tree_from_index, flatten_tree
 from pygit.core.worktree import entry_from_disk, is_modified, materialize_entry
-from pygit.storage.lockfile import LockError
 from pygit.storage.objects import read_object, write_object
 
 
@@ -170,8 +160,6 @@ def merge_trees(
     # Case A: ours has file 'foo', theirs has 'foo/bar'
     # Case B: ours has 'foo/bar', theirs has file 'foo'
     df_conflicts: Dict[str, str] = {}  # file_path -> rename_target
-    theirs_dir_prefixes = {p.split("/")[0] for p in theirs_files if "/" in p}
-    ours_dir_prefixes = {p.split("/")[0] for p in ours_files if "/" in p}
 
     # Find full directory prefixes
     for t_path in theirs_files:
