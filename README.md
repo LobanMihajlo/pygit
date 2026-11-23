@@ -3,7 +3,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Zero Runtime Dependencies](https://img.shields.io/badge/dependencies-standard--library--only-brightgreen.svg)](#architecture-overview)
-[![Tests Passing](https://img.shields.io/badge/tests-296%20passed-success.svg)](#testing--verification)
+[![Tests Passing](https://img.shields.io/badge/tests-340%20passed-success.svg)](#testing--verification)
 
 **PyGit** is a clean-room, Git-compatible version control engine written in pure Python 3.12 using **only the Python standard library for runtime execution** (zero external runtime dependencies).
 
@@ -16,41 +16,31 @@ It implements the core systems algorithms of distributed version control: conten
 ### 1. Milestone Progress (Milestones 1–6)
 
 ```
-[██████████████░░░░░░] 67% (4 / 6 Milestones Complete; M5 in progress)
+[████████████████░░░░] 80% (M1–M4 Complete, M5 Core Complete; Polish & Testing in Progress)
 ```
 
 | Milestone | Status | Description |
 | :--- | :--- | :--- |
 | **M1: Storage Engine** | ✅ Complete | Content-addressable object store (Blob, Tree, Commit), zlib compression, SHA-1 loose object storage, `pygit init`. Level 1–2 Git compatibility (`git fsck` code 0). |
 | **M2: Index & Commit DAG** | ✅ Complete | Binary Index V2 parser & serializer, Merkle tree builder, commit formatting, ref resolution (`HEAD`, branches), `pygit add`, `pygit commit`, `pygit log`. |
-| **M3: Crash Resistance** | ✅ Complete | Atomic `LockFile` with PID staleness detection, systematic syscall fault injection (`os.read/write/replace/fsync`), SIGKILL (`os._exit(137)`) crash resistance tests. |
+| **M3: Crash Resistance** | ✅ Complete | Atomic `LockFile` (`O_EXCL`, single `os.replace` commit point, stale-lock reporting), systematic syscall fault injection (`os.read/write/replace/fsync`), SIGKILL (`os._exit(137)`) crash resistance tests. |
 | **M4: Diff & Checkout Engine** | ✅ Complete | $O(ND)$ Myers diff with diagonal snakes & trimming, unified diff hunks (`-U3`), `--numstat`, property-based testing with Hypothesis, `pygit checkout`, `pygit branch`, `pygit diff`. |
-| **M5: 3-Way Merge & Graph Algorithms** | 🔄 50% In Progress | Topological LCA (`merge-base`) & line `merge3` engine complete; tree-level reconciliation and conflict staging resuming. |
+| **M5: 3-Way Merge & Graph Algorithms** | 🔄 90% (Core Complete) | Topological LCA (`merge-base`), line `merge3`, 3-way tree reconciliation, multi-stage index, fast-forward, conflict markers, `--abort`, and post-conflict 2-parent commits complete. |
 | **M6: Garbage Collection & Polish** | ⏳ Planned | Mark-and-sweep unreachable object pruning (`pygit gc`), mutation testing with `mutmut` ($\ge 85\%$ target), memory & runtime benchmarking. |
 
 ---
 
-### 2. Academic & Course Requirements Compliance (Professor Dmytro's Criteria)
+### 2. Algorithmic Core Size
 
-```
-[████████████████████] 100% Compliant (Defense-Ready Core)
-```
-
-| Evaluation Parameter | Professor's Standard | PyGit Implementation Status | Rating |
-| :--- | :--- | :--- | :---: |
-| **Topic Complexity** | *"Успішні теми: file system, message broker, key-value storage... Тільки CRUD або UI = 0 балів."* | **Pure systems & VCS engine**: Merkle DAG, custom binary serialization (Index v2), POSIX atomic lockfiles, $O(ND)$ Myers diff, 3-way merge, BFS LCA. Zero UI, zero CRUD. | **A+** |
-| **Algorithmic Core Size** | *"Алгоритмічне ядро проєкту мінімум 3000 рядків. Не рахується: UI, CRUD, ORM, інший генерований код, тести."* | **2,536 pure code lines** in algorithmic core & judgment modules (strictly excluding comments, docstrings, and blank lines; **2,993 physical code lines**), +698 pure algorithmic lines over baseline. Total production: **3,241 pure code lines** (**3,669 physical code lines**). On track to comfortably exceed **≥ 3,000 pure core lines** upon M5/M6 completion! | **On Track (85%)** |
-| **Fault Injection & Crash Testing** | *"Оцінюється наскільки тести можуть зловити баги які ми інжектуємо під час перевірки і так далі. Складний код без тестів = 0."* | Systematic I/O fault injector testing every syscall permutation (`read`, `write`, `replace`, `fsync`) simulating `EIO`, `ENOSPC`, and hard `SIGKILL` termination. | **A+** |
-| **Testing Methodology** | *"перевірте що доступні всі необхідні методи тестування (особливо - вимірювання покриття та mutation testing)"* | 4-tier testing strategy: Unit, Git cross-validation (compat), System fault injection, and Property-based fuzzing with Hypothesis. Mutation testing configured via `mutmut`. | **Defense-Ready** |
-| **Domain Understanding** | *"Відсутність розуміння предметної області = знімаємо бали за кожне питання без відповіді"* | Clean-room implementation matching canonical Git specifications: Index v2 binary spec, Tree virtual `/` sort rule, Merkle dependencies, Myers 1986 SES. Scored **90.0/100 (Grade: A)** on oral defense mock exam. | **A+** |
+Production code is classified into **Core** (named algorithms and data formats), **Judgment** (domain orchestration) and **Excluded** (CLI adapters, boilerplate). Tests are not counted.
 
 > [!NOTE]
-> **Line Count Breakdown (Academic Evaluation Standard)**:
-> - **Core VCS Algorithms**: 1,987 pure code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `storage/objects.py`, `storage/lockfile.py`.
-> - **Judgment (Orchestrators & Domain Logic)**: 549 pure code lines across `core/commands/log.py`, `core/commands/commit.py`, `core/branch.py`, `core/worktree.py`, `storage/fs.py`.
-> - **Algorithmic Core + Judgment Total**: **2,536 pure code lines** (strictly excluding comments, docstrings, and blanks).
-> - **Excluded (CLI Adapters & Boilerplate)**: 705 lines (`cli.py`, `commands/branch.py`, `checkout.py`, `diff.py`, `add.py`, `init.py`, `base.py`, `merge.py`, `gc.py`, package exports).
-> - **Total Production Code**: **3,241 pure code lines** (**3,669 physical code lines**), on track to comfortably exceed $\ge 3,500$ lines upon M5/M6 completion.
+> **Line Count Breakdown**:
+> - **Core VCS Algorithms**: 2,657 pure code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/merge.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `storage/objects.py`, `storage/lockfile.py`.
+> - **Judgment (Orchestrators & Domain Logic)**: 421 pure code lines across `core/commands/log.py`, `core/branch.py`, `core/worktree.py`, `storage/fs.py`.
+> - **Algorithmic Core + Judgment Total**: **3,078 pure code lines** (strictly excluding comments, docstrings, and blanks).
+> - **Excluded (CLI Adapters & Boilerplate)**: 897 lines (`cli.py`, `commands/commit.py`, `commands/merge.py`, `commands/branch.py`, `checkout.py`, `diff.py`, `add.py`, `init.py`, `base.py`, `gc.py`, package exports).
+> - **Total Production Code**: **3,975 pure code lines** (**5,567 physical code lines**).
 
 #### Detailed Code Classification by File
 
@@ -58,40 +48,41 @@ It implements the core systems algorithms of distributed version control: conten
 
 | File Path | Code lines | Category | Named Algorithm / Architectural Role |
 | :--- | :---: | :---: | :--- |
-| `pygit/algo/diff.py` | 272 | **Core** | Myers $O(ND)$ shortest edit script with trace backtracking; prefix/suffix trimming; unified hunk grouping |
+| `pygit/algo/diff.py` | 280 | **Core** | Myers $O(ND)$ shortest edit script with trace backtracking; prefix/suffix trimming; unified hunk grouping |
 | `pygit/algo/graph.py` | 142 | **Core** | Commit DAG traversal with committer-date priority queue (`heapq`); topological sorting; BFS LCA merge-base |
-| `pygit/algo/merge.py` | 148 | **Core** | Diff3 three-way line merge algorithm with conflict marker formatting (DD Section 6.2) |
+| `pygit/algo/merge.py` | 151 | **Core** | Three-way line merge over two Myers diffs with conflict marker formatting (DD Section 5.3) |
 | `pygit/core/diff.py` | 487 | **Core** | Worktree/index/tree comparison with stat fast path, raw bytes diffing, binary detection, git diff headers |
-| `pygit/core/index.py` | 196 | **Core** | Git index v2 binary codec (multi-stage entries, padding, canonical sorting, SHA-1 trailer, atomic `update_index`) |
-| `pygit/core/checkout.py` | 216 | **Core** | Two-phase plan-then-execute checkout, pre-flight conflict detection, mode & symlink restoration |
+| `pygit/core/index.py` | 296 | **Core** | Git index v2 binary codec (multi-stage entries, padding, canonical sorting, SHA-1 trailer, atomic write via `LockFile`) |
+| `pygit/core/checkout.py` | 216 | **Core** | Pre-flight conflict detection, then worktree and index synchronisation; mode & symlink restoration |
+| `pygit/core/merge.py` | 427 | **Core** | Three-way tree reconciliation, blob diffing, stage 1/2/3 multi-stage indexing, fast-forward, merge orchestrator |
 | `pygit/core/refs.py` | 182 | **Core** | Ref resolution; strict timezone regex; atomic compare-and-swap ref update under `LockFile` |
-| `pygit/core/tree.py` | 87 | **Core** | Tree codec with git canonical sort order; bottom-up Merkle tree construction |
-| `pygit/core/commit.py` | 92 | **Core** | Commit object serialisation and parsing |
+| `pygit/core/tree.py` | 94 | **Core** | Tree codec with git canonical sort order; bottom-up Merkle tree construction |
+| `pygit/core/commit.py` | 217 | **Core** | Commit model, canonical Git serialization/parsing, domain `commit()` orchestrator and 2-parent merge commits |
 | `pygit/storage/objects.py` | 90 | **Core** | Content-addressed loose object store, POSIX short-write loop (`write_all`), integrity verification |
-| `pygit/storage/lockfile.py` | 75 | **Core** | Lock-file protocol (`O_EXCL`, atomic rename commit point, PID staleness, `read_existing`) |
+| `pygit/storage/lockfile.py` | 75 | **Core** | Lock-file protocol (`O_EXCL`, atomic rename commit point, stale-lock error, `read_existing`) |
 | `pygit/core/commands/log.py` | 126 | **Judgment** | DAG log traversal orchestration, git date formatting, oneline/full log formatting |
-| `pygit/core/commands/commit.py` | 128 | **Judgment** | Commit flow orchestration (nothing-to-commit check, tree generation, CAS update) |
 | `pygit/core/branch.py` | 81 | **Judgment** | Branch reference management; ref-name traversal validation rules; `resolve_commit` existence check |
 | `pygit/core/worktree.py` | 174 | **Judgment** | Centralized worktree domain: path canonicalization, sub-second nanosecond stat comparison, racy git check |
 | `pygit/storage/fs.py` | 40 | **Judgment** | POSIX `write_all` short-write loop, `atomic_write` / `fsync` helpers |
+| `pygit/core/commands/commit.py` | 108 | Excluded | `CommitCommand` thin CLI adapter with typed `CommitOptions` |
+| `pygit/core/commands/merge.py` | 112 | Excluded | `MergeCommand` thin CLI adapter with typed `MergeOptions` |
 | `pygit/core/commands/branch.py` | 150 | Excluded | `BranchCommand` CLI listing, creation, deletion with typed `BranchOptions` |
 | `pygit/core/commands/diff.py` | 185 | Excluded | `DiffCommand` CLI argument parsing with typed `DiffOptions` and revision disambiguation |
 | `pygit/core/commands/checkout.py` | 88 | Excluded | `CheckoutCommand` CLI adapter with typed `CheckoutOptions` |
 | `pygit/core/commands/add.py` | 62 | Excluded | `AddCommand` CLI adapter with typed `AddOptions` |
 | `pygit/core/commands/init.py` | 46 | Excluded | `InitCommand` CLI: repository initialization with typed `InitOptions` |
-| `pygit/core/commands/merge.py` | 28 | Excluded | `MergeCommand` CLI adapter with typed `MergeOptions` |
 | `pygit/core/commands/gc.py` | 22 | Excluded | `GcCommand` stub (M6 planned) |
 | `pygit/core/commands/base.py` | 15 | Excluded | `BaseCommand` abstract class for typed CLI commands |
 | `pygit/cli.py` | 44 | Excluded | Top-level CLI parser, subparser registry, `SystemExit` exception trap, process return codes |
 | Package boilerplate & exports | 65 | Excluded | `__init__.py`, `__main__.py`, package re-exports |
-| **Total Core + Judgment** | **2,536** | | **Pure Algorithmic & Systems Logic (0 comments, 0 docstrings, 0 blanks)** |
-| **Total Production Code** | **3,241** | | **All Production Code (0 comments, 0 docstrings, 0 blanks; 3,669 physical lines)** |
+| **Total Core + Judgment** | **3,078** | | **Pure Algorithmic & Systems Logic (0 comments, 0 docstrings, 0 blanks; 4,374 physical lines)** |
+| **Total Production Code** | **3,975** | | **All Production Code (0 comments, 0 docstrings, 0 blanks; 5,567 physical lines)** |
 
 ---
 
 ## Architecture Overview
 
-PyGit follows a strict four-layer architecture, ensuring that core algorithms remain purely functional and decoupled from filesystem side effects:
+PyGit follows a four-layer architecture (DD Section 2). The dependency rule is `cli → core → (algo, storage)`; `algo` is intended to hold pure functions over in-memory data (the commit-graph loader in `algo/graph.py` still reads objects and is due to move into `core`):
 
 ```mermaid
 flowchart TD
@@ -105,7 +96,8 @@ flowchart TD
         Refs["Ref Resolver & Atomic HEAD<br/>(pygit/core/refs.py)"]
         CheckoutEngine["Checkout & Tree Unpacker<br/>(pygit/core/checkout.py)"]
         DiffEngine["Working Tree & Staged Diffs<br/>(pygit/core/diff.py)"]
-        CommitModel["Commit Parser & Merkle Node<br/>(pygit/core/commit.py)"]
+        CommitModel["Commit Model & Domain Orchestration<br/>(pygit/core/commit.py)"]
+        MergeEngine["Three-Way Tree Merge & Staging<br/>(pygit/core/merge.py)"]
     end
 
     subgraph AlgoCore["3. Algorithmic Core (pygit/algo/)"]
@@ -116,14 +108,14 @@ flowchart TD
 
     subgraph StorageReliability["4. Storage & Reliability Layer (pygit/storage/)"]
         ObjectStore["Content-Addressable Store (Loose SHA-1 zlib)<br/>(pygit/storage/objects.py)"]
-        LockFile["Atomic LockFile (O_EXCL, PID/Host Stale Checks)<br/>(pygit/storage/lockfile.py)"]
+        LockFile["Atomic LockFile (O_EXCL, Stale-Lock Error)<br/>(pygit/storage/lockfile.py)"]
         CrashFS["Crash-Resilient Atomic Replacement & Fsync<br/>(pygit/storage/fs.py)"]
     end
 
     Commands --> CoreEngine
     CoreEngine --> AlgoCore
     CoreEngine --> StorageReliability
-    AlgoCore -.->|"Pure Data (zero I/O)"| CoreEngine
+    AlgoCore -.->|"Pure Data"| CoreEngine
 ```
 
 ---
@@ -199,16 +191,20 @@ pygit branch feature-auth
 pygit branch -d feature-auth
 ```
 
-### Switching Branches & Restoring Files (`checkout`)
+### Switching Branches (`checkout`)
 ```bash
 # Switch to an existing branch
 pygit checkout feature-auth
 
-# Create and switch to a new branch (-b)
+# Create and switch to a new branch (-b), optionally from a start point
 pygit checkout -b feature-payment
+pygit checkout -b hotfix main
 
-# Restore working tree files from index
-pygit checkout -- app.py
+# Detach HEAD at a commit
+pygit checkout <40-char-sha>
+
+# Discard local changes and switch anyway
+pygit checkout -f main
 ```
 
 ### Inspecting Changes (`diff`)
@@ -258,7 +254,7 @@ PyGit contains an extensive, multi-layered automated test suite ensuring byte-le
 ```bash
 pytest
 ```
-*Current status: **296 passed in ~14.5 seconds**.*
+*Current status: **340 passed in ~10.4 seconds**.*
 
 ### Test Suite Structure
 

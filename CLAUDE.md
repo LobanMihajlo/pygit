@@ -1,0 +1,81 @@
+# PyGit
+
+University coursework: a local, Git-compatible VCS engine in pure Python (stdlib only at runtime).
+Objects, index v2 and refs must be byte-compatible with git; the repo dir is `.pygit` and git
+reads it via `git --git-dir=.pygit`.
+
+## Ground truth
+
+- `Design Document_ PyGit.md` is the approved spec (in Ukrainian): formats, algorithms, fault model,
+  test strategy, milestones M1–M6. **Read only lines 1–330**: lines 331+ are base64 images.
+  Don't edit the DD without asking. When code and DD disagree, flag it rather than silently
+  picking one.
+- Status: M1–M5 are implemented; **M6 (gc, mutation testing, performance tests) is not started**.
+  Scope extension beyond the DD has not been agreed yet; don't add out-of-scope features unprompted.
+
+## Course grading rules (shape every decision)
+
+- The algorithmic core must be ≥ 3,000 code lines (counted with `cloc`; CLI, boilerplate and tests
+  are excluded). The README holds the per-file Core / Judgment / Excluded classification;
+  keep it accurate when files change.
+- The grader injects bugs (sabotage + mutmut) and checks whether the tests catch them. Tests are
+  graded on oracle strength, not count. Complex code without tests scores 0.
+- The student answers for every line at the oral defense. Prefer simple, explainable code;
+  explain non-obvious design choices when making them. LLM use is allowed.
+- Don't put unverifiable or self-graded claims in README or docs.
+
+## Architecture
+
+```
+pygit/cli.py              argparse dispatch → core/commands/*
+pygit/core/commands/      thin CLI adapters (typed *Options dataclasses); no domain logic here
+pygit/core/               domain: index, tree, commit, refs, branch, checkout, diff, merge, worktree
+pygit/algo/               diff (Myers), merge (merge3), graph (merge base / traversal)
+pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all, atomic_write, fsync)
+```
+
+- Dependency rule (DD 2.3): `cli → core → (algo, storage)`. `algo` must stay pure: no I/O, no
+  imports from `core`/`storage`. `storage` knows nothing about commands.
+- Every state-file mutation (HEAD, refs, index, merge state) goes through `storage.lockfile.LockFile`;
+  read-check-write must happen while the lock is held. Objects are written tmp → fsync → `os.replace`
+  → fsync dir (DD 4.1).
+- Worktree ↔ index rules live in `core/worktree.py` (`entry_from_disk`, `is_modified`,
+  `materialize_entry`). Reuse them; don't re-derive modes or stat checks elsewhere.
+- Raise specific errors; don't swallow exceptions into default values or silent empty output.
+
+## Commands
+
+```bash
+.venv/bin/python -m pytest                    # full suite (~12 s)
+.venv/bin/python -m pytest tests/unit         # also: tests/compat, tests/fault, tests/property
+.venv/bin/python -m pygit <cmd> ...           # run the CLI
+```
+
+## Testing conventions
+
+- Layers: `unit/`, `compat/` (real git is the oracle), `fault/` (syscall fault injection, short
+  writes, `os._exit(137)` crash tests), `property/` (Hypothesis). Performance and mutation are M6.
+- `tests/conftest.py` autouse fixtures pin git config (`GIT_CONFIG_GLOBAL=/dev/null`) and run
+  `git fsck --strict` on every test repo at teardown; tests must leave valid repos.
+- Prefer comparing **full** output/state with git (`git diff`, `ls-files --stage`, `status --porcelain`)
+  over substrings or summaries. Exact expected text over `in` assertions. One behaviour per test.
+- Commits in tests use explicit `--author` and `--date "<epoch> +0000"` for deterministic SHAs.
+- For each new rule, test it through every public entry point that relies on it, and add negative
+  scenarios (invalid input, staged/dirty/untracked state, D/F swaps, symlinks, modes, detached HEAD).
+
+## Known open issues (review of 2026-11-23; remove entries as they are fixed)
+
+- checkout/merge ignore staged changes (index ≠ HEAD): checkout drops staged new files and
+  overwrites staged edits; merge folds unrelated staged changes into the merge commit.
+- `merge --abort` uses `checkout(force=True)` and wipes unrelated local edits.
+- checkout falsely reports "untracked" when a tracked dir becomes a file on the target branch.
+- Fast-forward reuses `merge_trees` and ignores its result (file→dir leaves stage-2 entries).
+  D/F detection ignores the merge base; branch names with `/` break `foo~<branch>` paths.
+- `checkout -f` leaves MERGE_HEAD; MERGE_HEAD/MERGE_MSG are not written via LockFile.
+- Index concurrency uses a `merge_concurrent` heuristic in `Index.write_to` instead of a locked
+  read-modify-write; a concurrent checkout yields a mixed index.
+- `algo/graph.py` does I/O and imports core/storage (DD 2.3 violation).
+- Mode-from-stat is duplicated 5× and uses `& 0o111` (git uses `S_IXUSR`).
+- `resolve_ref` reads any file under `.pygit/`; `log` on a non-commit exits 0 silently.
+- No fault-injection tests for checkout (DD 4.4 row 4) or merge; merge3 property tests only hit the
+  early-return fast paths.
