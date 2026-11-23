@@ -9,8 +9,38 @@ from pathlib import Path
 import subprocess
 
 
+import pytest
+
 from pygit.cli import main
 from pygit.storage.objects import hash_object
+
+
+@pytest.mark.parametrize("perm", [0o644, 0o755, 0o700, 0o645, 0o654, 0o711, 0o600])
+def test_add_mode_matches_native_git_for_permission_bits(repo: Path, tmp_path: Path, perm: int):
+    """
+    Differential check of the stat -> git mode rule: the same file with the same
+    permission bits must be staged with the same mode by pygit and by native git.
+    """
+    native = tmp_path / "native"
+    subprocess.run(["git", "init", "-q", str(native)], check=True)
+
+    for root in (repo, native):
+        f = root / "f.txt"
+        f.write_bytes(b"content\n")
+        os.chmod(f, perm)
+
+    assert main(["add", "f.txt"]) == 0
+    subprocess.run(["git", "add", "f.txt"], cwd=native, check=True)
+
+    pygit_stage = subprocess.run(
+        ["git", f"--git-dir={repo / '.pygit'}", "ls-files", "--stage"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    native_stage = subprocess.run(
+        ["git", "ls-files", "--stage"], cwd=native, capture_output=True, text=True, check=True,
+    ).stdout
+
+    assert pygit_stage == native_stage
 
 
 def test_native_git_ls_files_stage_matches_pygit_add(repo: Path):

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
+import stat
 import struct
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -16,6 +17,27 @@ INDEX_SIGNATURE = b"DIRC"
 INDEX_VERSION = 2
 ENTRY_FIXED_FORMAT = ">10I20sH"
 ENTRY_FIXED_SIZE = struct.calcsize(ENTRY_FIXED_FORMAT)  # 62 bytes
+
+# Git blob modes stored in index entries and tree entries (DD Section 3.4).
+MODE_REGULAR = 0o100644
+MODE_EXECUTABLE = 0o100755
+MODE_SYMLINK = 0o120000
+
+
+def git_mode_from_stat(st_mode: int) -> int:
+    """
+    Map an lstat() st_mode of a worktree file to the git blob mode.
+
+    Git keeps only three blob modes. A symlink is 120000; a regular file is
+    100755 if the *owner* execute bit (S_IXUSR) is set and 100644 otherwise.
+    Group/other execute bits are ignored, as in git's create_ce_mode().
+    Callers pass the result of lstat() (not stat()) so a symlink is seen as a link.
+    """
+    if stat.S_ISLNK(st_mode):
+        return MODE_SYMLINK
+    if st_mode & stat.S_IXUSR:
+        return MODE_EXECUTABLE
+    return MODE_REGULAR
 
 
 class IndexCorruptError(ValueError):
@@ -49,15 +71,7 @@ class IndexEntry:
         """Construct an entry from os.stat information and computed blob SHA-1."""
         path_len = min(len(path.encode("utf-8")), 0xFFF)
         flags = ((stage & 0x3) << 12) | path_len
-
-        # Determine mode (regular 100644 vs executable 100755 vs symlink 120000)
-        mode_val = stat_res.st_mode
-        if (mode_val & 0o170000) == 0o120000:
-            mode = 0o120000
-        elif bool(mode_val & 0o111):
-            mode = 0o100755
-        else:
-            mode = 0o100644
+        mode = git_mode_from_stat(stat_res.st_mode)
 
         return cls(
             ctime_s=int(stat_res.st_ctime) & 0xFFFFFFFF,

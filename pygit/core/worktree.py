@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 from typing import List, Optional, Set, Tuple
 
-from pygit.core.index import IndexEntry
+from pygit.core.index import MODE_EXECUTABLE, MODE_SYMLINK, IndexEntry, git_mode_from_stat
 from pygit.storage.objects import hash_object
 
 
@@ -161,6 +161,20 @@ def entry_from_disk(
     return IndexEntry.from_stat(rel_path, blob_sha, stat_res, stage=stage)
 
 
+def read_worktree_blob(path: Path) -> Tuple[int, bytes]:
+    """
+    Read a worktree path the way git stores it: (git mode, blob content).
+
+    For a symlink the blob is the link *target* as raw bytes (the link is not
+    followed); for a regular file it is the file content. Reading the target with
+    a bytes path keeps targets that are not valid UTF-8 intact.
+    """
+    mode = git_mode_from_stat(os.lstat(path).st_mode)
+    if mode == MODE_SYMLINK:
+        return mode, os.readlink(os.fsencode(path))
+    return mode, Path(path).read_bytes()
+
+
 def is_modified(
     repo_root: Path,
     entry: IndexEntry,
@@ -180,51 +194,31 @@ def is_modified(
     except OSError:
         return True
 
-    # Determine disk mode
-    mode_val = stat_res.st_mode
-    if (mode_val & 0o170000) == 0o120000:
-        disk_mode = 0o120000
-    elif bool(mode_val & 0o111):
-        disk_mode = 0o100755
-    else:
-        disk_mode = 0o100644
-
-    if disk_mode != entry.mode:
+    if git_mode_from_stat(stat_res.st_mode) != entry.mode:
         return True
 
-    # Symlinks: verify target string
-    if disk_mode == 0o120000:
-        try:
-            target = os.readlink(str(disk_path)).encode("utf-8")
-        except OSError:
-            return True
-        disk_sha, _ = hash_object("blob", target)
-        return disk_sha != entry.sha1
+    # Fast path (regular files only): if size and mtime are exactly what the index
+    # recorded, the content is assumed unchanged and is not re-hashed. This is unsafe
+    # for "racy" entries: a file modified in the same timestamp tick in which the index
+    # was written can keep an identical stat, so such files are always re-hashed.
+    if entry.mode != MODE_SYMLINK:
+        is_racy = index_mtime_ns is not None and stat_res.st_mtime_ns >= index_mtime_ns
+        if (
+            not is_racy
+            and stat_res.st_size == entry.file_size
+            and (int(stat_res.st_mtime) & 0xFFFFFFFF) == entry.mtime_s
+            and stat_res.st_mtime_ns % 1_000_000_000 == entry.mtime_ns
+        ):
+            return False
 
-    stat_mtime_s = int(stat_res.st_mtime) & 0xFFFFFFFF
-    stat_mtime_ns = getattr(stat_res, "st_mtime_ns", 0) % 1_000_000_000
-
-    file_full_mtime_ns = getattr(stat_res, "st_mtime_ns", stat_mtime_s * 1_000_000_000 + stat_mtime_ns)
-    is_racy = False
-    if index_mtime_ns is not None and file_full_mtime_ns >= index_mtime_ns:
-        is_racy = True
-
-    # Fast stat check: clean if not racy and size + full timestamp match
-    if (
-        not is_racy
-        and stat_res.st_size == entry.file_size
-        and stat_mtime_s == entry.mtime_s
-        and stat_mtime_ns == entry.mtime_ns
-    ):
-        return False
-
+    # Slow path: hash what is on disk (file content, or symlink target) and compare.
     try:
-        content = disk_path.read_bytes()
+        disk_mode, content = read_worktree_blob(disk_path)
     except OSError:
         return True
 
     disk_sha, _ = hash_object("blob", content)
-    return disk_sha != entry.sha1
+    return disk_mode != entry.mode or disk_sha != entry.sha1
 
 
 def materialize_entry(
@@ -240,19 +234,20 @@ def materialize_entry(
     file_path = Path(repo_root) / rel_path
     file_path.parent.mkdir(parents=True, exist_ok=True)
 
-    if mode == 0o120000:
+    if mode == MODE_SYMLINK:
         if file_path.is_symlink() or file_path.is_file():
             file_path.unlink()
         elif file_path.is_dir():
             shutil.rmtree(file_path)
-        os.symlink(blob_data.decode("utf-8"), file_path)
+        # Both arguments as bytes: the blob is the raw target, which need not be UTF-8.
+        os.symlink(blob_data, os.fsencode(file_path))
     else:
         if file_path.is_symlink():
             file_path.unlink()
         elif file_path.is_dir():
             shutil.rmtree(file_path)
         file_path.write_bytes(blob_data)
-        if mode == 0o100755:
+        if mode == MODE_EXECUTABLE:
             os.chmod(file_path, 0o755)
         else:
             os.chmod(file_path, 0o644)

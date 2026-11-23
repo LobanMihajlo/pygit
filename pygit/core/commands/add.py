@@ -11,7 +11,7 @@ from typing import List
 
 from pygit.core.commands.base import BaseCommand
 from pygit.core.index import Index, IndexEntry
-from pygit.core.worktree import find_repo_root, scan_worktree_paths
+from pygit.core.worktree import find_repo_root, read_worktree_blob, scan_worktree_paths
 from pygit.storage.lockfile import LockError
 from pygit.storage.objects import write_object
 
@@ -62,14 +62,9 @@ class AddCommand(BaseCommand):
 
         # Stage new or updated files
         for abs_path in files_to_stage:
-            if abs_path.is_symlink():
-                # For symlinks, blob content is the target path string (DD Section 3.4)
-                link_target = os.readlink(str(abs_path))
-                content = link_target.encode("utf-8")
-                stat_res = os.lstat(str(abs_path))
-            else:
-                content = abs_path.read_bytes()
-                stat_res = os.lstat(str(abs_path))
+            # Blob = file content, or the symlink target for symlinks (DD Section 3.4)
+            _, content = read_worktree_blob(abs_path)
+            stat_res = os.lstat(abs_path)
 
             sha1 = write_object(repo_root, "blob", content)
             rel_path = abs_path.relative_to(repo_root).as_posix()

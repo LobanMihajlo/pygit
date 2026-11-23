@@ -4,7 +4,6 @@ Computes differences between working tree, index, and commit trees using Myers a
 """
 
 from dataclasses import dataclass
-import os
 from pathlib import Path
 from typing import Dict, List, Literal, Optional, Tuple
 
@@ -22,7 +21,7 @@ from pygit.core.commit import parse_commit
 from pygit.core.index import Index
 from pygit.core.refs import RefError, get_head, resolve_commit, resolve_ref
 from pygit.core.tree import flatten_tree
-from pygit.core.worktree import is_modified
+from pygit.core.worktree import is_modified, read_worktree_blob
 from pygit.storage.objects import hash_object, read_object
 
 
@@ -181,14 +180,7 @@ def diff_unstaged(
             if not is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns):
                 continue
 
-            stat_res = disk_path.lstat()
-            if (stat_res.st_mode & 0o170000) == 0o120000:
-                disk_data = os.readlink(str(disk_path)).encode("utf-8")
-                new_mode = 0o120000
-            else:
-                disk_data = disk_path.read_bytes()
-                new_mode = 0o100755 if bool(stat_res.st_mode & 0o111) else 0o100644
-
+            new_mode, disk_data = read_worktree_blob(disk_path)
             disk_sha, _ = hash_object("blob", disk_data)
             if disk_sha == entry.sha1 and new_mode == entry.mode:
                 continue
@@ -338,15 +330,7 @@ def diff_commit_worktree(
         if in_tree and disk_exists:
             tree_mode, tree_sha = tree_files[path]
             try:
-                stat_res = disk_path.lstat()
-                mode_val = stat_res.st_mode
-                if (mode_val & 0o170000) == 0o120000:
-                    disk_data = os.readlink(str(disk_path)).encode("utf-8")
-                    disk_mode = 0o120000
-                else:
-                    disk_data = disk_path.read_bytes()
-                    disk_mode = 0o100755 if bool(mode_val & 0o111) else 0o100644
-
+                disk_mode, disk_data = read_worktree_blob(disk_path)
                 disk_sha, _ = hash_object("blob", disk_data)
                 if disk_sha == tree_sha and disk_mode == tree_mode:
                     continue
@@ -388,15 +372,7 @@ def diff_commit_worktree(
 
         elif not in_tree and disk_exists:
             try:
-                stat_res = disk_path.lstat()
-                mode_val = stat_res.st_mode
-                if (mode_val & 0o170000) == 0o120000:
-                    disk_data = os.readlink(str(disk_path)).encode("utf-8")
-                    disk_mode = 0o120000
-                else:
-                    disk_data = disk_path.read_bytes()
-                    disk_mode = 0o100755 if bool(mode_val & 0o111) else 0o100644
-
+                disk_mode, disk_data = read_worktree_blob(disk_path)
                 disk_sha, _ = hash_object("blob", disk_data)
                 file_diffs.append(
                     _compute_single_file_diff(

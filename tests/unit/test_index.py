@@ -5,14 +5,37 @@ Unit tests for Git Index version 2 binary engine (DD Section 3.4 & 3.5.3).
 import hashlib
 import os
 from pathlib import Path
+import stat
 
 import pytest
 
 from pygit.core.index import (
+    MODE_EXECUTABLE,
+    MODE_REGULAR,
+    MODE_SYMLINK,
     Index,
     IndexCorruptError,
     IndexEntry,
+    git_mode_from_stat,
 )
+
+
+@pytest.mark.parametrize(
+    "st_mode, expected",
+    [
+        (stat.S_IFREG | 0o644, MODE_REGULAR),
+        (stat.S_IFREG | 0o755, MODE_EXECUTABLE),
+        (stat.S_IFREG | 0o700, MODE_EXECUTABLE),  # owner-only exec still counts
+        (stat.S_IFREG | 0o744, MODE_EXECUTABLE),
+        (stat.S_IFREG | 0o645, MODE_REGULAR),  # only "others" may execute: git ignores it
+        (stat.S_IFREG | 0o654, MODE_REGULAR),  # only "group" may execute: git ignores it
+        (stat.S_IFREG | 0o600, MODE_REGULAR),
+        (stat.S_IFLNK | 0o777, MODE_SYMLINK),
+    ],
+)
+def test_git_mode_from_stat_uses_owner_exec_bit_only(st_mode: int, expected: int):
+    """Git records 100755 iff the owner execute bit (S_IXUSR) is set; symlinks are 120000."""
+    assert git_mode_from_stat(st_mode) == expected
 
 
 @pytest.fixture
