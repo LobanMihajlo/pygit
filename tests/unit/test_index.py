@@ -255,13 +255,13 @@ def test_multi_stage_index_roundtrip():
     idx.set_conflict("conflict.txt", base_sha=sha_base, ours_sha=sha_ours, theirs_sha=sha_theirs)
     assert idx.has_conflicts()
     assert len(idx.all_entries()) == 3
-    assert "conflict.txt" in idx.entries
 
-    # Dominant entry in idx.entries is stage 2 (ours)
-    dominant = idx.get("conflict.txt")
-    assert dominant is not None
-    assert dominant.stage == 2
-    assert dominant.sha1 == sha_ours
+    # A conflicted path has no merged (stage 0) entry: it is not in `entries`/`get`,
+    # only reachable through the explicit conflict API.
+    assert "conflict.txt" not in idx.entries
+    assert idx.get("conflict.txt") is None
+    assert idx.unmerged_paths() == ["conflict.txt"]
+    assert idx.all_paths() == {"conflict.txt"}
 
     # Stage specific retrievals
     assert idx.get_stage("conflict.txt", 1).sha1 == sha_base
@@ -327,8 +327,7 @@ def test_partial_conflict_stages_add_add_and_modify_delete():
     assert idx.get_stage("added_both.txt", 1) is None
     assert idx.get_stage("added_both.txt", 2).sha1 == sha_ours
     assert idx.get_stage("added_both.txt", 3).sha1 == sha_theirs
-    # Dominant entry picks stage 2 (ours)
-    assert idx.get("added_both.txt").stage == 2
+    assert idx.get("added_both.txt") is None
 
     # 2. Modify/Delete conflict (ours modified, theirs deleted)
     sha_base = _blob_sha(b"original base content\n")
@@ -338,7 +337,8 @@ def test_partial_conflict_stages_add_add_and_modify_delete():
     assert idx.get_stage("mod_del.txt", 1).sha1 == sha_base
     assert idx.get_stage("mod_del.txt", 2).sha1 == sha_mod
     assert idx.get_stage("mod_del.txt", 3) is None
-    assert idx.get("mod_del.txt").stage == 2
+    assert idx.get("mod_del.txt") is None
+    assert idx.unmerged_paths() == ["added_both.txt", "mod_del.txt"]
 
     # Binary roundtrip preserves both partial conflicts
     data = idx.to_bytes()
@@ -356,11 +356,11 @@ def test_index_remove_resolves_conflict_for_deletion():
         ours_sha=_blob_sha(b"ours\n"),
     )
     assert idx.has_conflicts()
-    assert "del_conflict.txt" in idx.entries
+    assert "del_conflict.txt" in idx.all_paths()
 
     idx.remove("del_conflict.txt")
     assert not idx.has_conflicts()
-    assert "del_conflict.txt" not in idx.entries
+    assert "del_conflict.txt" not in idx.all_paths()
     assert len(idx.all_entries()) == 0
 
 
@@ -373,3 +373,77 @@ def test_build_tree_raises_on_conflict(tmp_path: Path):
     idx.set_conflict("conflict.txt", ours_sha=sha_ours, theirs_sha=sha_theirs)
     with pytest.raises(ValueError, match="unmerged index entries"):
         build_tree_from_index(tmp_path, idx)
+
+
+# --- File/directory rule: the index must always describe a valid tree ----------
+
+def test_add_file_under_existing_file_path_removes_the_file():
+    """Adding 'lib/mod.py' removes a file entry 'lib' (a tree cannot have both)."""
+    idx = Index()
+    idx.add(IndexEntry.for_conflict("lib", _blob_sha(b"x"), stage=0))
+    idx.add(IndexEntry.for_conflict("lib/mod.py", _blob_sha(b"y"), stage=0))
+    assert idx.all_paths() == {"lib/mod.py"}
+
+
+def test_add_file_over_existing_directory_removes_everything_under_it():
+    idx = Index()
+    idx.add(IndexEntry.for_conflict("lib/a.py", _blob_sha(b"a"), stage=0))
+    idx.add(IndexEntry.for_conflict("lib/sub/b.py", _blob_sha(b"b"), stage=0))
+    idx.add(IndexEntry.for_conflict("libx.py", _blob_sha(b"c"), stage=0))  # shares a prefix, not a dir
+    idx.add(IndexEntry.for_conflict("lib", _blob_sha(b"d"), stage=0))
+    assert idx.all_paths() == {"lib", "libx.py"}
+
+
+def test_directory_file_rule_also_removes_conflicted_paths():
+    """The D/F rule applies to all stages: a conflicted file 'a' is removed by adding 'a/b'."""
+    idx = Index()
+    idx.set_conflict("a", ours_sha=_blob_sha(b"o"), theirs_sha=_blob_sha(b"t"))
+    idx.add(IndexEntry.for_conflict("a/b", _blob_sha(b"x"), stage=0))
+    assert idx.all_paths() == {"a/b"}
+    assert not idx.has_conflicts()
+
+
+# --- from_bytes rejects malformed indexes even when the checksum is valid ----------
+
+def _entry_record(path: str, stage: int = 0) -> bytes:
+    """The serialized bytes of exactly one entry (header and trailer stripped)."""
+    idx = Index()
+    idx.add(IndexEntry.for_conflict(path, _blob_sha(path.encode()), stage=stage))
+    return idx.to_bytes()[12:-20]
+
+
+def _index_bytes(*records: bytes) -> bytes:
+    """Assemble entry records in the given order into an index with a VALID checksum."""
+    body = b"DIRC" + (2).to_bytes(4, "big") + len(records).to_bytes(4, "big") + b"".join(records)
+    return body + hashlib.sha1(body).digest()
+
+
+FLAGS_OFFSET = 60  # 10 x 4-byte stat fields + 20-byte SHA-1, then 2 bytes of flags
+
+
+def _with_flags(record: bytes, flags: int) -> bytes:
+    return record[:FLAGS_OFFSET] + flags.to_bytes(2, "big") + record[FLAGS_OFFSET + 2:]
+
+
+def test_from_bytes_accepts_well_formed_conflict_entries():
+    data = _index_bytes(_entry_record("a.txt"), _entry_record("c.txt", 1), _entry_record("c.txt", 2))
+    assert Index.from_bytes(data).unmerged_paths() == ["c.txt"]
+
+
+@pytest.mark.parametrize(
+    "records, message",
+    [
+        ([_entry_record("a.txt"), _entry_record("a.txt")], "out of order or duplicated"),
+        ([_entry_record("b.txt"), _entry_record("a.txt")], "out of order or duplicated"),
+        ([_entry_record("c.txt", 2), _entry_record("c.txt", 1)], "out of order or duplicated"),
+        ([_entry_record("c.txt", 0), _entry_record("c.txt", 2)], "stage 0 together with conflict stages"),
+        ([_entry_record("cafX").replace(b"cafX", b"caf\xe9")], "not valid UTF-8"),
+        ([_with_flags(_entry_record("a.txt"), 4)], "name length"),
+        ([_with_flags(_entry_record("a.txt"), 0x4000 | 5)], "extended flags"),
+    ],
+    ids=["duplicate", "unsorted_paths", "unsorted_stages", "stage0_with_stage2",
+         "non_utf8_path", "wrong_name_length", "extended_flag"],
+)
+def test_from_bytes_rejects_malformed_entries_with_valid_checksum(records, message):
+    with pytest.raises(IndexCorruptError, match=message):
+        Index.from_bytes(_index_bytes(*records))

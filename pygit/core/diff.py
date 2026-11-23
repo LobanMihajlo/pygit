@@ -52,7 +52,7 @@ FileChange = Added | Deleted | Modified
 class FileDiff:
     """Represents the computed difference for a single file path."""
     path: str
-    status: Literal["modified", "added", "deleted"]
+    status: Literal["modified", "added", "deleted", "unmerged"]
     old_sha: Optional[str]
     new_sha: Optional[str]
     old_mode: Optional[int]
@@ -74,6 +74,14 @@ def matches_pathspecs(path: str, pathspecs: Optional[List[str]]) -> bool:
         if path == clean or path.startswith(clean + "/"):
             return True
     return False
+
+
+def _unmerged_diff(path: str) -> FileDiff:
+    """A path in merge conflict: it has no single version to diff (git: '* Unmerged path')."""
+    return FileDiff(
+        path=path, status="unmerged", old_sha=None, new_sha=None, old_mode=None, new_mode=None,
+        edits=[], hunks=[], is_binary=False,
+    )
 
 
 def _compute_single_file_diff(
@@ -148,10 +156,15 @@ def diff_unstaged(
     except OSError:
         pass
 
-    for path, entry in sorted(index.entries.items(), key=lambda item: item[0]):
+    unmerged = set(index.unmerged_paths())
+    for path in sorted(index.all_paths()):
         if not matches_pathspecs(path, pathspecs):
             continue
+        if path in unmerged:
+            file_diffs.append(_unmerged_diff(path))
+            continue
 
+        entry = index.entries[path]
         disk_path = repo_root / path
 
         if not (disk_path.exists() or disk_path.is_symlink()):
@@ -233,11 +246,15 @@ def diff_staged(
         head_tree_files = flatten_tree(repo_root, commit.tree_sha)
 
     # Union of all paths in HEAD tree and Index
-    all_paths = sorted(set(head_tree_files.keys()) | set(index.entries.keys()))
+    all_paths = sorted(set(head_tree_files.keys()) | index.all_paths())
+    unmerged = set(index.unmerged_paths())
     file_diffs: List[FileDiff] = []
 
     for path in all_paths:
         if not matches_pathspecs(path, pathspecs):
+            continue
+        if path in unmerged:
+            file_diffs.append(_unmerged_diff(path))
             continue
 
         in_head = path in head_tree_files
@@ -500,6 +517,9 @@ def format_file_diff(file_diff: FileDiff, numstat: bool = False) -> str:
     Format a single FileDiff into Git-compatible string output.
     Supports unified diff format and machine-readable numstat format.
     """
+    if file_diff.status == "unmerged":
+        return f"0\t0\t{file_diff.path}\n" if numstat else f"* Unmerged path {file_diff.path}\n"
+
     if numstat:
         if file_diff.is_binary:
             return f"-\t-\t{file_diff.path}\n"

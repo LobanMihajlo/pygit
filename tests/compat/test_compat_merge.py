@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from pygit.algo.graph import (
     find_merge_base,
     find_merge_bases,
@@ -14,10 +16,12 @@ from pygit.algo.graph import (
     load_commit_graph,
 )
 from pygit.algo.merge import merge3
+from pygit.cli import main
 from pygit.core.commit import parse_commit
+from pygit.core.index import Index
 from pygit.core.commands.merge import MergeCommand, MergeOptions
 from pygit.core.merge import merge_trees
-from pygit.core.refs import resolve_ref
+from pygit.core.refs import get_head, resolve_ref
 from pygit.storage.objects import read_object
 
 
@@ -447,4 +451,108 @@ def test_compat_cli_merge_conflict_and_abort(compat_repo: Path):
     assert (compat_repo / "conflict.txt").read_text(encoding="utf-8") == "main content\n"
 
 
+# ---------------------------------------------------------------------------
+# Commands run while a merge conflict is in progress (index has stage 1-3 entries).
+# A conflicted path has no merged (stage 0) entry, so every command must handle it
+# explicitly instead of treating one of its stages as "the" entry.
+# History is built with native git; the conflict itself comes from `pygit merge`.
+# ---------------------------------------------------------------------------
 
+def _git_out(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout
+
+
+def _git_commit_all(repo: Path, message: str) -> None:
+    _git_out(repo, "add", "-A")
+    _git_out(repo, "commit", "-q", "-m", message)
+
+
+@pytest.fixture
+def content_conflict(compat_repo: Path) -> Path:
+    """main and feature change c.txt differently; ok.txt is untouched. Merge -> conflict on c.txt."""
+    (compat_repo / "c.txt").write_text("base\n")
+    (compat_repo / "ok.txt").write_text("unrelated\n")
+    _git_commit_all(compat_repo, "base")
+    _git_out(compat_repo, "checkout", "-q", "-b", "feature")
+    (compat_repo / "c.txt").write_text("theirs\n")
+    _git_commit_all(compat_repo, "feature")
+    _git_out(compat_repo, "checkout", "-q", "main")
+    (compat_repo / "c.txt").write_text("ours\n")
+    _git_commit_all(compat_repo, "main")
+
+    assert main(["merge", "feature"]) == 1
+    assert Index.read_from(compat_repo).unmerged_paths() == ["c.txt"]
+    return compat_repo
+
+
+@pytest.mark.parametrize("args", [["diff", "--cached"], ["diff", "--cached", "--numstat"]], ids=["patch", "numstat"])
+def test_diff_cached_reports_unmerged_path_like_git(content_conflict: Path, capsysbinary, args):
+    """git prints '* Unmerged path c.txt' (or '0<TAB>0<TAB>c.txt'); the file is not 'deleted'."""
+    capsysbinary.readouterr()
+    assert main(args) == 0
+    pygit_out = capsysbinary.readouterr().out
+
+    git_out = subprocess.run(["git", *args], cwd=content_conflict, check=True, capture_output=True).stdout
+    assert pygit_out == git_out
+
+
+def test_diff_unstaged_reports_unmerged_path(content_conflict: Path, capsysbinary):
+    """
+    git shows a combined diff (diff --cc) here, which pygit does not implement; pygit
+    reports the path as unmerged instead of silently diffing against one stage.
+    """
+    capsysbinary.readouterr()
+    assert main(["diff"]) == 0
+    assert capsysbinary.readouterr().out == b"* Unmerged path c.txt\n"
+
+
+def test_checkout_refuses_while_index_is_unmerged(content_conflict: Path, capsys):
+    """Like git: 'you need to resolve your current index first'; nothing is touched."""
+    capsys.readouterr()
+    assert main(["checkout", "feature"]) != 0
+    err = capsys.readouterr().err
+
+    assert "you need to resolve your current index first" in err
+    assert "c.txt: needs merge" in err
+    assert get_head(content_conflict)[0] == "main"
+    assert Index.read_from(content_conflict).unmerged_paths() == ["c.txt"]
+    assert "<<<<<<<" in (content_conflict / "c.txt").read_text()
+
+
+def test_add_of_deleted_conflicted_file_stages_the_deletion(content_conflict: Path):
+    """Resolving a conflict by deleting the file: 'add <path>' removes all its stages."""
+    (content_conflict / "c.txt").unlink()
+
+    assert main(["add", "c.txt"]) == 0
+
+    index = Index.read_from(content_conflict)
+    assert not index.has_conflicts()
+    assert "c.txt" not in index.all_paths()
+    assert _git_out(content_conflict, "status", "--porcelain") == "D  c.txt\n"
+
+
+def test_abort_removes_conflicted_file_that_head_does_not_have(compat_repo: Path):
+    """
+    Modify/delete: ours deleted gone.txt, theirs modified it. The merge leaves theirs'
+    version in the worktree (stages 1 and 3 only). Aborting must remove it again,
+    because HEAD does not have it.
+    """
+    (compat_repo / "gone.txt").write_text("base\n")
+    _git_commit_all(compat_repo, "base")
+    _git_out(compat_repo, "checkout", "-q", "-b", "feature")
+    (compat_repo / "gone.txt").write_text("theirs edit\n")
+    _git_commit_all(compat_repo, "feature")
+    _git_out(compat_repo, "checkout", "-q", "main")
+    (compat_repo / "gone.txt").unlink()
+    _git_commit_all(compat_repo, "main deletes")
+
+    assert main(["merge", "feature"]) == 1
+    assert (compat_repo / "gone.txt").is_file()
+    assert Index.read_from(compat_repo).unmerged_paths() == ["gone.txt"]
+
+    assert main(["merge", "--abort"]) == 0
+
+    assert not (compat_repo / "gone.txt").exists()
+    assert _git_out(compat_repo, "status", "--porcelain") == ""

@@ -186,6 +186,14 @@ def checkout(
 
     # 3. Pre-flight conflict check (DD Section 4.4)
     if not force:
+        # Conflicted paths have no merged entry to compare against; like git, refuse
+        # until they are resolved (add/rm) or the merge is aborted.
+        unmerged = current_index.unmerged_paths()
+        if unmerged:
+            needs_merge = "".join(f"{p}: needs merge\n" for p in unmerged)
+            raise CheckoutConflictError(
+                f"error: you need to resolve your current index first\n{needs_merge}".rstrip("\n")
+            )
         untracked, dirty = check_checkout_conflicts(repo_root, current_index, target_tree_files)
         if untracked:
             files_str = "\n".join(f"\t{f}" for f in untracked)
@@ -208,8 +216,9 @@ def checkout(
     files_removed = 0
     files_updated = 0
 
-    # Delete tracked files not in target tree
-    for path in list(current_index.entries.keys()):
+    # Delete tracked files not in target tree (all stages: with --force a conflicted
+    # path that the target does not have must go too, e.g. during merge --abort)
+    for path in sorted(current_index.all_paths()):
         if path not in target_tree_files:
             if remove_worktree_path(repo_root, path):
                 files_removed += 1

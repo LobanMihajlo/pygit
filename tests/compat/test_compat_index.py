@@ -204,3 +204,43 @@ def test_native_git_ls_files_stage_reads_mixed_clean_and_conflicted_index(repo: 
     assert lines[2] == f"100644 {sha_b_ours} 2\tb.txt"
     assert lines[3] == f"100644 {sha_b_theirs} 3\tb.txt"
     assert lines[4] == f"100644 {sha_c} 0\tc.txt"
+
+
+def test_pygit_reads_index_written_by_native_git_during_a_conflict(tmp_path: Path):
+    """
+    Reverse direction of the tests above: an index written by native git (merge
+    conflict with stages 1/2/3, a clean entry, possibly extensions after the entries)
+    must pass pygit's strict parser and contain exactly what `git ls-files --stage` lists.
+    """
+    native = tmp_path / "native"
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=T", "-c", "user.email=t@e", *args],
+            cwd=native, check=True, capture_output=True, text=True,
+        ).stdout
+
+    native.mkdir()
+    git("init", "-q", "-b", "main")
+    (native / "c.txt").write_text("base\n")
+    (native / "ok.txt").write_text("clean\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    git("checkout", "-q", "-b", "feature")
+    (native / "c.txt").write_text("theirs\n")
+    git("commit", "-q", "-am", "feature")
+    git("checkout", "-q", "main")
+    (native / "c.txt").write_text("ours\n")
+    git("commit", "-q", "-am", "main")
+    merge = subprocess.run(
+        ["git", "-c", "user.name=T", "-c", "user.email=t@e", "merge", "feature"],
+        cwd=native, capture_output=True, text=True,
+    )
+    assert merge.returncode == 1 and "CONFLICT" in merge.stdout  # the conflict really happened
+
+    parsed = Index.from_bytes((native / ".git" / "index").read_bytes())
+
+    pygit_listing = "".join(f"{e.mode:o} {e.sha1} {e.stage}\t{e.path}\n" for e in parsed.all_entries())
+    assert pygit_listing == git("ls-files", "--stage")
+    assert parsed.unmerged_paths() == ["c.txt"]
+    assert set(parsed.entries) == {"ok.txt"}

@@ -51,7 +51,7 @@ class AddCommand(BaseCommand):
         repo_root = find_repo_root()
         index = Index.read_from(repo_root)
 
-        tracked_paths = set(index.entries.keys())
+        tracked_paths = index.all_paths()  # includes conflicted paths (resolve-by-delete)
         files_to_stage, paths_to_remove = scan_worktree_paths(
             repo_root, options.paths, tracked_paths=tracked_paths
         )

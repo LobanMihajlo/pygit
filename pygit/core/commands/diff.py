@@ -109,7 +109,7 @@ class DiffCommand(BaseCommand):
                 return True
             try:
                 idx = Index.read_from(repo_root)
-                if any(k == clean or k.startswith(clean + "/") for k in idx.entries):
+                if any(k == clean or k.startswith(clean + "/") for k in idx.all_paths()):
                     return True
             except Exception:
                 pass
