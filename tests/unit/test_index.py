@@ -17,7 +17,9 @@ from pygit.core.index import (
     IndexCorruptError,
     IndexEntry,
     git_mode_from_stat,
+    update_index,
 )
+from pygit.storage.lockfile import LockExistsError
 
 
 @pytest.mark.parametrize(
@@ -447,3 +449,91 @@ def test_from_bytes_accepts_well_formed_conflict_entries():
 def test_from_bytes_rejects_malformed_entries_with_valid_checksum(records, message):
     with pytest.raises(IndexCorruptError, match=message):
         Index.from_bytes(_index_bytes(*records))
+
+
+# ---------------------------------------------------------------------------
+# update_index: read-modify-write under index.lock
+# ---------------------------------------------------------------------------
+
+def _file_entry(path: str) -> IndexEntry:
+    return IndexEntry.for_conflict(path, _blob_sha(path.encode()), MODE_REGULAR, stage=0)
+
+
+def _index_with(tmp_path: Path, *paths: str) -> bytes:
+    idx = Index()
+    for path in paths:
+        idx.add(_file_entry(path))
+    idx.write_to(tmp_path)
+    return (tmp_path / ".pygit" / "index").read_bytes()
+
+
+def test_update_index_writes_the_mutation_and_returns_its_result(tmp_path: Path):
+    _index_with(tmp_path, "a.txt")
+
+    def stage_b(index: Index) -> str:
+        index.add(_file_entry("b.txt"))
+        return "done"
+
+    assert update_index(tmp_path, stage_b) == "done"
+    assert sorted(Index.read_from(tmp_path).entries) == ["a.txt", "b.txt"]
+    assert not (tmp_path / ".pygit" / "index.lock").exists()
+
+
+def test_update_index_creates_the_index_when_there_is_none(tmp_path: Path):
+    (tmp_path / ".pygit").mkdir()
+    update_index(tmp_path, lambda index: index.add(_file_entry("a.txt")))
+    assert sorted(Index.read_from(tmp_path).entries) == ["a.txt"]
+
+
+def test_update_index_writes_nothing_when_mutate_raises(tmp_path: Path):
+    before = _index_with(tmp_path, "a.txt")
+
+    def fail_halfway(index: Index) -> None:
+        index.remove("a.txt")
+        raise RuntimeError("pathspec did not match")
+
+    with pytest.raises(RuntimeError, match="pathspec did not match"):
+        update_index(tmp_path, fail_halfway)
+    assert (tmp_path / ".pygit" / "index").read_bytes() == before
+    assert not (tmp_path / ".pygit" / "index.lock").exists()
+
+
+def test_update_index_refuses_to_overwrite_a_corrupt_index(tmp_path: Path):
+    corrupt = bytearray(_index_with(tmp_path, "a.txt"))
+    corrupt[-1] ^= 0xFF  # break the checksum
+    (tmp_path / ".pygit" / "index").write_bytes(bytes(corrupt))
+
+    with pytest.raises(IndexCorruptError, match="checksum mismatch"):
+        update_index(tmp_path, lambda index: index.add(_file_entry("b.txt")))
+    assert (tmp_path / ".pygit" / "index").read_bytes() == bytes(corrupt)
+    assert not (tmp_path / ".pygit" / "index.lock").exists()
+
+
+def test_update_index_blocks_other_index_updates_until_it_has_written(tmp_path: Path):
+    _index_with(tmp_path, "a.txt")
+
+    def stage_b_while_another_command_tries_to_stage_c(index: Index) -> None:
+        with pytest.raises(LockExistsError):
+            update_index(tmp_path, lambda other: other.add(_file_entry("c.txt")))
+        index.add(_file_entry("b.txt"))
+
+    update_index(tmp_path, stage_b_while_another_command_tries_to_stage_c)
+    assert sorted(Index.read_from(tmp_path).entries) == ["a.txt", "b.txt"]
+
+
+def test_update_index_reads_the_index_only_after_taking_the_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Another command's update that lands just before we lock must be in what we read and write."""
+    import pygit.core.index as index_module
+    from pygit.storage.lockfile import LockFile
+
+    _index_with(tmp_path, "a.txt")
+
+    class OtherUpdateLandsFirst(LockFile):
+        def __enter__(self):
+            monkeypatch.setattr(index_module, "LockFile", LockFile)  # interleave only once
+            update_index(tmp_path, lambda other: other.add(_file_entry("b.txt")))
+            return super().__enter__()
+
+    monkeypatch.setattr(index_module, "LockFile", OtherUpdateLandsFirst)
+    update_index(tmp_path, lambda index: index.add(_file_entry("c.txt")))
+    assert sorted(Index.read_from(tmp_path).entries) == ["a.txt", "b.txt", "c.txt"]

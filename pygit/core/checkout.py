@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Tuple
 
 from pygit.core.branch import create_branch, validate_branch_name
 from pygit.core.commit import parse_commit
-from pygit.core.index import Index, IndexEntry
+from pygit.core.index import Index, IndexEntry, update_index
 from pygit.core.refs import RefError, _read_ref_file, get_head, resolve_ref
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import is_modified, materialize_entry, remove_worktree_path
@@ -93,6 +93,103 @@ def check_checkout_conflicts(
     untracked_conflicts = sorted(set(untracked_conflicts))
     dirty_conflicts = sorted(set(dirty_conflicts))
     return untracked_conflicts, dirty_conflicts
+
+
+def _sync_worktree_and_index(
+    repo_root: Path,
+    current_index: Index,
+    target_tree_files: Dict[str, Tuple[int, str]],
+    force: bool,
+) -> Tuple[int, int]:
+    """
+    Pre-flight checks, worktree update and index rebuild for checkout.
+    Runs inside update_index(): index.lock is held from the read of current_index until
+    the new index is written, so no other command can change the index in between.
+    Returns (files_updated, files_removed).
+    """
+    # 3. Pre-flight conflict check (DD Section 4.4)
+    if not force:
+        # Conflicted paths have no merged entry to compare against; like git, refuse
+        # until they are resolved (add/rm) or the merge is aborted.
+        unmerged = current_index.unmerged_paths()
+        if unmerged:
+            needs_merge = "".join(f"{p}: needs merge\n" for p in unmerged)
+            raise CheckoutConflictError(
+                f"error: you need to resolve your current index first\n{needs_merge}".rstrip("\n")
+            )
+        untracked, dirty = check_checkout_conflicts(repo_root, current_index, target_tree_files)
+        if untracked:
+            files_str = "\n".join(f"\t{f}" for f in untracked)
+            msg = (
+                f"error: The following untracked working tree files would be overwritten by checkout:\n"
+                f"{files_str}\n"
+                f"Please move or remove them before you switch branches.\nAborting"
+            )
+            raise CheckoutConflictError(msg, untracked=untracked)
+        if dirty:
+            files_str = "\n".join(f"\t{f}" for f in dirty)
+            msg = (
+                f"error: Your local changes to the following files would be overwritten by checkout:\n"
+                f"{files_str}\n"
+                f"Please commit your changes or stash them before you switch branches.\nAborting"
+            )
+            raise CheckoutConflictError(msg, dirty=dirty)
+
+    # 4. Synchronize working tree files
+    files_removed = 0
+    files_updated = 0
+
+    # Delete tracked files not in target tree (all stages: with --force a conflicted
+    # path that the target does not have must go too, e.g. during merge --abort)
+    for path in sorted(current_index.all_paths()):
+        if path not in target_tree_files:
+            if remove_worktree_path(repo_root, path):
+                files_removed += 1
+
+    # Write / update target files
+    for path, (mode, blob_sha) in target_tree_files.items():
+        file_path = repo_root / path
+        existing_entry = current_index.entries.get(path)
+
+        # If not force and file is identical in current index and already exists on disk,
+        # preserve disk file so any local modifications are carried over cleanly
+        if not force and existing_entry and file_path.exists():
+            if existing_entry.sha1 == blob_sha and existing_entry.mode == mode:
+                continue
+            elif existing_entry.sha1 == blob_sha and existing_entry.mode != mode:
+                # Mode-only change
+                if mode == 0o100755:
+                    os.chmod(file_path, 0o755)
+                elif mode == 0o100644:
+                    os.chmod(file_path, 0o644)
+                files_updated += 1
+                continue
+
+        _, blob_data = read_object(repo_root, blob_sha)
+        materialize_entry(repo_root, path, mode, blob_data)
+        files_updated += 1
+
+    # 5. Rebuild binary index from target tree files with fresh stat
+    new_index = Index()
+    for path, (mode, blob_sha) in sorted(target_tree_files.items()):
+        file_path = repo_root / path
+        existing_entry = current_index.entries.get(path)
+        # If preserving an unchanged file that was carried over, preserve its existing index entry
+        if (
+            not force
+            and existing_entry
+            and existing_entry.sha1 == blob_sha
+            and existing_entry.mode == mode
+            and file_path.exists()
+        ):
+            new_index.add(existing_entry)
+        else:
+            stat_res = file_path.lstat()
+            entry = IndexEntry.from_stat(path, blob_sha, stat_res)
+            new_index.add(entry)
+
+    current_index.replace_with(new_index)
+    return files_updated, files_removed
 
 
 def checkout(
@@ -181,91 +278,11 @@ def checkout(
     # 2. Flatten target tree
     target_tree_files = flatten_tree(repo_root, target_tree_sha)
 
-    # Read current index
-    current_index = Index.read_from(repo_root)
-
-    # 3. Pre-flight conflict check (DD Section 4.4)
-    if not force:
-        # Conflicted paths have no merged entry to compare against; like git, refuse
-        # until they are resolved (add/rm) or the merge is aborted.
-        unmerged = current_index.unmerged_paths()
-        if unmerged:
-            needs_merge = "".join(f"{p}: needs merge\n" for p in unmerged)
-            raise CheckoutConflictError(
-                f"error: you need to resolve your current index first\n{needs_merge}".rstrip("\n")
-            )
-        untracked, dirty = check_checkout_conflicts(repo_root, current_index, target_tree_files)
-        if untracked:
-            files_str = "\n".join(f"\t{f}" for f in untracked)
-            msg = (
-                f"error: The following untracked working tree files would be overwritten by checkout:\n"
-                f"{files_str}\n"
-                f"Please move or remove them before you switch branches.\nAborting"
-            )
-            raise CheckoutConflictError(msg, untracked=untracked)
-        if dirty:
-            files_str = "\n".join(f"\t{f}" for f in dirty)
-            msg = (
-                f"error: Your local changes to the following files would be overwritten by checkout:\n"
-                f"{files_str}\n"
-                f"Please commit your changes or stash them before you switch branches.\nAborting"
-            )
-            raise CheckoutConflictError(msg, dirty=dirty)
-
-    # 4. Synchronize working tree files
-    files_removed = 0
-    files_updated = 0
-
-    # Delete tracked files not in target tree (all stages: with --force a conflicted
-    # path that the target does not have must go too, e.g. during merge --abort)
-    for path in sorted(current_index.all_paths()):
-        if path not in target_tree_files:
-            if remove_worktree_path(repo_root, path):
-                files_removed += 1
-
-    # Write / update target files
-    for path, (mode, blob_sha) in target_tree_files.items():
-        file_path = repo_root / path
-        existing_entry = current_index.entries.get(path)
-
-        # If not force and file is identical in current index and already exists on disk,
-        # preserve disk file so any local modifications are carried over cleanly
-        if not force and existing_entry and file_path.exists():
-            if existing_entry.sha1 == blob_sha and existing_entry.mode == mode:
-                continue
-            elif existing_entry.sha1 == blob_sha and existing_entry.mode != mode:
-                # Mode-only change
-                if mode == 0o100755:
-                    os.chmod(file_path, 0o755)
-                elif mode == 0o100644:
-                    os.chmod(file_path, 0o644)
-                files_updated += 1
-                continue
-
-        _, blob_data = read_object(repo_root, blob_sha)
-        materialize_entry(repo_root, path, mode, blob_data)
-        files_updated += 1
-
-    # 5. Rebuild binary index from target tree files with fresh stat
-    new_index = Index()
-    for path, (mode, blob_sha) in sorted(target_tree_files.items()):
-        file_path = repo_root / path
-        existing_entry = current_index.entries.get(path)
-        # If preserving an unchanged file that was carried over, preserve its existing index entry
-        if (
-            not force
-            and existing_entry
-            and existing_entry.sha1 == blob_sha
-            and existing_entry.mode == mode
-            and file_path.exists()
-        ):
-            new_index.add(existing_entry)
-        else:
-            stat_res = file_path.lstat()
-            entry = IndexEntry.from_stat(path, blob_sha, stat_res)
-            new_index.add(entry)
-
-    new_index.write_to(repo_root)
+    # 3-5. Pre-flight checks, worktree update and index rebuild, all under index.lock
+    files_updated, files_removed = update_index(
+        repo_root,
+        lambda index: _sync_worktree_and_index(repo_root, index, target_tree_files, force),
+    )
 
     # 6. Atomic HEAD update
     head_file = repo_root / ".pygit" / "HEAD"

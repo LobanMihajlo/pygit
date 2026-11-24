@@ -10,7 +10,7 @@ import sys
 from typing import List
 
 from pygit.core.commands.base import BaseCommand
-from pygit.core.index import Index, IndexEntry
+from pygit.core.index import Index, IndexEntry, update_index
 from pygit.core.worktree import find_repo_root, read_worktree_blob, scan_worktree_paths
 from pygit.storage.lockfile import LockError
 from pygit.storage.objects import write_object
@@ -49,31 +49,30 @@ class AddCommand(BaseCommand):
     def run(cls, args: argparse.Namespace | AddOptions) -> int:
         options = cls.parse_options(args)
         repo_root = find_repo_root()
-        index = Index.read_from(repo_root)
 
-        tracked_paths = index.all_paths()  # includes conflicted paths (resolve-by-delete)
-        files_to_stage, paths_to_remove = scan_worktree_paths(
-            repo_root, options.paths, tracked_paths=tracked_paths
-        )
+        def stage(index: Index) -> None:
+            tracked_paths = index.all_paths()  # includes conflicted paths (resolve-by-delete)
+            files_to_stage, paths_to_remove = scan_worktree_paths(
+                repo_root, options.paths, tracked_paths=tracked_paths
+            )
 
-        # Stage deletions for tracked files removed from disk
-        for rel_posix in paths_to_remove:
-            index.remove(rel_posix)
+            # Stage deletions for tracked files removed from disk
+            for rel_posix in paths_to_remove:
+                index.remove(rel_posix)
 
-        # Stage new or updated files
-        for abs_path in files_to_stage:
-            # Blob = file content, or the symlink target for symlinks (DD Section 3.4)
-            _, content = read_worktree_blob(abs_path)
-            stat_res = os.lstat(abs_path)
+            # Stage new or updated files
+            for abs_path in files_to_stage:
+                # Blob = file content, or the symlink target for symlinks (DD Section 3.4)
+                _, content = read_worktree_blob(abs_path)
+                stat_res = os.lstat(abs_path)
 
-            sha1 = write_object(repo_root, "blob", content)
-            rel_path = abs_path.relative_to(repo_root).as_posix()
-            entry = IndexEntry.from_stat(rel_path, sha1, stat_res)
-            index.add(entry)
+                sha1 = write_object(repo_root, "blob", content)
+                rel_path = abs_path.relative_to(repo_root).as_posix()
+                index.add(IndexEntry.from_stat(rel_path, sha1, stat_res))
 
-        # Atomically commit the updated index to disk using LockFile
+        # Read, change and write the index under one lock (DD Section 4.2)
         try:
-            index.write_to(repo_root, merge_concurrent=True)
+            update_index(repo_root, stage)
         except LockError as e:
             sys.stderr.write(f"fatal: {e}\n")
             return 1

@@ -10,7 +10,7 @@ from pathlib import Path
 import stat
 import struct
 from collections.abc import Iterator, Mapping
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple, TypeVar
 
 from pygit.storage.lockfile import LockFile
 
@@ -152,9 +152,6 @@ class Index:
     def __init__(self) -> None:
         # The single source of truth.
         self._entries: Dict[Tuple[str, int], IndexEntry] = {}
-        # Paths removed in this process. Only used by write_to(merge_concurrent=True);
-        # both are removed in step 2.2 (lock-owned read-modify-write).
-        self._deleted_paths: Set[str] = set()
 
     @property
     def entries(self) -> Mapping[str, IndexEntry]:
@@ -194,7 +191,6 @@ class Index:
         else:
             self._entries.pop((entry.path, 0), None)
         self._entries[(entry.path, entry.stage)] = entry
-        self._deleted_paths.discard(entry.path)
 
     def set_conflict(
         self,
@@ -219,7 +215,10 @@ class Index:
         """Remove a path completely (all stages)."""
         for stage in (0, 1, 2, 3):
             self._entries.pop((path, stage), None)
-        self._deleted_paths.add(path)
+
+    def replace_with(self, other: "Index") -> None:
+        """Make this index a copy of other (used when a whole new index is computed, e.g. checkout)."""
+        self._entries = dict(other._entries)
 
     def get(self, path: str) -> Optional[IndexEntry]:
         """The merged (stage 0) entry of path, or None (also None while path is in conflict)."""
@@ -394,33 +393,45 @@ class Index:
     @classmethod
     def read_from(cls, repo_dir: Path) -> "Index":
         """Read .pygit/index or return an empty Index if not present."""
-        index_path = Path(repo_dir) / ".pygit" / "index"
+        index_path = index_file(repo_dir)
         if not index_path.is_file():
             return cls()
 
         data = index_path.read_bytes()
         return cls.from_bytes(data)
 
-    def write_to(self, repo_dir: Path, merge_concurrent: bool = False) -> None:
-        """Write index atomically using LockFile, optionally preserving concurrent non-conflicting additions."""
-        pygit_dir = Path(repo_dir) / ".pygit"
-        pygit_dir.mkdir(parents=True, exist_ok=True)
-        index_path = pygit_dir / "index"
+    def write_to(self, repo_dir: Path) -> None:
+        """
+        Overwrite .pygit/index with this index (atomically, via LockFile).
 
-        with LockFile(index_path) as lock:
-            if merge_concurrent:
-                raw_existing = lock.read_existing()
-                if raw_existing:
-                    try:
-                        disk_index = Index.from_bytes(raw_existing)
-                        mine = self.all_paths()
-                        for (path, stage), entry in disk_index._entries.items():
-                            if path not in mine and path not in self._deleted_paths:
-                                prefix = path + "/"
-                                if not any(e.startswith(prefix) or path.startswith(e + "/") for e in mine):
-                                    self._entries[(path, stage)] = entry
-                    except Exception:
-                        pass
-
+        This is a blind write: whatever happened to the file since this index was read
+        is lost. Commands that read, change and write the index use update_index().
+        """
+        with LockFile(index_file(repo_dir)) as lock:
             lock.write(self.to_bytes())
             lock.commit()
+
+
+def index_file(repo_dir: Path) -> Path:
+    return Path(repo_dir) / ".pygit" / "index"
+
+
+T = TypeVar("T")
+
+
+def update_index(repo_dir: Path, mutate: Callable[[Index], T]) -> T:
+    """
+    Read-modify-write of the index while holding index.lock the whole time (as git does).
+
+    The index is read through the lock, so no other command can change it between our
+    read and our write: a concurrent command fails with LockExistsError instead of one
+    update silently overwriting the other. If mutate raises, nothing is written and the
+    lock is removed. Returns whatever mutate returns.
+    """
+    with LockFile(index_file(repo_dir)) as lock:
+        raw = lock.read_existing()
+        index = Index() if raw is None else Index.from_bytes(raw)
+        result = mutate(index)
+        lock.write(index.to_bytes())
+        lock.commit()
+    return result

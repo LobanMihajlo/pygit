@@ -72,8 +72,9 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
 - Fast-forward reuses `merge_trees` and ignores its result (file→dir leaves stage-2 entries).
   D/F detection ignores the merge base; branch names with `/` break `foo~<branch>` paths.
 - `checkout -f` leaves MERGE_HEAD; MERGE_HEAD/MERGE_MSG are not written via LockFile.
-- Index concurrency uses a `merge_concurrent` heuristic in `Index.write_to` instead of a locked
-  read-modify-write; a concurrent checkout yields a mixed index.
+- `merge` still reads the index without the lock and blind-writes it (`Index.write_to`); add and
+  checkout use `update_index` (lock held from read to write). `add` reads content before `lstat`
+  (step 2.3).
 - `algo/graph.py` does I/O and imports core/storage (DD 2.3 violation).
 - Mode-from-stat is duplicated 5× and uses `& 0o111` (git uses `S_IXUSR`).
 - `resolve_ref` reads any file under `.pygit/`; `log` on a non-commit exits 0 silently.

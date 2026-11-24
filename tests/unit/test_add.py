@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from pygit.cli import main
+import pygit.core.commands.add as add_module
 from pygit.core.index import Index
+from pygit.core.refs import get_head
 from pygit.core.worktree import WorktreeError, find_repo_root
 from pygit.storage.objects import read_object
 
@@ -169,8 +171,8 @@ def test_find_repo_root_outside_repo_raises(tmp_path: Path, monkeypatch: pytest.
 
 def test_add_keeps_entry_staged_concurrently(repo: Path, monkeypatch: pytest.MonkeyPatch):
     """
-    Two 'add' commands at the same time: an entry that the other command stages after we read the
-    index but before we lock it must not disappear.
+    Another 'add' finishes just before ours takes index.lock: ours must read the index only
+    after locking it, so the other command's entry is kept.
     """
     import pygit.core.index as index_module
     from pygit.storage.lockfile import LockFile
@@ -190,24 +192,38 @@ def test_add_keeps_entry_staged_concurrently(repo: Path, monkeypatch: pytest.Mon
     assert sorted(Index.read_from(repo).entries) == ["a.txt", "b.txt"]
 
 
-def test_add_concurrency_preserves_unrelated_deletions(repo: Path):
+def test_checkout_started_during_add_fails_and_add_is_kept(
+    two_branches: Path, git_listing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
     """
-    Verify that staged deletions are not resurrected when merging concurrent entries.
+    'checkout feat' runs while 'add new.txt' holds index.lock (between add's read and write).
+    Checkout must fail before changing anything; add must stage new.txt on top of main's index.
+    Without the lock around the whole read-modify-write, both succeed and the index mixes
+    feat's checkout with add's stale copy of main's index.
     """
-    (repo / "keep.txt").write_text("keep\n")
-    (repo / "delete.txt").write_text("to delete\n")
-    main(["add", "."])
+    repo = two_branches
+    # main's tree plus new.txt; ls-files lists paths in sorted order
+    expected = sorted(
+        git_listing.tree(repo, "main") + [git_listing.worktree_file(repo, "new.txt")],
+        key=lambda line: line.split("\t")[1],
+    )
+    checkout_rc = []
+    real_write_object = add_module.write_object
 
-    # Delete delete.txt
-    (repo / "delete.txt").unlink()
+    def write_object_then_run_checkout(*args, **kwargs):
+        if not checkout_rc:
+            checkout_rc.append(main(["checkout", "feat"]))
+        return real_write_object(*args, **kwargs)
 
-    idx = Index.read_from(repo)
-    idx.remove("delete.txt")
-    idx.write_to(repo)
+    monkeypatch.setattr(add_module, "write_object", write_object_then_run_checkout)
 
-    final_idx = Index.read_from(repo)
-    assert "delete.txt" not in final_idx.entries
-    assert "keep.txt" in final_idx.entries
+    assert main(["add", "new.txt"]) == 0
+    assert checkout_rc == [1]
+    assert "lock exists" in capsys.readouterr().err
+    assert get_head(repo)[0] == "main"
+    assert (repo / "file1.txt").read_text() == "initial version\n"
+    assert not (repo / "feat.txt").exists()
+    assert git_listing.staged(repo) == expected
 
 
 def test_add_fails_cleanly_when_index_locked(repo: Path, capsys: pytest.CaptureFixture):

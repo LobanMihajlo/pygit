@@ -2,6 +2,7 @@
 Unit tests for LockFile state mutation primitive (DD Section 4.2).
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -151,3 +152,32 @@ def test_lockfile_read_existing(temp_dir: Path):
         lock.commit()
 
     assert target.read_bytes() == b"second version\n"
+
+
+def _make_directory(target: Path) -> None:
+    target.mkdir()
+
+
+def _make_unreadable_file(target: Path) -> None:
+    target.write_bytes(b"secret\n")
+    target.chmod(0o000)
+
+
+@pytest.mark.parametrize(
+    "make_target, error",
+    [(_make_directory, IsADirectoryError), (_make_unreadable_file, PermissionError)],
+    ids=["directory", "no_read_permission"],
+)
+def test_lockfile_read_existing_raises_when_target_exists_but_cannot_be_read(
+    temp_dir: Path, make_target, error
+):
+    """Only a missing target means "no current value"; an unreadable one must not look missing."""
+    if make_target is _make_unreadable_file and os.geteuid() == 0:
+        pytest.skip("root can read files without read permission")
+    target = temp_dir / "state.txt"
+    make_target(target)
+
+    with LockFile(target) as lock:
+        with pytest.raises(error):
+            lock.read_existing()
+    assert not lock.lock_path.exists()

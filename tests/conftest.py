@@ -127,6 +127,66 @@ def repo_with_commit(repo: Path) -> tuple[Path, str]:
     return repo, sha
 
 
+class GitListing:
+    """Index and tree listings as native git reads them: sorted '<mode> <sha>\t<path>' lines."""
+
+    @staticmethod
+    def _git(repo: Path, *args: str) -> str:
+        return subprocess.run(
+            ["git", "--git-dir", str(repo / ".pygit"), *args], capture_output=True, text=True, check=True
+        ).stdout
+
+    def staged(self, repo: Path) -> list[str]:
+        """Stage 0 entries of the index (`git ls-files --stage`)."""
+        lines = []
+        for line in self._git(repo, "ls-files", "--stage").splitlines():
+            info, path = line.split("\t", 1)
+            mode, sha, stage = info.split()
+            assert stage == "0", line
+            lines.append(f"{mode} {sha}\t{path}")
+        return lines
+
+    def tree(self, repo: Path, rev: str) -> list[str]:
+        """Files of a commit's tree (`git ls-tree -r`)."""
+        lines = []
+        for line in self._git(repo, "ls-tree", "-r", rev).splitlines():
+            info, path = line.split("\t", 1)
+            mode, _, sha = info.split()
+            lines.append(f"{mode} {sha}\t{path}")
+        return lines
+
+    def worktree_file(self, repo: Path, path: str) -> str:
+        """The line staging the current contents of a regular file would produce."""
+        sha = self._git(repo, "hash-object", str(repo / path)).strip()
+        return f"100644 {sha}\t{path}"
+
+
+@pytest.fixture
+def git_listing() -> GitListing:
+    return GitListing()
+
+
+@pytest.fixture
+def two_branches(repo_with_commit: tuple[Path, str]) -> Path:
+    """
+    On 'main' with a clean tree; branch 'feat' changes file1.txt and adds feat.txt.
+    An untracked new.txt is in the worktree (something for a concurrent 'add' to stage).
+    """
+    from pygit.core.checkout import checkout
+
+    repo, _ = repo_with_commit
+    checkout(repo, "feat", create_branch_flag=True)
+    (repo / "file1.txt").write_text("feat version\n", encoding="utf-8")
+    (repo / "feat.txt").write_text("only on feat\n", encoding="utf-8")
+    AddCommand.run(argparse.Namespace(paths=["."]))
+    CommitCommand.run(
+        argparse.Namespace(message="feat", author="Author <author@example.com>", date="1700000100 +0000")
+    )
+    checkout(repo, "main")
+    (repo / "new.txt").write_text("new\n", encoding="utf-8")
+    return repo
+
+
 @pytest.fixture
 def compat_repo(repo: Path) -> Path:
     """

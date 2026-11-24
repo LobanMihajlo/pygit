@@ -10,6 +10,7 @@ import pytest
 
 from pygit.cli import main
 from pygit.core.branch import create_branch
+import pygit.core.checkout as checkout_module
 from pygit.core.checkout import CheckoutConflictError, checkout
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
@@ -468,3 +469,31 @@ def test_checkout_create_branch_with_start_point_enforces_conflicts(repo: Path):
     with pytest.raises(CheckoutConflictError):
         checkout(repo, "new_branch", start_point=c1, create_branch_flag=True)
     assert (repo / "f.txt").read_text(encoding="utf-8") == "dirty\n"
+
+
+def test_add_started_during_checkout_fails_and_checkout_is_kept(
+    two_branches: Path, git_listing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    """
+    'add new.txt' runs while 'checkout feat' holds index.lock (in the middle of the worktree
+    update). Add must fail with "lock exists"; it must not report success and then be
+    overwritten by checkout's index (an "exit 0 but not staged" lost update).
+    """
+    repo = two_branches
+    add_rc = []
+    real_materialize = checkout_module.materialize_entry
+
+    def materialize_then_run_add(*args, **kwargs):
+        if not add_rc:
+            add_rc.append(main(["add", "new.txt"]))
+        return real_materialize(*args, **kwargs)
+
+    monkeypatch.setattr(checkout_module, "materialize_entry", materialize_then_run_add)
+
+    checkout(repo, "feat")
+
+    assert add_rc == [1]
+    assert "lock exists" in capsys.readouterr().err
+    assert get_head(repo)[0] == "feat"
+    assert git_listing.staged(repo) == git_listing.tree(repo, "feat")
+    assert (repo / "new.txt").read_text() == "new\n"  # still there, untracked
