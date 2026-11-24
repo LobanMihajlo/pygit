@@ -29,7 +29,7 @@ reads it via `git --git-dir=.pygit`.
 ```
 pygit/cli.py              argparse dispatch → core/commands/*
 pygit/core/commands/      thin CLI adapters (typed *Options dataclasses); no domain logic here
-pygit/core/               domain: index, tree, commit, refs, branch, checkout, diff, merge, worktree
+pygit/core/               domain: init, add, index, tree, commit, refs, branch, checkout, diff, merge, worktree
 pygit/algo/               diff (Myers), merge (merge3), graph (merge base / traversal)
 pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all, atomic_write, fsync)
 ```
@@ -73,10 +73,8 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
   D/F detection ignores the merge base; branch names with `/` break `foo~<branch>` paths.
 - `checkout -f` leaves MERGE_HEAD; MERGE_HEAD/MERGE_MSG are not written via LockFile.
 - `merge` still reads the index without the lock and blind-writes it (`Index.write_to`); add and
-  checkout use `update_index` (lock held from read to write). `add` reads content before `lstat`
-  (step 2.3).
+  checkout use `update_index` (lock held from read to write).
 - `algo/graph.py` does I/O and imports core/storage (DD 2.3 violation).
-- Mode-from-stat is duplicated 5× and uses `& 0o111` (git uses `S_IXUSR`).
 - `resolve_ref` reads any file under `.pygit/`; `log` on a non-commit exits 0 silently.
 - No fault-injection tests for checkout (DD 4.4 row 4) or merge; merge3 property tests only hit the
   early-return fast paths.

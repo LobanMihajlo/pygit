@@ -3,12 +3,13 @@ Unit tests for worktree scanning and 'pygit add' command (DD Section 2.3 & 3.5.2
 """
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from pygit.cli import main
-import pygit.core.commands.add as add_module
+import pygit.core.add as add_module
 from pygit.core.index import Index
 from pygit.core.refs import get_head
 from pygit.core.worktree import WorktreeError, find_repo_root
@@ -278,3 +279,32 @@ def test_add_symlink_to_directory(repo: Path):
     entry = Index.read_from(repo).get("alias")
     assert entry is not None
     assert entry.mode == 0o120000
+
+
+def test_edit_while_add_reads_the_file_stays_visible(
+    repo_with_commit: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+):
+    """
+    The file is edited while 'add' reads it: add stages the content it read, and the edit
+    must still show up as an unstaged change. Native git, reading pygit's index, is the
+    oracle: it trusts the stored stat too, so it only sees the edit if that stat is honest.
+    """
+    repo, _ = repo_with_commit
+    f = repo / "file1.txt"
+    f.write_text("staged version\n", encoding="utf-8")
+    real_read = add_module.read_worktree_blob
+
+    def read_then_edit(path, *args, **kwargs):
+        blob = real_read(path, *args, **kwargs)
+        f.write_text("edited during add, longer\n", encoding="utf-8")
+        os.utime(f, ns=(1_600_000_000 * 10**9, 1_600_000_000 * 10**9))  # old mtime: not racy
+        return blob
+
+    monkeypatch.setattr(add_module, "read_worktree_blob", read_then_edit)
+
+    assert main(["add", "file1.txt"]) == 0
+    git = ["git", "--git-dir", str(repo / ".pygit"), "--work-tree", str(repo)]
+    staged = subprocess.run(git + ["show", ":file1.txt"], capture_output=True, text=True, check=True)
+    unstaged = subprocess.run(git + ["diff", "--name-only"], capture_output=True, text=True, check=True)
+    assert staged.stdout == "staged version\n"
+    assert unstaged.stdout == "file1.txt\n"

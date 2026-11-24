@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from pygit.core.commands.base import BaseCommand
-from pygit.storage.fs import atomic_write
+from pygit.core.init import init_repository
 
 
 @dataclass(frozen=True)
@@ -44,21 +44,10 @@ class InitCommand(BaseCommand):
     @classmethod
     def run(cls, args: argparse.Namespace | InitOptions) -> int:
         options = cls.parse_options(args)
-        target_dir = Path(options.directory).resolve()
-        pygit_dir = target_dir / ".pygit"
-        reinit = pygit_dir.is_dir()
-
-        # Create objects and refs directories
-        (pygit_dir / "objects").mkdir(parents=True, exist_ok=True)
-        (pygit_dir / "refs" / "heads").mkdir(parents=True, exist_ok=True)
-
-        # Initialize HEAD if it does not already exist
-        head_path = pygit_dir / "HEAD"
-        if not head_path.exists():
-            atomic_write(head_path, b"ref: refs/heads/main\n")
+        pygit_dir, reinitialized = init_repository(Path(options.directory))
 
         formatted_path = f"{pygit_dir.as_posix()}/"
-        if reinit:
+        if reinitialized:
             sys.stdout.write(f"Reinitialized existing PyGit repository in {formatted_path}\n")
         else:
             sys.stdout.write(f"Initialized empty PyGit repository in {formatted_path}\n")
