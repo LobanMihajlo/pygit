@@ -21,6 +21,7 @@ from pygit.core.commit import (
 from pygit.core.index import MODE_EXECUTABLE, MODE_REGULAR, Index, IndexEntry
 from pygit.core.refs import (
     RefError,
+    clear_merge_state,
     get_head,
     resolve_commit,
     update_head,
@@ -383,14 +384,10 @@ def abort_merge(repo_root: Path) -> None:
     if head_sha is None:
         raise NoMergeToAbortError("There is no merge to abort.")
 
-    # Restore working directory and index to pre-merge HEAD
+    # Restore working directory and index to pre-merge HEAD (checkout also clears the
+    # merge state; called explicitly so abort does not depend on that)
     checkout(repo_root, target=current_branch or head_sha, force=True)
-
-    if merge_head_path.exists():
-        merge_head_path.unlink()
-    merge_msg_path = repo_root / ".pygit" / "MERGE_MSG"
-    if merge_msg_path.exists():
-        merge_msg_path.unlink()
+    clear_merge_state(repo_root)
 
 
 def merge(

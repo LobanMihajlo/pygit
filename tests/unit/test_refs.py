@@ -11,6 +11,7 @@ from pygit.core.refs import (
     ConcurrencyError,
     IdentityError,
     RefError,
+    clear_merge_state,
     get_head,
     resolve_identity,
     resolve_ref,
@@ -265,3 +266,23 @@ def test_resolve_timestamp_default():
     assert before <= epoch <= after
     assert len(tz) == 5
     assert tz[0] in "+-"
+
+
+def test_clear_merge_state_removes_merge_head_and_msg_and_accepts_missing_files(repo: Path):
+    (repo / ".pygit" / "MERGE_HEAD").write_text("0" * 40 + "\n", encoding="utf-8")
+    (repo / ".pygit" / "MERGE_MSG").write_text("Merge branch 'x'\n", encoding="utf-8")
+
+    clear_merge_state(repo)
+    clear_merge_state(repo)  # nothing left to remove: still fine
+
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+    assert not (repo / ".pygit" / "MERGE_MSG").exists()
+
+
+def test_clear_merge_state_raises_when_merge_head_cannot_be_removed(repo: Path):
+    """A MERGE_HEAD that silently survives would make the next commit a merge commit."""
+    (repo / ".pygit" / "MERGE_HEAD").mkdir()  # unlink() of a directory fails
+
+    with pytest.raises(OSError):
+        clear_merge_state(repo)
+    (repo / ".pygit" / "MERGE_HEAD").rmdir()  # leave a valid repo for the fsck fixture

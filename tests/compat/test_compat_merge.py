@@ -508,17 +508,53 @@ def test_diff_unstaged_reports_unmerged_path(content_conflict: Path, capsysbinar
     assert capsysbinary.readouterr().out == b"* Unmerged path c.txt\n"
 
 
-def test_checkout_refuses_while_index_is_unmerged(content_conflict: Path, capsys):
-    """Like git: 'you need to resolve your current index first'; nothing is touched."""
+@pytest.mark.parametrize("target", ["feature", "main"], ids=["other_branch", "current_branch"])
+def test_checkout_refuses_while_index_is_unmerged(content_conflict: Path, capsys, target: str):
+    """
+    Like git: 'you need to resolve your current index first'; nothing is touched and the
+    merge stays in progress. Checking out the branch you are on is no exception (git
+    has no "already on" shortcut here).
+    """
     capsys.readouterr()
-    assert main(["checkout", "feature"]) != 0
-    err = capsys.readouterr().err
+    assert main(["checkout", target]) == 1
 
-    assert "you need to resolve your current index first" in err
-    assert "c.txt: needs merge" in err
+    assert capsys.readouterr().err == (
+        "error: you need to resolve your current index first\nc.txt: needs merge\n"
+    )
     assert get_head(content_conflict)[0] == "main"
     assert Index.read_from(content_conflict).unmerged_paths() == ["c.txt"]
     assert "<<<<<<<" in (content_conflict / "c.txt").read_text()
+    assert (content_conflict / ".pygit" / "MERGE_HEAD").is_file()
+
+
+@pytest.mark.parametrize(
+    "leave",
+    ["force_switch", "resolve_then_switch", "resolve_then_checkout_current_branch"],
+)
+def test_checkout_ends_the_merge_so_the_next_commit_has_one_parent(content_conflict: Path, leave: str):
+    """
+    Bug 8: MERGE_HEAD survived 'checkout -f', so the next commit on any branch silently
+    became a merge commit with the abandoned branch as second parent. git removes the
+    merge state on every successful checkout, including of the current branch.
+    """
+    repo = content_conflict
+    _git_out(repo, "branch", "other")  # same commit as main
+    if leave == "force_switch":
+        assert main(["checkout", "-f", "other"]) == 0
+    else:
+        (repo / "c.txt").write_text("resolved\n")
+        assert main(["add", "c.txt"]) == 0
+        target = "other" if leave == "resolve_then_switch" else "main"
+        assert main(["checkout", target]) == 0  # resolved c.txt is carried over (main == target)
+
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+    assert not (repo / ".pygit" / "MERGE_MSG").exists()
+
+    (repo / "next.txt").write_text("next\n")
+    assert main(["add", "next.txt"]) == 0
+    assert main(["commit", "-m", "next", "--author", "A <a@e.com>", "--date", "1700000500 +0000"]) == 0
+    commit_and_parents = _git_out(repo, "rev-list", "--parents", "-n", "1", "HEAD").split()
+    assert len(commit_and_parents) == 2  # the commit and exactly one parent
 
 
 def test_add_of_deleted_conflicted_file_stages_the_deletion(content_conflict: Path):

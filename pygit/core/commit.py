@@ -9,6 +9,7 @@ from typing import List, Optional
 
 from pygit.core.index import Index
 from pygit.core.refs import (
+    clear_merge_state,
     get_head,
     resolve_identity,
     resolve_timestamp,
@@ -293,17 +294,8 @@ def commit(
     # 8. Single point of commit: update ref atomically
     update_head(repo_path, commit_sha, expected_old_sha=parent_sha)
 
-    # 9. Clean up merge state files
-    if merge_head_file.is_file():
-        try:
-            merge_head_file.unlink()
-        except OSError:
-            pass
-    if merge_msg_file.is_file():
-        try:
-            merge_msg_file.unlink()
-        except OSError:
-            pass
+    # 9. The merge (if any) is now recorded in the commit: forget the merge state
+    clear_merge_state(repo_path)
 
     return CommitResult(
         commit_sha=commit_sha,

@@ -12,11 +12,18 @@ from typing import Dict, List, Optional, Set, Tuple
 from pygit.core.branch import create_branch, validate_branch_name
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index, IndexEntry, update_index
-from pygit.core.refs import RefError, _read_ref_file, get_head, resolve_ref
+from pygit.core.refs import (
+    RefError,
+    _read_ref_file,
+    clear_merge_state,
+    get_head,
+    resolve_ref,
+    set_head_detached,
+    set_head_to_branch,
+)
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import is_modified, materialize_entry, remove_worktree_path
-from pygit.storage.lockfile import LockFile
-from pygit.storage.objects import read_object
+from pygit.storage.objects import ObjectError, read_object
 
 
 class CheckoutConflictError(RefError):
@@ -295,6 +302,18 @@ def _checkout_under_index_lock(
     return apply_checkout_plan(repo_root, plan, index)
 
 
+def _verify_commit(repo_root: Path, sha: str, rev: str) -> None:
+    """The resolved object must exist and be a commit (git's checkout messages)."""
+    try:
+        obj_type, _ = read_object(repo_root, sha)
+    except ObjectError:
+        raise RefError(f"fatal: reference is not a tree: {rev}")
+    if obj_type == "tree":
+        raise RefError(f"fatal: Cannot switch branch to a non-commit '{rev}'")
+    if obj_type != "commit":
+        raise RefError(f"fatal: reference is not a tree: {rev}")
+
+
 def checkout(
     repo_root: Path,
     target: str,
@@ -306,86 +325,60 @@ def checkout(
     Switch branches or checkout a commit, synchronizing working tree and index.
 
     Steps:
-      1. Target resolution (branch name, commit SHA, or new branch).
+      1. Resolve the target (new branch from a start point, existing branch, or a
+         commit for a detached HEAD) and verify it is a commit.
       2. Flatten the HEAD tree and the target tree.
       3. Under index.lock: plan every path (plan_checkout), refuse before any write if
          local work would be lost (DD Section 4.4), else apply the plan to the
          worktree and the index.
-      4. Atomic update of .pygit/HEAD (and ref if -b).
+      4. The switch has happened: forget any in-progress merge, then create the branch
+         (-b) and point HEAD at the target.
+
+    Checking out the branch (or detached commit) you are already on is not a shortcut:
+    it runs the same steps, which keep every path (HEAD tree == target tree), refuse
+    while the index is unmerged, and clear merge state, as git does.
     """
     current_branch, current_commit = get_head(repo_root)
 
     # 1. Target resolution
+    branch_ref_path = repo_root / ".pygit" / "refs" / "heads" / target
     if create_branch_flag:
         validate_branch_name(target)
-        branch_ref_path = repo_root / ".pygit" / "refs" / "heads" / target
         if branch_ref_path.is_file() and not force:
             raise RefError(f"fatal: a branch named '{target}' already exists")
-
-        start_ref = start_point if start_point is not None else "HEAD"
-        target_commit_sha = resolve_ref(repo_root, start_ref)
+        rev = start_point if start_point is not None else "HEAD"
+        target_commit_sha = resolve_ref(repo_root, rev)
         if not target_commit_sha:
-            raise RefError(f"fatal: Cannot resolve '{start_ref}' to a commit")
-
+            raise RefError(f"fatal: '{rev}' is not a commit and a branch '{target}' cannot be created from it")
+        target_branch: Optional[str] = target
+    elif branch_ref_path.is_file():
+        rev = target
+        target_commit_sha = _read_ref_file(branch_ref_path)
         target_branch = target
-        is_new_branch = True
-        is_detached = False
     else:
-        # Check existing branch under refs/heads/
-        branch_ref_path = repo_root / ".pygit" / "refs" / "heads" / target
-        if branch_ref_path.is_file():
-            target_commit_sha = _read_ref_file(branch_ref_path)
-            target_branch = target
-            is_new_branch = False
-            is_detached = False
+        rev = target
+        resolved = resolve_ref(repo_root, target)
+        if not resolved:
+            raise RefError(f"error: pathspec '{target}' did not match any file(s) known to git")
+        target_commit_sha = resolved
+        target_branch = None
+    _verify_commit(repo_root, target_commit_sha, rev)
 
-            if current_branch == target and not force:
-                return CheckoutResult(
-                    target_commit_sha=target_commit_sha,
-                    branch_name=target,
-                    is_new_branch=False,
-                    is_detached=False,
-                    already_on_branch=True,
-                    files_updated=0,
-                    files_removed=0,
-                )
-        else:
-            # Check commit SHA (detached HEAD)
-            resolved_sha = resolve_ref(repo_root, target)
-            if resolved_sha:
-                target_commit_sha = resolved_sha
-                target_branch = None
-                is_new_branch = False
-                is_detached = True
-
-                if current_branch is None and current_commit == target_commit_sha and not force:
-                    return CheckoutResult(
-                        target_commit_sha=target_commit_sha,
-                        branch_name=None,
-                        is_new_branch=False,
-                        is_detached=True,
-                        already_on_branch=True,
-                        files_updated=0,
-                        files_removed=0,
-                    )
-            else:
-                raise RefError(f"error: pathspec '{target}' did not match any file(s) known to git")
-
-    # Verify target commit
-    obj_type, commit_data = read_object(repo_root, target_commit_sha)
-    if obj_type != "commit":
-        raise RefError(f"fatal: reference is not a commit: '{target}'")
-    commit_obj = parse_commit(commit_data)
-    target_tree_sha = commit_obj.tree_sha
+    is_new_branch = create_branch_flag
+    if target_branch is not None:
+        already_there = not is_new_branch and target_branch == current_branch
+    else:
+        already_there = current_branch is None and current_commit == target_commit_sha
 
     # 2. Flatten the trees of HEAD (empty on an unborn branch) and of the target
-    target_tree_files = flatten_tree(repo_root, target_tree_sha)
+    _, commit_data = read_object(repo_root, target_commit_sha)
+    target_tree_files = flatten_tree(repo_root, parse_commit(commit_data).tree_sha)
     head_tree_files: Dict[str, Tuple[int, str]] = {}
     if current_commit is not None:
         _, head_data = read_object(repo_root, current_commit)
         head_tree_files = flatten_tree(repo_root, parse_commit(head_data).tree_sha)
 
-    # 3-5. Plan, refuse or apply (worktree + index), all under index.lock
+    # 3. Plan, refuse or apply (worktree + index), all under index.lock
     files_updated, files_removed = update_index(
         repo_root,
         lambda index: _checkout_under_index_lock(
@@ -393,29 +386,23 @@ def checkout(
         ),
     )
 
-    # 6. Atomic HEAD update
-    head_file = repo_root / ".pygit" / "HEAD"
-    if is_new_branch and target_branch is not None:
-        create_branch(repo_root, target_branch, start_point=target_commit_sha, force=force)
-        with LockFile(head_file) as lock:
-            lock.write(f"ref: refs/heads/{target_branch}\n".encode("ascii"))
-            lock.commit()
-    elif target_branch is not None:
-        with LockFile(head_file) as lock:
-            lock.write(f"ref: refs/heads/{target_branch}\n".encode("ascii"))
-            lock.commit()
+    # 4. Switching abandons an in-progress merge (git removes MERGE_HEAD etc. on every
+    # checkout). Cleared before HEAD moves: a crash in between leaves no MERGE_HEAD that
+    # would turn the next commit on the new branch into a bogus merge commit.
+    clear_merge_state(repo_root)
+    if target_branch is not None:
+        if is_new_branch:
+            create_branch(repo_root, target_branch, start_point=target_commit_sha, force=force)
+        set_head_to_branch(repo_root, target_branch)
     else:
-        # Detached HEAD
-        with LockFile(head_file) as lock:
-            lock.write(f"{target_commit_sha}\n".encode("ascii"))
-            lock.commit()
+        set_head_detached(repo_root, target_commit_sha)
 
     return CheckoutResult(
         target_commit_sha=target_commit_sha,
         branch_name=target_branch,
         is_new_branch=is_new_branch,
-        is_detached=is_detached,
-        already_on_branch=False,
+        is_detached=target_branch is None,
+        already_on_branch=already_there,
         files_updated=files_updated,
         files_removed=files_removed,
     )

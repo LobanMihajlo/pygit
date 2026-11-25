@@ -396,3 +396,41 @@ def test_checkout_refusal_message_matches_native_git(state, tmp_path: Path, caps
         os.chdir(cwd)
     assert git.returncode == 1
     assert capsys.readouterr().err == git.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["checkout", "{tree}"],
+        ["checkout", "{blob}"],
+        ["checkout", "{missing}"],
+        ["checkout", "nosuch"],
+        ["checkout", "-b", "nb", "{tree}"],
+        ["checkout", "-b", "nb", "{missing}"],
+        ["checkout", "-b", "nb", "nosuch"],
+    ],
+    ids=["tree", "blob", "missing_sha", "unknown_name", "b_from_tree", "b_from_missing_sha", "b_from_unknown_name"],
+)
+def test_checkout_rejects_targets_that_are_not_commits_like_git(
+    compat_repo: Path, capsys: pytest.CaptureFixture, args: list
+):
+    """Every way to name something that is not a commit fails before anything changes,
+    with git's message (no internal 'Object not found at /path' errors)."""
+    (compat_repo / "f.txt").write_text("f\n", encoding="utf-8")
+    _commit_pygit(compat_repo, "c1")
+    names = {
+        "tree": _git(compat_repo, "rev-parse", "HEAD^{tree}").strip(),
+        "blob": _git(compat_repo, "rev-parse", "HEAD:f.txt").strip(),
+        "missing": "0123456789012345678901234567890123456789",
+    }
+    args = [a.format(**names) for a in args]
+    head_before = (compat_repo / ".pygit" / "HEAD").read_text()
+
+    git = subprocess.run(["git", *args], cwd=compat_repo, capture_output=True, text=True, env=DIFF_ENV)
+    capsys.readouterr()
+    assert pygit_main(args) == 1
+
+    assert git.returncode != 0
+    assert capsys.readouterr().err == git.stderr
+    assert (compat_repo / ".pygit" / "HEAD").read_text() == head_before
+    assert not (compat_repo / ".pygit" / "refs" / "heads" / "nb").exists()

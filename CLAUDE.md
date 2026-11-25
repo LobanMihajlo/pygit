@@ -77,7 +77,7 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
 - pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
 - Fast-forward reuses `merge_trees` and ignores its result (file→dir leaves stage-2 entries).
   D/F detection ignores the merge base; branch names with `/` break `foo~<branch>` paths.
-- `checkout -f` leaves MERGE_HEAD; MERGE_HEAD/MERGE_MSG are not written via LockFile.
+- MERGE_HEAD/MERGE_MSG are not written via LockFile/atomic_write (step 4.4).
 - `merge` still reads the index without the lock and blind-writes it (`Index.write_to`); add and
   checkout use `update_index` (lock held from read to write).
 - `algo/graph.py` does I/O and imports core/storage (DD 2.3 violation).

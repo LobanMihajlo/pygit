@@ -231,6 +231,38 @@ def update_head(
             lock.commit()
 
 
+def _write_head(repo_root: Path, content: str) -> None:
+    with LockFile(repo_root / ".pygit" / "HEAD") as lock:
+        lock.write(content.encode("ascii"))
+        lock.commit()
+
+
+def set_head_to_branch(repo_root: Path, branch: str) -> None:
+    """Point HEAD at refs/heads/<branch> (a symbolic ref), atomically."""
+    _write_head(repo_root, f"ref: refs/heads/{branch}\n")
+
+
+def set_head_detached(repo_root: Path, commit_sha: str) -> None:
+    """Point HEAD directly at a commit (detached HEAD), atomically."""
+    _write_head(repo_root, f"{commit_sha}\n")
+
+
+MERGE_STATE_FILES = ("MERGE_HEAD", "MERGE_MSG")
+
+
+def clear_merge_state(repo_root: Path) -> None:
+    """
+    Forget an in-progress merge (MERGE_HEAD is a pseudo-ref, MERGE_MSG its message).
+    A missing file is fine; any other error is raised, because a MERGE_HEAD that
+    silently survives would turn the next commit into a merge commit.
+    """
+    for name in MERGE_STATE_FILES:
+        try:
+            os.unlink(repo_root / ".pygit" / name)
+        except FileNotFoundError:
+            pass
+
+
 def resolve_ref(repo_root: Path, ref_name: str) -> Optional[str]:
     """
     Resolve a reference name to a 40-character commit SHA-1 digest.
