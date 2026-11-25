@@ -236,9 +236,10 @@ def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.M
         monkeypatch.chdir(test_run_dir)
 
         injector = SyscallFaultInjector(test_run_dir, fail_on_count=fail_i)
+        rc = None
         with injector:
             try:
-                CommitCommand.run(
+                rc = CommitCommand.run(
                     argparse.Namespace(
                         message="Second commit",
                         author="Author <author@example.com>",
@@ -249,6 +250,8 @@ def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.M
                 pass
 
         assert injector.fault_injected, f"Fault injector was not triggered on call #{fail_i}"
+        # An I/O failure must never be reported as success (rc is None if it raised)
+        assert rc != 0, f"Failure #{fail_i} was reported as success"
 
         # Invariant 1: No leftover .lock files anywhere in .pygit
         locks = list((test_run_dir / ".pygit").glob("**/*.lock"))
@@ -315,13 +318,16 @@ def test_systematic_add_fault_injection(tmp_path: Path, monkeypatch: pytest.Monk
         monkeypatch.chdir(run_dir)
 
         injector = SyscallFaultInjector(run_dir, fail_on_count=fail_i)
+        rc = None
         with injector:
             try:
-                AddCommand.run(argparse.Namespace(paths=["."]))
+                rc = AddCommand.run(argparse.Namespace(paths=["."]))
             except OSError:
                 pass
 
         assert injector.fault_injected, f"Fault injector was not triggered on call #{fail_i}"
+        # An I/O failure must never be reported as success (rc is None if it raised)
+        assert rc != 0, f"Failure #{fail_i} was reported as success"
 
         # Invariant 1: No index.lock left behind
         assert not (run_dir / ".pygit" / "index.lock").exists()
@@ -466,38 +472,62 @@ def test_read_fault_injection_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert fsck.returncode == 0
 
 
-def test_checkout_worktree_writes_are_visible_to_fault_injector(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_systematic_checkout_fault_injection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkout_template, git_listing
+):
     """
-    Worktree files are written through storage.fs.write_file (os.open/os.write), so the
-    syscall injector can observe and fail them. Before, checkout used Path.write_bytes,
-    which the injector never saw, so checkout could not be fault-tested at all.
+    DD Sections 4.4 (row 4) and 6.1: fail each of the K I/O calls of a checkout in turn.
+    After every failure: checkout reports it; no lock is left; HEAD is the old or the new
+    branch; the index parses; HEAD never sits on the new branch while MERGE_HEAD still
+    exists (bug 8 after a failure); fsck passes; and the documented recovery,
+    `checkout --force <branch>`, leaves exactly feat's tree in the index and worktree.
     """
     from pygit.cli import main
 
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    monkeypatch.chdir(repo)
-    author = ["--author", "A <a@example.com>", "--date", "1700000000 +0000"]
-    assert main(["init"]) == 0
-    (repo / "a.txt").write_bytes(b"v1\n")
-    assert main(["add", "a.txt"]) == 0
-    assert main(["commit", "-m", "v1", *author]) == 0
-    assert main(["checkout", "-b", "feat"]) == 0
-    (repo / "a.txt").write_bytes(b"v2\n")
-    assert main(["add", "a.txt"]) == 0
-    assert main(["commit", "-m", "v2", *author]) == 0
-    assert main(["checkout", "main"]) == 0
-    worktree_file = str((repo / "a.txt").resolve())
+    template = tmp_path / "template"
+    template.mkdir()
+    monkeypatch.chdir(template)
+    checkout_template(template)
 
-    # 1. Tracing: the worktree write is recorded.
-    with SyscallFaultInjector(repo) as tracer:
+    trace_dir = tmp_path / "trace"
+    shutil.copytree(template, trace_dir, symlinks=True)
+    monkeypatch.chdir(trace_dir)
+    with SyscallFaultInjector(trace_dir, track_reads=True) as tracer:
         assert main(["checkout", "feat"]) == 0
-    assert any(op == "write" and path == worktree_file for op, path, _ in tracer.calls)
+    K = tracer.call_count
+    # Every file checkout writes must be an injection point (worktree files go through
+    # storage.fs, so os.write sees them). Not visible to the injector: os.symlink and
+    # unlink/rmdir (the 'link' retarget, removing gone.txt, clearing MERGE_HEAD); the
+    # MERGE_HEAD/HEAD window is covered by a crash test in test_crash_resistance.py.
+    root = str(trace_dir.resolve())
+    written = {path[len(root) + 1:] for op, path, _ in tracer.calls if op == "write"}
+    assert written == {
+        "a.txt", "d/x", "new/deep/n.txt", "run.sh", ".pygit/index.lock", ".pygit/HEAD.lock",
+    }
+    feat_tree = git_listing.tree(trace_dir, "feat")
 
-    # 2. Injection: failing that write makes checkout fail instead of silently succeeding.
-    assert main(["checkout", "main"]) == 0
-    with SyscallFaultInjector(repo, fail_on_pattern="a.txt") as injector:
-        ret = main(["checkout", "feat"])
-    assert injector.fault_injected
-    assert ret != 0
-    assert get_head(repo)[0] == "main"
+    for fail_i in range(1, K + 1):
+        run_dir = tmp_path / f"run_checkout_fail_{fail_i}"
+        shutil.copytree(template, run_dir, symlinks=True)
+        monkeypatch.chdir(run_dir)
+
+        with SyscallFaultInjector(run_dir, fail_on_count=fail_i, track_reads=True) as injector:
+            rc = main(["checkout", "feat"])
+        where = f"failure #{fail_i} {tracer.calls[fail_i - 1][:2]}"
+
+        assert injector.fault_injected, where
+        assert rc != 0, f"{where}: an I/O failure was reported as success"
+        assert list((run_dir / ".pygit").glob("**/*.lock")) == [], where
+        branch, _ = get_head(run_dir)
+        assert branch in ("main", "feat"), where
+        Index.read_from(run_dir)  # must parse
+        if branch == "feat":
+            assert not (run_dir / ".pygit" / "MERGE_HEAD").exists(), f"{where}: bug 8 window"
+        fsck = run_git_fsck(run_dir)
+        assert fsck.returncode == 0, f"{where}: {fsck.stderr}"
+
+        # Recovery documented in DD 4.4: checkout --force <branch>
+        assert main(["checkout", "--force", "feat"]) == 0, where
+        assert get_head(run_dir)[0] == "feat", where
+        assert git_listing.staged(run_dir) == feat_tree, where
+        assert git_listing.status(run_dir) == "", where

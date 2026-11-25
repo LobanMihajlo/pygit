@@ -155,6 +155,11 @@ class GitListing:
             lines.append(f"{mode} {sha}\t{path}")
         return lines
 
+    def status(self, repo: Path) -> str:
+        """`git status --porcelain` with the repo dir as worktree ('' means clean).
+        .pygit/ itself shows up as untracked unless it is listed in .pygit/info/exclude."""
+        return self._git(repo, f"--work-tree={repo}", "status", "--porcelain")
+
     def worktree_file(self, repo: Path, path: str) -> str:
         """The line staging the current contents of a regular file would produce."""
         sha = self._git(repo, "hash-object", str(repo / path)).strip()

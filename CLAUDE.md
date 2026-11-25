@@ -82,5 +82,6 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
   checkout use `update_index` (lock held from read to write).
 - `algo/graph.py` does I/O and imports core/storage (DD 2.3 violation).
 - `resolve_ref` reads any file under `.pygit/`; `log` on a non-commit exits 0 silently.
-- No fault-injection tests for checkout (DD 4.4 row 4) or merge; merge3 property tests only hit the
-  early-return fast paths.
+- No fault-injection tests for merge; merge3 property tests only hit the early-return fast paths.
+- The syscall fault injector does not hook os.symlink/os.unlink/os.rmdir, so symlink creation and
+  deletions are never failure points (covered by targeted crash tests where it matters).

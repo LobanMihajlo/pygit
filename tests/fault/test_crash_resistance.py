@@ -313,3 +313,102 @@ sys.exit(main(["add", "."]))
     # Invariant 5: git fsck --strict is clean
     fsck = run_git_fsck(repo)
     assert fsck.returncode == 0
+
+
+def _run_pygit_until(repo: Path, runner_patch: str, args: list) -> int:
+    """Run pygit in a child process that installs runner_patch first (it calls os._exit(137))."""
+    code = f"""
+import os, sys
+{runner_patch}
+from pygit.cli import main
+sys.exit(main({args!r}))
+"""
+    return subprocess.run([sys.executable, "-c", code], cwd=repo).returncode
+
+
+def test_crash_in_the_middle_of_the_checkout_worktree_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkout_template, git_listing
+):
+    """
+    DD Section 4.4 row 4: killed after the first worktree file is written. The worktree
+    is half updated, but index and HEAD are untouched, index.lock is left behind (it is
+    held during the whole update), and the documented recovery works once the stale
+    lock is removed: `checkout --force feat`.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    checkout_template(repo)
+    index_before = (repo / ".pygit" / "index").read_bytes()
+
+    patch = """
+import pygit.core.worktree as worktree
+real_write_file = worktree.write_file
+calls = []
+def write_then_die(*args, **kwargs):
+    if calls:
+        os._exit(137)
+    calls.append(args)
+    return real_write_file(*args, **kwargs)
+worktree.write_file = write_then_die
+"""
+    assert _run_pygit_until(repo, patch, ["checkout", "feat"]) == 137
+
+    assert (repo / "a.txt").read_text() == "a2\n"  # the first file was updated...
+    assert (repo / "run.sh").read_text() == "echo run\n"  # ...later ones were not
+    assert (repo / ".pygit" / "index").read_bytes() == index_before
+    assert get_head(repo)[0] == "main"
+    assert (repo / ".pygit" / "index.lock").exists()
+    assert run_git_fsck(repo).returncode == 0
+
+    retry = subprocess.run([sys.executable, "-m", "pygit", "checkout", "--force", "feat"],
+                           cwd=repo, capture_output=True, text=True)
+    assert retry.returncode == 1
+    assert "lock exists" in retry.stderr
+
+    (repo / ".pygit" / "index.lock").unlink()
+    assert subprocess.run([sys.executable, "-m", "pygit", "checkout", "--force", "feat"],
+                          cwd=repo, capture_output=True).returncode == 0
+    assert get_head(repo)[0] == "feat"
+    assert git_listing.staged(repo) == git_listing.tree(repo, "feat")
+    assert git_listing.status(repo) == ""
+
+
+def test_crash_between_ending_the_merge_and_moving_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkout_template, git_listing
+):
+    """
+    Killed just before HEAD.lock replaces HEAD. Index and worktree are already feat,
+    HEAD is still main, and the merge state must already be gone: checkout clears it
+    before moving HEAD, so a crash can never leave MERGE_HEAD next to a HEAD on another
+    branch (bug 8: the next commit would become a merge commit). Re-running the same
+    checkout finishes the switch once the stale HEAD.lock is removed.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    checkout_template(repo)
+    assert (repo / ".pygit" / "MERGE_HEAD").exists()
+
+    patch = """
+real_replace = os.replace
+def replace_unless_head(src, dst):
+    if str(dst).endswith(os.sep + os.path.join(".pygit", "HEAD")):
+        os._exit(137)
+    return real_replace(src, dst)
+os.replace = replace_unless_head
+"""
+    assert _run_pygit_until(repo, patch, ["checkout", "feat"]) == 137
+
+    assert get_head(repo)[0] == "main"
+    assert git_listing.staged(repo) == git_listing.tree(repo, "feat")
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+    assert not (repo / ".pygit" / "MERGE_MSG").exists()
+    assert (repo / ".pygit" / "HEAD.lock").exists()
+    assert run_git_fsck(repo).returncode == 0
+
+    (repo / ".pygit" / "HEAD.lock").unlink()
+    assert subprocess.run([sys.executable, "-m", "pygit", "checkout", "feat"],
+                          cwd=repo, capture_output=True).returncode == 0
+    assert get_head(repo)[0] == "feat"
+    assert git_listing.status(repo) == ""
