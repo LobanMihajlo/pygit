@@ -479,7 +479,7 @@ def test_systematic_checkout_fault_injection(
     DD Sections 4.4 (row 4) and 6.1: fail each of the K I/O calls of a checkout in turn.
     After every failure: checkout reports it; no lock is left; HEAD is the old or the new
     branch; the index parses; HEAD never sits on the new branch while MERGE_HEAD still
-    exists (bug 8 after a failure); fsck passes; and the documented recovery,
+    exists (the next commit would become a merge commit); fsck passes; and the documented recovery,
     `checkout --force <branch>`, leaves exactly feat's tree in the index and worktree.
     """
     from pygit.cli import main
@@ -522,7 +522,7 @@ def test_systematic_checkout_fault_injection(
         assert branch in ("main", "feat"), where
         Index.read_from(run_dir)  # must parse
         if branch == "feat":
-            assert not (run_dir / ".pygit" / "MERGE_HEAD").exists(), f"{where}: bug 8 window"
+            assert not (run_dir / ".pygit" / "MERGE_HEAD").exists(), f"{where}: MERGE_HEAD survived on the new branch"
         fsck = run_git_fsck(run_dir)
         assert fsck.returncode == 0, f"{where}: {fsck.stderr}"
 

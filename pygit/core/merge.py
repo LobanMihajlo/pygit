@@ -1,24 +1,31 @@
 """
-Tree-level 3-way merge engine (DD Section 5.3 & Section 7 M5).
-Coordinates content reconciliation (merge3), structural conflicts (modify/delete,
-add/add, file/directory), plan-then-execute safety checks, and multi-stage index recording.
+Tree-level 3-way merge (DD Section 5.3 & Section 7 M5), structured like git's merge-ort:
+
+1. merge_trees() merges in memory, like `git merge-tree --write-tree`: plan_tree_merge()
+   decides every path from base/ours/theirs (a pure function), then line merges run.
+   The result is the merged tree (a conflicted path holds what goes into the worktree)
+   and the conflict stages. Only new objects are written; worktree and index are untouched.
+2. merge() moves the worktree and the index from HEAD's tree to the merged tree with
+   checkout's two-tree rules (refusing before any write if local work would be lost),
+   records the conflict stages, then commits or leaves MERGE_HEAD.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 from pygit.algo.graph import (
     find_merge_base,
     load_commit_graph,
 )
 from pygit.algo.merge import merge3
-from pygit.core.checkout import checkout
+from pygit.core.checkout import Version, apply_checkout_plan, checkout, plan_checkout
 from pygit.core.commit import (
     create_commit,
     parse_commit,
 )
-from pygit.core.index import MODE_EXECUTABLE, MODE_REGULAR, Index, IndexEntry
+from pygit.core.index import MODE_SYMLINK, Index, IndexEntry, update_index
 from pygit.core.refs import (
     RefError,
     clear_merge_state,
@@ -26,8 +33,7 @@ from pygit.core.refs import (
     resolve_commit,
     update_head,
 )
-from pygit.core.tree import build_tree_from_index, flatten_tree
-from pygit.core.worktree import entry_from_disk, is_modified, materialize_entry, remove_worktree_path
+from pygit.core.tree import flatten_tree, write_tree
 from pygit.storage.objects import read_object, write_object
 
 
@@ -38,7 +44,12 @@ class MergeError(Exception):
 
 class UnresolvedMergeError(MergeError):
     """Raised when attempting to merge while an unresolved merge conflict exists."""
-    pass
+
+    def __init__(self) -> None:
+        super().__init__(
+            "error: Merging is not possible because you have unmerged files.\n"
+            "fatal: Exiting because of an unresolved conflict."
+        )
 
 
 class NoMergeToAbortError(MergeError):
@@ -51,6 +62,7 @@ class StagedChangesError(MergeError):
     Raised when the index differs from HEAD before a 3-way merge. The merge result is
     built in the index, so staged changes would be folded into the merge commit.
     """
+    exit_code = 2  # git: the merge strategy refused
 
     def __init__(self, paths: List[str]):
         self.paths = paths
@@ -61,82 +73,226 @@ class StagedChangesError(MergeError):
 
 
 class WorkingTreeCollisionError(MergeError):
-    """Raised when untracked or locally modified working tree files would be overwritten by merge."""
+    """Raised when updating the worktree to the merge result would lose local changes or untracked files."""
 
-    def __init__(self, untracked: List[str], dirty: List[str]):
-        self.untracked = untracked
-        self.dirty = dirty
-        msg_parts = []
-        if untracked:
-            msg_parts.append(
-                "error: The following untracked working tree files would be overwritten by merge:\n\t"
-                + "\n\t".join(untracked)
-                + "\nPlease move or remove them before you merge.\nAborting"
-            )
-        if dirty:
-            msg_parts.append(
-                "error: Your local changes to the following files would be overwritten by merge:\n\t"
-                + "\n\t".join(dirty)
-                + "\nPlease commit your changes or stash them before you merge.\nAborting"
-            )
-        super().__init__("\n".join(msg_parts))
+    def __init__(self, message: str, fast_forward: bool):
+        super().__init__(message)
+        # git exits 1 when a fast-forward refuses, 2 when the merge strategy refuses
+        self.exit_code = 1 if fast_forward else 2
+
+
+class ConflictKind(StrEnum):
+    """The kinds of per-path conflict, named as in git's 'CONFLICT (<kind>)' messages."""
+    MODIFY_DELETE = "modify/delete"
+    CONTENT = "content"
+    ADD_ADD = "add/add"
+    DISTINCT_TYPES = "distinct types"
 
 
 @dataclass(frozen=True)
-class TreeMergeResult:
-    """Result of tree-level 3-way reconciliation."""
-    clean: bool
-    tree_sha: Optional[str]
-    conflicts: List[str]
+class LineMerge:
+    """Both sides changed a regular file in different ways: merge3 decides the content."""
+    base: Version
+    ours: Tuple[int, str]
+    theirs: Tuple[int, str]
+    mode: int  # 3-way merged mode; ours when both sides changed it differently
+    mode_conflict: bool
+
+
+@dataclass(frozen=True)
+class PathPlan:
+    """
+    The planned outcome for one path.
+      path:       where the result lands (renamed for file/directory and distinct types)
+      result:     what the merged tree holds there (None: nothing), or a LineMerge to run
+      stages:     index stages {1: base, 2: ours, 3: theirs} if the path is conflicted
+                  (a LineMerge gets them only if its line merge conflicts)
+      kind:       which CONFLICT message git prints for this path, if any
+      moved_from: the original path, if a directory forced the file to move away
+    """
+    path: str
+    result: Union[Version, LineMerge]
+    stages: Dict[int, Tuple[int, str]] = field(default_factory=dict)
+    kind: Optional[ConflictKind] = None
+    moved_from: Optional[str] = None
+
+
+def _is_link(version: Tuple[int, str]) -> bool:
+    return version[0] == MODE_SYMLINK
+
+
+def _merge_modes(base: Version, ours: Tuple[int, str], theirs: Tuple[int, str]) -> Tuple[int, bool]:
+    """3-way merge of the modes of two regular files: (mode, conflicted)."""
+    if ours[0] == theirs[0]:
+        return ours[0], False
+    if base is not None and base[0] == ours[0]:
+        return theirs[0], False
+    if base is not None and base[0] == theirs[0]:
+        return ours[0], False
+    return ours[0], True
+
+
+def _unique_path(path: str, label: str, taken: Set[str]) -> str:
+    """git's name for a moved file: path~label ('/' in label -> '_'), then _0, _1, ... if taken."""
+    candidate = f"{path}~{label.replace('/', '_')}"
+    unique, n = candidate, 0
+    while unique in taken:
+        unique = f"{candidate}_{n}"
+        n += 1
+    taken.add(unique)
+    return unique
+
+
+def _plan_path(
+    path: str,
+    base: Version,
+    ours: Version,
+    theirs: Version,
+    ours_label: str,
+    theirs_label: str,
+    taken: Set[str],
+) -> List[PathPlan]:
+    """Decide one path from its three versions (git's per-path rules)."""
+    if ours == theirs:
+        return [PathPlan(path, ours)]  # same on both sides (also: both deleted)
+    if base == ours:
+        return [PathPlan(path, theirs)]  # only theirs changed it (edit, add or delete)
+    if base == theirs:
+        return [PathPlan(path, ours)]  # only ours changed it
+
+    # Both sides changed the path, in different ways
+    stages = {s: v for s, v in ((1, base), (2, ours), (3, theirs)) if v is not None}
+    if ours is None or theirs is None:
+        return [PathPlan(path, ours or theirs, stages, ConflictKind.MODIFY_DELETE)]
+
+    if _is_link(ours) != _is_link(theirs):
+        # A symlink and a regular file cannot be merged. git keeps the symlink at the path
+        # and moves the regular file to path~<its side>; the base stage goes with the
+        # side of the same type.
+        file_stage, link_stage = (2, 3) if _is_link(theirs) else (3, 2)
+        file_version, link_version = (ours, theirs) if file_stage == 2 else (theirs, ours)
+        base_is_link = base is not None and _is_link(base)
+        link_stages = {link_stage: link_version, **({1: base} if base_is_link else {})}
+        file_stages = {file_stage: file_version, **({1: base} if base and not base_is_link else {})}
+        file_label = ours_label if file_stage == 2 else theirs_label
+        return [
+            PathPlan(path, link_version, link_stages, ConflictKind.DISTINCT_TYPES),
+            PathPlan(_unique_path(path, file_label, taken), file_version, file_stages),
+        ]
+
+    if _is_link(ours):
+        # Two different symlink targets: never merged line by line; ours stays on disk
+        kind = ConflictKind.ADD_ADD if base is None else ConflictKind.CONTENT
+        return [PathPlan(path, ours, stages, kind)]
+
+    mode, mode_conflict = _merge_modes(base, ours, theirs)
+    return [PathPlan(path, LineMerge(base, ours, theirs, mode, mode_conflict))]
+
+
+def _move_files_out_of_directories(
+    plans: List[PathPlan],
+    ours: Dict[str, Tuple[int, str]],
+    ours_label: str,
+    theirs_label: str,
+    taken: Set[str],
+) -> List[PathPlan]:
+    """
+    File/directory conflicts, decided on the merge's outcome, not on its inputs: a file
+    that survives the merge while another surviving path lies below it cannot both be
+    stored. git moves the file (with its stages) to path~<side it came from>.
+
+    Exactly one side holds the file: a side with the directory cannot also have the
+    file, so the file comes from the other side.
+    """
+    dirs = set()
+    for plan in plans:
+        if plan.result is not None:
+            parts = plan.path.split("/")
+            dirs.update("/".join(parts[:i]) for i in range(1, len(parts)))
+
+    moved = []
+    for plan in plans:
+        if plan.result is None or plan.path not in dirs:
+            moved.append(plan)
+            continue
+        side = 2 if (2 in plan.stages if plan.stages else plan.result == ours.get(plan.path)) else 3
+        stages = plan.stages or {side: plan.result}
+        label = ours_label if side == 2 else theirs_label
+        moved.append(replace(plan, path=_unique_path(plan.path, label, taken), stages=stages, moved_from=plan.path))
+    return moved
+
+
+def plan_tree_merge(
+    base: Dict[str, Tuple[int, str]],
+    ours: Dict[str, Tuple[int, str]],
+    theirs: Dict[str, Tuple[int, str]],
+    ours_label: str,
+    theirs_label: str,
+) -> List[PathPlan]:
+    """
+    Decide every path of a 3-way merge of flattened trees (path -> (mode, sha)).
+    Pure: no disk access; line merges are planned (LineMerge) but not run.
+    """
+    taken = set(base) | set(ours) | set(theirs)  # paths a renamed file must not take
+    plans: List[PathPlan] = []
+    for path in sorted(taken):
+        plans.extend(_plan_path(path, base.get(path), ours.get(path), theirs.get(path), ours_label, theirs_label, taken))
+    return _move_files_out_of_directories(plans, ours, ours_label, theirs_label, taken)
+
+
+@dataclass(frozen=True)
+class TreeMerge:
+    """
+    Result of merging three trees in memory.
+      tree:      the merged tree (path -> (mode, sha)); a conflicted path holds what goes
+                 into the worktree (e.g. the file with conflict markers)
+      conflicts: path -> {stage: (mode, sha)} for the index
+    """
+    tree: Dict[str, Tuple[int, str]]
+    conflicts: Dict[str, Dict[int, Tuple[int, str]]]
     messages: List[str]
 
+    @property
+    def clean(self) -> bool:
+        return not self.conflicts
 
-def check_merge_collisions(
+
+def _run_line_merge(
     repo_root: Path,
-    current_index: Index,
-    paths_to_write: Set[str],
-    paths_to_delete: Set[str],
-) -> Tuple[List[str], List[str]]:
-    """
-    Verify working tree state before any destructive writes.
-    Returns:
-        (untracked_conflicts, dirty_conflicts)
-    """
-    untracked_conflicts: List[str] = []
-    dirty_conflicts: List[str] = []
+    path: str,
+    plan: LineMerge,
+    ours_label: str,
+    theirs_label: str,
+    messages: List[str],
+) -> Tuple[Tuple[int, str], bool]:
+    """Merge a regular file's content: ((mode, merged blob sha), conflicted)."""
+    if plan.ours[1] == plan.theirs[1]:
+        return (plan.mode, plan.ours[1]), plan.mode_conflict  # same content, only modes differ
+    messages.append(f"Auto-merging {path}")
+    merged = merge3(
+        base=read_object(repo_root, plan.base[1])[1] if plan.base else b"",
+        ours=read_object(repo_root, plan.ours[1])[1],
+        theirs=read_object(repo_root, plan.theirs[1])[1],
+        ours_label=ours_label,
+        theirs_label=theirs_label,
+    )
+    merged_sha = write_object(repo_root, "blob", merged.content)
+    return (plan.mode, merged_sha), merged.is_conflict or plan.mode_conflict
 
-    index_file = repo_root / ".pygit" / "index"
-    index_mtime_ns = None
-    if index_file.exists():
-        try:
-            index_mtime_ns = index_file.stat().st_mtime_ns
-        except OSError:
-            pass
 
-    # 1. Untracked file collisions: file not in index, but exists on disk where we want to write
-    for path in sorted(paths_to_write):
-        if path not in current_index.entries:
-            disk_path = repo_root / path
-            if disk_path.is_file() or disk_path.is_symlink() or disk_path.is_dir():
-                untracked_conflicts.append(path)
-
-        # Check if parent directories collide with untracked files
-        parts = path.split("/")
-        for i in range(1, len(parts)):
-            parent_dir = "/".join(parts[:i])
-            if parent_dir not in current_index.entries:
-                p_disk = repo_root / parent_dir
-                if p_disk.is_file() or p_disk.is_symlink():
-                    untracked_conflicts.append(parent_dir)
-
-    # 2. Local uncommitted changes: tracked file modified on disk that merge touches
-    affected_paths = paths_to_write | paths_to_delete
-    for path in sorted(affected_paths):
-        entry = current_index.get(path)
-        if entry is not None and is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns):
-            dirty_conflicts.append(path)
-
-    return sorted(set(untracked_conflicts)), sorted(set(dirty_conflicts))
+def _conflict_message(kind: ConflictKind, path: str, stages: Dict[int, Tuple[int, str]], ours_label: str, theirs_label: str) -> str:
+    if kind == ConflictKind.MODIFY_DELETE:
+        deleted_in, modified_in = (theirs_label, ours_label) if 2 in stages else (ours_label, theirs_label)
+        return (
+            f"CONFLICT (modify/delete): {path} deleted in {deleted_in} and modified in {modified_in}.  "
+            f"Version {modified_in} of {path} left in tree."
+        )
+    if kind == ConflictKind.DISTINCT_TYPES:
+        return (
+            f"CONFLICT (distinct types): {path} had different types on each side; "
+            "renamed one of them so each can be recorded somewhere."
+        )
+    return f"CONFLICT ({kind}): Merge conflict in {path}"
 
 
 def merge_trees(
@@ -146,231 +302,83 @@ def merge_trees(
     theirs_tree_sha: str,
     ours_label: str = "HEAD",
     theirs_label: str = "branch",
-) -> TreeMergeResult:
+) -> TreeMerge:
     """
-    Perform complete tree-level 3-way merge between base, ours, and theirs trees.
-    Reconciles content edits, structural conflicts, directory/file conflicts,
-    and updates working tree and index according to Git specification.
+    Merge three trees in memory (like `git merge-tree --write-tree`): plan every path,
+    run the line merges, and return the merged tree and the conflicts. Writes only new
+    blobs (merged contents); the worktree and the index are not touched.
     """
-    base_files: Dict[str, Tuple[int, str]] = flatten_tree(repo_root, base_tree_sha) if base_tree_sha else {}
-    ours_files: Dict[str, Tuple[int, str]] = flatten_tree(repo_root, ours_tree_sha)
-    theirs_files: Dict[str, Tuple[int, str]] = flatten_tree(repo_root, theirs_tree_sha)
+    base = flatten_tree(repo_root, base_tree_sha) if base_tree_sha else {}
+    ours = flatten_tree(repo_root, ours_tree_sha)
+    theirs = flatten_tree(repo_root, theirs_tree_sha)
 
-    # 1. Check for Directory/File (D/F) structural conflicts between branches
-    # Case A: ours has file 'foo', theirs has 'foo/bar'
-    # Case B: ours has 'foo/bar', theirs has file 'foo'
-    df_conflicts: Dict[str, str] = {}  # file_path -> rename_target
-
-    # Find full directory prefixes
-    for t_path in theirs_files:
-        parts = t_path.split("/")
-        for i in range(1, len(parts)):
-            prefix = "/".join(parts[:i])
-            if prefix in ours_files:
-                df_conflicts[prefix] = f"{prefix}~{ours_label}"
-
-    for o_path in ours_files:
-        parts = o_path.split("/")
-        for i in range(1, len(parts)):
-            prefix = "/".join(parts[:i])
-            if prefix in theirs_files and prefix not in df_conflicts:
-                df_conflicts[prefix] = f"{prefix}~{theirs_label}"
-
-    all_paths = sorted(set(base_files.keys()) | set(ours_files.keys()) | set(theirs_files.keys()))
-
-    paths_to_write: Set[str] = set()
-    paths_to_delete: Set[str] = set()
-    plan: Dict[str, str] = {}  # path -> action
-
-    for path in all_paths:
-        if path in df_conflicts:
-            plan[path] = "DF_CONFLICT"
-            paths_to_write.add(df_conflicts[path])
-            continue
-
-        base_info = base_files.get(path)
-        ours_info = ours_files.get(path)
-        theirs_info = theirs_files.get(path)
-
-        if ours_info == theirs_info:
-            # Both sides identical (or both deleted, or both unchanged)
-            plan[path] = "KEEP_OURS"
-        elif base_info == ours_info and theirs_info is not None:
-            # Unilateral edit/add on theirs
-            plan[path] = "TAKE_THEIRS"
-            paths_to_write.add(path)
-        elif base_info == ours_info and theirs_info is None:
-            # Unilateral delete on theirs
-            plan[path] = "DELETE"
-            paths_to_delete.add(path)
-        elif base_info == theirs_info and ours_info is not None:
-            # Unilateral edit/add on ours
-            plan[path] = "KEEP_OURS"
-        elif base_info == theirs_info and ours_info is None:
-            # Unilateral delete on ours
-            plan[path] = "KEEP_OURS"
-        elif base_info is not None and ours_info is not None and theirs_info is None:
-            # Modify/Delete conflict: ours modified, theirs deleted
-            plan[path] = "CONFLICT_MOD_DEL_OURS"
-        elif base_info is not None and ours_info is None and theirs_info is not None:
-            # Modify/Delete conflict: ours deleted, theirs modified
-            plan[path] = "CONFLICT_MOD_DEL_THEIRS"
-            paths_to_write.add(path)
-        elif base_info is None and ours_info is not None and theirs_info is not None:
-            # Add/Add: added on both sides
-            plan[path] = "MERGE_CONTENT"
-            paths_to_write.add(path)
-        else:
-            # Both modified from base
-            plan[path] = "MERGE_CONTENT"
-            paths_to_write.add(path)
-
-    # 2. Pre-flight working tree collision check (Plan-then-Execute)
-    current_index = Index.read_from(repo_root)
-    untracked, dirty = check_merge_collisions(repo_root, current_index, paths_to_write, paths_to_delete)
-    if untracked or dirty:
-        raise WorkingTreeCollisionError(untracked, dirty)
-
-    # 3. Execution Phase
+    tree: Dict[str, Tuple[int, str]] = {}
+    conflicts: Dict[str, Dict[int, Tuple[int, str]]] = {}
     messages: List[str] = []
-    conflicts: List[str] = []
-
-    for path in all_paths:
-        action = plan[path]
-
-        if action == "KEEP_OURS":
-            continue
-
-        elif action == "TAKE_THEIRS":
-            theirs_mode, theirs_sha = theirs_files[path]
-            _, blob_data = read_object(repo_root, theirs_sha)
-            materialize_entry(repo_root, path, theirs_mode, blob_data)
-            entry = entry_from_disk(repo_root, path, theirs_sha, stage=0)
-            current_index.add(entry)
-
-        elif action == "DELETE":
-            remove_worktree_path(repo_root, path)
-            current_index.remove(path)
-
-        elif action == "MERGE_CONTENT":
-            messages.append(f"Auto-merging {path}")
-            base_info = base_files.get(path)
-            ours_info = ours_files[path]
-            theirs_info = theirs_files[path]
-
-            base_bytes = read_object(repo_root, base_info[1])[1] if base_info else b""
-            ours_bytes = read_object(repo_root, ours_info[1])[1]
-            theirs_bytes = read_object(repo_root, theirs_info[1])[1]
-
-            m_res = merge3(
-                base=base_bytes,
-                ours=ours_bytes,
-                theirs=theirs_bytes,
-                ours_label=ours_label,
-                theirs_label=theirs_label,
-            )
-
-            if m_res.is_conflict:
-                conflicts.append(path)
-                conflict_type = "add/add" if base_info is None else "content"
-                messages.append(f"CONFLICT ({conflict_type}): Merge conflict in {path}")
-
-                # Write content with conflict markers to working tree
-                exec_on_either_side = MODE_EXECUTABLE in (ours_info[0], theirs_info[0])
-                conflict_mode = MODE_EXECUTABLE if exec_on_either_side else MODE_REGULAR
-                materialize_entry(repo_root, path, conflict_mode, m_res.content)
-
-                # Record multi-stage index entries
-                current_index.set_conflict(
-                    path,
-                    base_sha=base_info[1] if base_info else None,
-                    base_mode=base_info[0] if base_info else 0o100644,
-                    ours_sha=ours_info[1],
-                    ours_mode=ours_info[0],
-                    theirs_sha=theirs_info[1],
-                    theirs_mode=theirs_info[0],
-                )
-            else:
-                # Clean line merge
-                merged_sha = write_object(repo_root, "blob", m_res.content)
-                merged_mode = theirs_info[0] if base_info and theirs_info[0] != base_info[0] and ours_info[0] == base_info[0] else ours_info[0]
-                materialize_entry(repo_root, path, merged_mode, m_res.content)
-                entry = entry_from_disk(repo_root, path, merged_sha, stage=0)
-                current_index.add(entry)
-
-        elif action == "CONFLICT_MOD_DEL_OURS":
-            conflicts.append(path)
+    for plan in plan_tree_merge(base, ours, theirs, ours_label, theirs_label):
+        result, stages, kind = plan.result, plan.stages, plan.kind
+        if plan.moved_from is not None:
+            side = ours_label if 2 in stages else theirs_label
             messages.append(
-                f"CONFLICT (modify/delete): {path} deleted in {theirs_label} and modified in {ours_label}.  Version {ours_label} of {path} left in tree."
+                f"CONFLICT (file/directory): directory in the way of {plan.moved_from} from {side}; "
+                f"moving it to {plan.path} instead."
             )
-            base_info = base_files[path]
-            ours_info = ours_files[path]
-            current_index.set_conflict(
-                path,
-                base_sha=base_info[1],
-                base_mode=base_info[0],
-                ours_sha=ours_info[1],
-                ours_mode=ours_info[0],
-            )
-
-        elif action == "CONFLICT_MOD_DEL_THEIRS":
-            conflicts.append(path)
-            messages.append(
-                f"CONFLICT (modify/delete): {path} deleted in {ours_label} and modified in {theirs_label}.  Version {theirs_label} of {path} left in tree."
-            )
-            base_info = base_files[path]
-            theirs_info = theirs_files[path]
-            _, blob_data = read_object(repo_root, theirs_info[1])
-            materialize_entry(repo_root, path, theirs_info[0], blob_data)
-            current_index.set_conflict(
-                path,
-                base_sha=base_info[1],
-                base_mode=base_info[0],
-                theirs_sha=theirs_info[1],
-                theirs_mode=theirs_info[0],
-            )
-
-        elif action == "DF_CONFLICT":
-            conflicts.append(path)
-            rename_target = df_conflicts[path]
-            if rename_target.endswith(f"~{ours_label}"):
-                messages.append(
-                    f"CONFLICT (file/directory): directory in the way of {path} from {ours_label}; moving it to {rename_target} instead."
-                )
-                ours_mode, ours_sha = ours_files[path]
-                current_index.remove(path)
-                current_index.add(IndexEntry.for_conflict(rename_target, ours_sha, ours_mode, stage=2))
-                remove_worktree_path(repo_root, path)
-                _, blob_data = read_object(repo_root, ours_sha)
-                materialize_entry(repo_root, rename_target, ours_mode, blob_data)
-            else:
-                messages.append(
-                    f"CONFLICT (file/directory): directory in the way of {path} from {theirs_label}; moving it to {rename_target} instead."
-                )
-                theirs_mode, theirs_sha = theirs_files[path]
-                current_index.add(IndexEntry.for_conflict(rename_target, theirs_sha, theirs_mode, stage=3))
-                _, blob_data = read_object(repo_root, theirs_sha)
-                materialize_entry(repo_root, rename_target, theirs_mode, blob_data)
-
-    current_index.write_to(repo_root)
-
+        if isinstance(result, LineMerge):
+            line_merge = result
+            result, conflicted = _run_line_merge(repo_root, plan.path, line_merge, ours_label, theirs_label, messages)
+            if conflicted:
+                stages = {
+                    s: v for s, v in ((1, line_merge.base), (2, line_merge.ours), (3, line_merge.theirs)) if v is not None
+                }
+                kind = ConflictKind.ADD_ADD if line_merge.base is None else ConflictKind.CONTENT
+        if kind is not None:
+            messages.append(_conflict_message(kind, plan.path, stages, ours_label, theirs_label))
+        if result is not None:
+            tree[plan.path] = result
+        if stages:
+            conflicts[plan.path] = stages
     if conflicts:
         messages.append("Automatic merge failed; fix conflicts and then commit the result.")
-        return TreeMergeResult(
-            clean=False,
-            tree_sha=None,
-            conflicts=sorted(conflicts),
-            messages=messages,
-        )
+    return TreeMerge(tree, conflicts, messages)
 
-    # Clean merge: write new tree from index
-    new_tree_sha = build_tree_from_index(repo_root, current_index)
-    return TreeMergeResult(
-        clean=True,
-        tree_sha=new_tree_sha,
-        conflicts=[],
-        messages=messages,
-    )
+
+def _update_worktree(
+    repo_root: Path,
+    index: Index,
+    head_tree: Dict[str, Tuple[int, str]],
+    merged_tree: Dict[str, Tuple[int, str]],
+    fast_forward: bool,
+) -> None:
+    """
+    Move the worktree and the index from HEAD's tree to the merged tree with checkout's
+    two-tree rules, as git does (a merge's worktree update is a checkout of its result):
+    paths the merge does not change keep your local edits; a change that would overwrite
+    local work or untracked files refuses before anything is written.
+    Runs inside update_index().
+    """
+    if index.has_conflicts():
+        raise UnresolvedMergeError()
+    plan = plan_checkout(repo_root, index, head_tree, merged_tree, force=False)
+    message = plan.refusal_message("merge")
+    if message:
+        raise WorkingTreeCollisionError(message, fast_forward)
+    apply_checkout_plan(repo_root, plan, index)
+
+
+def _apply_tree_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, str]], result: TreeMerge) -> None:
+    """Runs inside update_index(): check the index, update worktree + index, record conflicts."""
+    if index.has_conflicts():
+        raise UnresolvedMergeError()
+    # The merge commit is built from the index, so it must equal HEAD: a staged change
+    # would otherwise end up in the merge commit unreviewed (or be overwritten).
+    staged = index.staged_changes(head_tree)
+    if staged:
+        raise StagedChangesError(staged)
+    _update_worktree(repo_root, index, head_tree, result.tree, fast_forward=False)
+    for path, stages in result.conflicts.items():
+        index.remove(path)
+        for stage, (mode, sha) in stages.items():
+            index.add(IndexEntry.for_conflict(path, sha, mode, stage=stage))
 
 
 @dataclass(frozen=True)
@@ -411,25 +419,16 @@ def merge(
 ) -> MergeResult:
     """
     High-level merge orchestrator (DD Section 5.2, 5.3, 7 M5).
-    Performs fast-forward or 3-way tree merge using Lowest Common Ancestor (LCA).
+    Already up to date, fast-forward (a two-tree switch to the target, like checkout),
+    or a 3-way merge with the Lowest Common Ancestor as base.
     """
     if not branch_or_commit:
         raise ValueError("No branch or commit specified to merge")
 
     # Guard against starting a merge while an unmerged conflict exists
     merge_head_path = repo_root / ".pygit" / "MERGE_HEAD"
-    if merge_head_path.exists():
-        raise UnresolvedMergeError(
-            "error: Merging is not possible because you have unmerged files.\n"
-            "fatal: Exiting because of an unresolved conflict."
-        )
-
-    index = Index.read_from(repo_root)
-    if index.has_conflicts():
-        raise UnresolvedMergeError(
-            "error: Merging is not possible because you have unmerged files.\n"
-            "fatal: Exiting because of an unresolved conflict."
-        )
+    if merge_head_path.exists() or Index.read_from(repo_root).has_conflicts():
+        raise UnresolvedMergeError()
 
     # Resolve HEAD and Target
     current_branch, head_sha = get_head(repo_root)
@@ -454,28 +453,19 @@ def merge(
             merge_base=merge_base,
         )
 
-    # Retrieve tree SHAs
-    _, head_payload = read_object(repo_root, head_sha)
-    head_commit = parse_commit(head_payload)
-    ours_tree_sha = head_commit.tree_sha
+    def tree_of(commit_sha: str) -> str:
+        return parse_commit(read_object(repo_root, commit_sha)[1]).tree_sha
 
-    _, target_payload = read_object(repo_root, target_sha)
-    target_commit = parse_commit(target_payload)
-    theirs_tree_sha = target_commit.tree_sha
+    ours_tree_sha = tree_of(head_sha)
+    head_tree = flatten_tree(repo_root, ours_tree_sha)
 
-    _, base_payload = read_object(repo_root, merge_base)
-    base_commit = parse_commit(base_payload)
-    base_tree_sha = base_commit.tree_sha
-
-    # Case 2: Fast-forward (merge_base == head_sha)
+    # Case 2: Fast-forward (merge_base == head_sha): not a merge, a switch to the target.
+    # Staged and unstaged changes the target does not touch are carried over.
     if merge_base == head_sha:
-        merge_trees(
-            repo_root=repo_root,
-            base_tree_sha=ours_tree_sha,
-            ours_tree_sha=ours_tree_sha,
-            theirs_tree_sha=theirs_tree_sha,
-            ours_label="HEAD",
-            theirs_label=branch_or_commit,
+        target_tree = flatten_tree(repo_root, tree_of(target_sha))
+        update_index(
+            repo_root,
+            lambda index: _update_worktree(repo_root, index, head_tree, target_tree, fast_forward=True),
         )
         update_head(repo_root, target_sha, expected_old_sha=head_sha)
         return MergeResult(
@@ -486,28 +476,22 @@ def merge(
             merge_base=merge_base,
         )
 
-    # Case 3: True 3-way merge. Its result is built in the index, so the index must equal
-    # HEAD: a staged change would otherwise end up in the merge commit unreviewed (or be
-    # overwritten by the merge). Unstaged worktree changes are checked per merged path
-    # in merge_trees. Already-up-to-date and fast-forward allow staged changes, like git.
-    staged = index.staged_changes(flatten_tree(repo_root, ours_tree_sha))
-    if staged:
-        raise StagedChangesError(staged)
-
+    # Case 3: True 3-way merge: merge in memory, then update worktree + index under the lock
     res = merge_trees(
         repo_root=repo_root,
-        base_tree_sha=base_tree_sha,
+        base_tree_sha=tree_of(merge_base),
         ours_tree_sha=ours_tree_sha,
-        theirs_tree_sha=theirs_tree_sha,
+        theirs_tree_sha=tree_of(target_sha),
         ours_label="HEAD",
         theirs_label=branch_or_commit,
     )
+    update_index(repo_root, lambda index: _apply_tree_merge(repo_root, index, head_tree, res))
 
     if res.clean:
         commit_msg = message if message else f"Merge branch '{branch_or_commit}'\n"
         commit_sha = create_commit(
             repo_root=repo_root,
-            tree_sha=res.tree_sha,
+            tree_sha=write_tree(repo_root, res.tree),
             parent_shas=[head_sha, target_sha],
             message=commit_msg,
         )
@@ -528,7 +512,7 @@ def merge(
         merge_head_path.write_text(f"{target_sha}\n", encoding="utf-8")
 
         # Write MERGE_MSG
-        conflicts_str = "".join(f"#\t{c}\n" for c in res.conflicts)
+        conflicts_str = "".join(f"#\t{c}\n" for c in sorted(res.conflicts))
         default_title = message.strip() if message else f"Merge branch '{branch_or_commit}'"
         msg_body = f"{default_title}\n\n# Conflicts:\n{conflicts_str}"
         merge_msg_path = repo_root / ".pygit" / "MERGE_MSG"
@@ -539,6 +523,6 @@ def merge(
             head_sha=head_sha,
             target_sha=target_sha,
             merge_base=merge_base,
-            conflicts=res.conflicts,
+            conflicts=sorted(res.conflicts),
             messages=res.messages,
         )

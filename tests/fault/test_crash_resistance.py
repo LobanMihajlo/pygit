@@ -381,7 +381,7 @@ def test_crash_between_ending_the_merge_and_moving_head(
     Killed just before HEAD.lock replaces HEAD. Index and worktree are already feat,
     HEAD is still main, and the merge state must already be gone: checkout clears it
     before moving HEAD, so a crash can never leave MERGE_HEAD next to a HEAD on another
-    branch (bug 8: the next commit would become a merge commit). Re-running the same
+    branch (the next commit there would become a merge commit). Re-running the same
     checkout finishes the switch once the stale HEAD.lock is removed.
     """
     repo = tmp_path / "repo"

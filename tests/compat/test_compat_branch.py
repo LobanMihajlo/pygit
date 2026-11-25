@@ -1,5 +1,5 @@
 """
-Cross-compatibility tests for branch management against native Git (M4 Step 4.1).
+Cross-compatibility tests for branch management against native Git (DD Section 7, M4).
 """
 
 from pathlib import Path

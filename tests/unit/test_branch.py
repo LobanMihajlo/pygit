@@ -1,5 +1,5 @@
 """
-Unit tests for branch reference management and BranchCommand (M4 Step 4.1).
+Unit tests for branch reference management and BranchCommand (DD Section 7, M4).
 """
 
 import argparse

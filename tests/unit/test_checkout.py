@@ -525,7 +525,7 @@ def _branch(repo: Path, name: str, files: dict) -> None:
 
 
 def test_checkout_keeps_a_staged_new_file_that_neither_branch_has(repo: Path):
-    """Bug 1: the staged file was deleted from disk and index (main == feat == absent -> keep)."""
+    """A staged file neither branch has must be kept on disk and in the index (main == feat == absent)."""
     (repo / "a.txt").write_text("v1\n", encoding="utf-8")
     _commit(repo, "main")
     _branch(repo, "feat", {"a.txt": "v2\n"})
@@ -541,7 +541,7 @@ def test_checkout_keeps_a_staged_new_file_that_neither_branch_has(repo: Path):
 
 
 def test_checkout_refuses_when_feat_changes_a_file_with_a_staged_edit(repo: Path):
-    """Bug 2: worktree == index, so the old disk-vs-index check passed and the staged edit was lost."""
+    """worktree == index, so a check comparing only disk with index would pass and lose the staged edit."""
     (repo / "f.txt").write_text("v1\n", encoding="utf-8")
     _commit(repo, "main")
     _branch(repo, "feat", {"f.txt": "v2\n"})
@@ -556,7 +556,7 @@ def test_checkout_refuses_when_feat_changes_a_file_with_a_staged_edit(repo: Path
 
 
 def test_checkout_replaces_a_clean_tracked_directory_with_a_file(repo: Path):
-    """Bug 5: the tracked directory docs/ was reported as an untracked obstacle."""
+    """A directory holding only clean tracked files the switch removes is no obstacle (not untracked)."""
     (repo / "docs").mkdir()
     (repo / "docs" / "a.txt").write_text("a\n", encoding="utf-8")
     _commit(repo, "main")
@@ -592,7 +592,7 @@ def test_checkout_restores_a_deleted_file_that_feat_changes(repo: Path):
     assert (repo / "f.txt").read_text(encoding="utf-8") == "v2\n"
 
 
-# Intentional divergence from git 2.43, which silently drops the staged file in the
+# Intentional divergence from git, which silently drops the staged file in the
 # next three cases (it survives only as an unreachable blob). pygit keeps or refuses.
 
 def test_checkout_keeps_staged_file_that_replaced_a_tracked_file(repo: Path):

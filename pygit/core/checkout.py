@@ -64,14 +64,18 @@ class CheckoutPlan:
     untracked_removed: List[str] = field(default_factory=list)
     untracked_dirs: List[str] = field(default_factory=list)
 
-    def refusal_message(self) -> Optional[str]:
-        """git's error text for every refusal category that applies, or None."""
+    def refusal_message(self, command: str = "checkout") -> Optional[str]:
+        """
+        git's error text for every refusal category that applies, or None.
+        command is "checkout" or "merge" (a merge updates the worktree with these rules too).
+        """
+        before = "switch branches" if command == "checkout" else command
         blocks = []
         if self.local_changes:
             blocks.append(
-                "error: Your local changes to the following files would be overwritten by checkout:\n"
+                f"error: Your local changes to the following files would be overwritten by {command}:\n"
                 + "".join(f"\t{p}\n" for p in self.local_changes)
-                + "Please commit your changes or stash them before you switch branches.\n"
+                + f"Please commit your changes or stash them before you {before}.\n"
             )
         if self.untracked_dirs:
             blocks.append(
@@ -81,15 +85,15 @@ class CheckoutPlan:
             )
         if self.untracked:
             blocks.append(
-                "error: The following untracked working tree files would be overwritten by checkout:\n"
+                f"error: The following untracked working tree files would be overwritten by {command}:\n"
                 + "".join(f"\t{p}\n" for p in self.untracked)
-                + "Please move or remove them before you switch branches.\n"
+                + f"Please move or remove them before you {before}.\n"
             )
         if self.untracked_removed:
             blocks.append(
-                "error: The following untracked working tree files would be removed by checkout:\n"
+                f"error: The following untracked working tree files would be removed by {command}:\n"
                 + "".join(f"\t{p}\n" for p in self.untracked_removed)
-                + "Please move or remove them before you switch branches.\n"
+                + f"Please move or remove them before you {before}.\n"
             )
         return "".join(blocks) + "Aborting" if blocks else None
 
@@ -159,7 +163,7 @@ def plan_checkout(
     Then, for every path to be written, the worktree and the index must have room for
     it: a parent that is a file must be one the plan removes, a directory at the path
     must only contain files the plan removes, and no kept index entry may clash with it
-    as file vs directory. A staged entry is never silently dropped (git 2.43 drops
+    as file vs directory. A staged entry is never silently dropped (git drops
     staged files in such clashes; pygit refuses or keeps them instead).
 
     force: the index and worktree become the target: index paths the target lacks are
@@ -235,7 +239,7 @@ def plan_checkout(
 
     # Rule 3: an index entry that is kept must not clash (file vs directory) with a
     # written path, even when nothing is on disk: the new index could not hold both,
-    # and dropping the staged entry would silently lose it (git 2.43 does drop it).
+    # and dropping the staged entry would silently lose it (git does drop it).
     kept = tracked - removed - set(plan.writes)
     kept_dirs = {"/".join(k.split("/")[:i]) for k in kept for i in range(1, k.count("/") + 1)}
     for path in plan.writes:

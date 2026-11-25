@@ -3,11 +3,14 @@ Native Git compatibility cross-validation for merge-base / Lowest Common Ancesto
 Implements Design Document Section 5.2, 6.2, and Section 7 (M5).
 """
 
+import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
+from hypothesis import HealthCheck, assume, given, settings
+import hypothesis.strategies as st
 import pytest
 
 from pygit.algo.graph import (
@@ -18,12 +21,9 @@ from pygit.algo.graph import (
 )
 from pygit.algo.merge import merge3
 from pygit.cli import main
-from pygit.core.commit import parse_commit
 from pygit.core.index import Index
 from pygit.core.commands.merge import MergeCommand, MergeOptions
-from pygit.core.merge import merge_trees
 from pygit.core.refs import get_head, resolve_ref
-from pygit.storage.objects import read_object
 
 
 def _run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -245,111 +245,6 @@ def test_compat_merge_file_delete_modify():
     assert pygit_res.content == git_out
 
 
-def test_compat_tree_merge_clean(compat_repo: Path):
-    """
-    Verify clean 3-way tree merge against native Git.
-    Both branches make non-overlapping edits and independent file additions.
-    PyGit merge_trees produces matching files and passes native git fsck --strict.
-    """
-    # 1. Base commit
-    (compat_repo / "common.txt").write_text("line1\nline2\nline3\n", encoding="utf-8")
-    _run_git(compat_repo, "add", "common.txt")
-    _run_git(compat_repo, "commit", "-m", "Base commit")
-    sha_base = resolve_ref(compat_repo, "HEAD")
-    base_tree = parse_commit(read_object(compat_repo, sha_base)[1]).tree_sha
-
-    # 2. Feature branch: edit line 1, add feature.txt
-    _run_git(compat_repo, "checkout", "-b", "feature")
-    (compat_repo / "common.txt").write_text("line1_feature\nline2\nline3\n", encoding="utf-8")
-    (compat_repo / "feature.txt").write_text("feature file\n", encoding="utf-8")
-    _run_git(compat_repo, "add", ".")
-    _run_git(compat_repo, "commit", "-m", "Feature commit")
-    sha_feature = resolve_ref(compat_repo, "HEAD")
-    theirs_tree = parse_commit(read_object(compat_repo, sha_feature)[1]).tree_sha
-
-    # 3. Main branch: edit line 3, add main.txt
-    _run_git(compat_repo, "checkout", "main")
-    (compat_repo / "common.txt").write_text("line1\nline2\nline3_main\n", encoding="utf-8")
-    (compat_repo / "main.txt").write_text("main file\n", encoding="utf-8")
-    _run_git(compat_repo, "add", ".")
-    _run_git(compat_repo, "commit", "-m", "Main commit")
-    sha_main = resolve_ref(compat_repo, "HEAD")
-    ours_tree = parse_commit(read_object(compat_repo, sha_main)[1]).tree_sha
-
-    # 4. Run PyGit merge_trees
-    res = merge_trees(
-        compat_repo,
-        base_tree_sha=base_tree,
-        ours_tree_sha=ours_tree,
-        theirs_tree_sha=theirs_tree,
-        ours_label="HEAD",
-        theirs_label="feature",
-    )
-
-    assert res.clean is True
-    assert res.tree_sha is not None
-    assert len(res.conflicts) == 0
-
-    # Verify working tree
-    assert (compat_repo / "common.txt").read_text(encoding="utf-8") == "line1_feature\nline2\nline3_main\n"
-    assert (compat_repo / "feature.txt").read_text(encoding="utf-8") == "feature file\n"
-    assert (compat_repo / "main.txt").read_text(encoding="utf-8") == "main file\n"
-
-    # Verify native Git index inspects all stage 0 entries
-    res_ls = _run_git(compat_repo, "ls-files", "--stage")
-    stages = [line.split()[2] for line in res_ls.stdout.strip().splitlines()]
-    assert stages == ["0", "0", "0"]
-
-
-def test_compat_tree_merge_conflict(compat_repo: Path):
-    """
-    Verify conflicting 3-way tree merge against native Git.
-    Conflict markers and multi-stage index records match native Git format.
-    """
-    (compat_repo / "conflict.txt").write_text("base content\n", encoding="utf-8")
-    _run_git(compat_repo, "add", "conflict.txt")
-    _run_git(compat_repo, "commit", "-m", "Base commit")
-    sha_base = resolve_ref(compat_repo, "HEAD")
-    base_tree = parse_commit(read_object(compat_repo, sha_base)[1]).tree_sha
-
-    _run_git(compat_repo, "checkout", "-b", "feature")
-    (compat_repo / "conflict.txt").write_text("theirs content\n", encoding="utf-8")
-    _run_git(compat_repo, "commit", "-am", "Feature commit")
-    sha_feature = resolve_ref(compat_repo, "HEAD")
-    theirs_tree = parse_commit(read_object(compat_repo, sha_feature)[1]).tree_sha
-
-    _run_git(compat_repo, "checkout", "main")
-    (compat_repo / "conflict.txt").write_text("ours content\n", encoding="utf-8")
-    _run_git(compat_repo, "commit", "-am", "Main commit")
-    sha_main = resolve_ref(compat_repo, "HEAD")
-    ours_tree = parse_commit(read_object(compat_repo, sha_main)[1]).tree_sha
-
-    res = merge_trees(
-        compat_repo,
-        base_tree_sha=base_tree,
-        ours_tree_sha=ours_tree,
-        theirs_tree_sha=theirs_tree,
-        ours_label="HEAD",
-        theirs_label="feature",
-    )
-
-    assert res.clean is False
-    assert res.tree_sha is None
-    assert res.conflicts == ["conflict.txt"]
-
-    # Verify conflict markers on disk
-    disk = (compat_repo / "conflict.txt").read_text(encoding="utf-8")
-    assert "<<<<<<< HEAD\nours content\n=======\ntheirs content\n>>>>>>> feature\n" == disk
-
-    # Verify native git ls-files --stage shows stages 1, 2, 3
-    res_ls = _run_git(compat_repo, "ls-files", "--stage")
-    lines = res_ls.stdout.strip().splitlines()
-    assert len(lines) == 3
-    assert lines[0].endswith("1\tconflict.txt")
-    assert lines[1].endswith("2\tconflict.txt")
-    assert lines[2].endswith("3\tconflict.txt")
-
-
 def test_compat_cli_merge_fast_forward(compat_repo: Path):
     """
     Verify CLI fast-forward merge against native Git.
@@ -534,8 +429,8 @@ def test_checkout_refuses_while_index_is_unmerged(content_conflict: Path, capsys
 )
 def test_checkout_ends_the_merge_so_the_next_commit_has_one_parent(content_conflict: Path, leave: str):
     """
-    Bug 8: MERGE_HEAD survived 'checkout -f', so the next commit on any branch silently
-    became a merge commit with the abandoned branch as second parent. git removes the
+    If MERGE_HEAD survived 'checkout -f', the next commit on any branch would silently
+    become a merge commit with the abandoned branch as second parent. git removes the
     merge state on every successful checkout, including of the current branch.
     """
     repo = content_conflict
@@ -596,7 +491,7 @@ def test_abort_removes_conflicted_file_that_head_does_not_have(compat_repo: Path
 
 
 # ---------------------------------------------------------------------------
-# Merge preconditions: the index must equal HEAD before a 3-way merge (bug 4).
+# Merge preconditions: the index must equal HEAD before a 3-way merge.
 # git builds the merge result in the index, so it refuses when anything is staged;
 # unstaged edits are allowed unless the merge touches that path.
 # Oracle: git merge on a byte-for-byte copy of the same repository.
@@ -670,9 +565,9 @@ def _content_or_none(path: Path):
 )
 def test_merge_requires_index_to_match_head(diverged: Path, tmp_path: Path, git_listing, local_change, git_refuses):
     """
-    Bug 4: pygit built the merge commit from the whole index, so an unrelated staged
-    change was silently committed as part of the merge (and a staged edit of a merged
-    path was overwritten). git refuses (exit 2) as soon as the index differs from HEAD,
+    The merge commit is built from the whole index, so without this check an unrelated
+    staged change would be silently committed as part of the merge (and a staged edit
+    of a merged path overwritten). git refuses (exit 2) as soon as the index differs from HEAD,
     in content, mode or presence, and changes nothing. Edits that are not staged are
     carried over.
     """
@@ -737,3 +632,286 @@ def test_merge_without_a_merge_commit_keeps_staged_changes(compat_repo: Path, gi
     assert git_listing.staged(compat_repo) == git_listing.tree(compat_repo, "HEAD") + [
         git_listing.worktree_file(compat_repo, "n.txt")
     ]
+
+
+# ---------------------------------------------------------------------------
+# Differential test against `git merge` (DD 6.2): generated base/ours/theirs trees and
+# local worktree edits. Git builds the repository; `git merge` and `pygit merge` run on
+# two copies and must agree on the exit code, the index (all stages), the worktree
+# (bytes, modes, symlinks), HEAD's tree and parents, and MERGE_HEAD.
+# state = (base, ours, theirs, disk): each maps path -> index into MERGE_VERSIONS.
+#   ours None: main IS the base commit, so the merge is a fast-forward.
+#   disk None: the worktree equals HEAD; otherwise it is the full worktree content.
+# The index always equals HEAD (staged changes are covered by the tests above).
+# ---------------------------------------------------------------------------
+
+MERGE_PATHS = ["a", "b", "d", "d/x", "d/y"]
+MERGE_VERSIONS = [  # (git mode, blob content); edits on lines 1, 3 and 5 of the same file
+    (0o100644, b"1\n2\n3\n4\n5\n"),  # 0
+    (0o100644, b"X\n2\n3\n4\n5\n"),  # 1: line 1 edited
+    (0o100644, b"1\n2\n3\n4\nY\n"),  # 2: line 5 edited
+    (0o100644, b"1\n2\nP\n4\n5\n"),  # 3: line 3 edited (conflicts with 4)
+    (0o100644, b"1\n2\nQ\n4\n5\n"),  # 4: line 3 edited differently
+    (0o100755, b"1\n2\n3\n4\n5\n"),  # 5: 0 made executable
+    (0o100755, b"1\n2\nP\n4\n5\n"),  # 6: 3 made executable
+    (0o120000, b"t1"),  # 7: symlinks (dangling is fine)
+    (0o120000, b"t2"),  # 8
+    (0o120000, b"t3"),  # 9
+    (0o100644, b"other\n"),  # 10: shares no line with 0-6
+]
+SIMILAR_TEXT = set(range(7))  # versions 0-6 share most of their lines
+MERGE_ENV = {
+    **os.environ,
+    "GIT_AUTHOR_NAME": "A", "GIT_AUTHOR_EMAIL": "a@example.com", "GIT_AUTHOR_DATE": "1700000000 +0000",
+    "GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a@example.com", "GIT_COMMITTER_DATE": "1700000000 +0000",
+}
+
+
+def _valid_tree(tree: dict) -> bool:
+    """A tree cannot hold a file 'd' and a directory 'd/' at once."""
+    return not ("d" in tree and any(p.startswith("d/") for p in tree))
+
+
+def _edit_tree(draw, base: dict) -> dict:
+    """base with each path changed (new version or removed) with probability 1/3."""
+    out = dict(base)
+    for path in MERGE_PATHS:
+        if draw(st.integers(0, 2)) == 0:
+            version = draw(st.sampled_from([None, *range(len(MERGE_VERSIONS))]))
+            if version is None:
+                out.pop(path, None)
+            else:
+                out[path] = version
+    if not _valid_tree(out):
+        out.pop("d")
+    return out
+
+
+@st.composite
+def merge_states(draw):
+    tree = st.dictionaries(st.sampled_from(MERGE_PATHS), st.integers(0, len(MERGE_VERSIONS) - 1), max_size=4)
+    base = draw(tree.filter(_valid_tree))
+    ours = None if draw(st.integers(0, 4)) == 0 else _edit_tree(draw, base)
+    theirs = _edit_tree(draw, base)
+    disk = _edit_tree(draw, base if ours is None else ours) if draw(st.booleans()) else None
+    return base, ours, theirs, disk
+
+
+def _git_sees_a_rename(base: dict, ours: dict, theirs: dict) -> bool:
+    """
+    git's merge detects renames (-X no-renames does not turn that off for merge-ort):
+    a side that deletes p and adds a similar q has "moved" p, and the other side's change
+    to p follows it to q. pygit has no rename detection (not in the DD). True if such a
+    pair exists and the outcome depends on it: the other side changed p or also has q.
+    """
+    for side, other in ((ours, theirs), (theirs, ours)):
+        for p in [p for p in base if p not in side]:
+            for q in [q for q in side if q not in base]:
+                similar = (base[p] in SIMILAR_TEXT and side[q] in SIMILAR_TEXT) or (
+                    MERGE_VERSIONS[base[p]][1] == MERGE_VERSIONS[side[q]][1]
+                )
+                if similar and (other.get(p) != base[p] or q in other):
+                    return True
+    return False
+
+
+def _mgit(repo: Path, *args: str, stdin: str | None = None, env: dict | None = None) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=repo, input=stdin, capture_output=True, text=True, check=True, env=env or MERGE_ENV,
+    ).stdout
+
+
+def _build_merge_repo(repo: Path, base: dict, ours: dict | None, theirs: dict, disk: dict | None, branch: str) -> None:
+    _mgit(repo, "init", "-q", "-b", "main")
+    _mgit(repo, "config", "user.name", "A")  # pygit's merge commit reads its identity from config
+    _mgit(repo, "config", "user.email", "a@example.com")
+    shas = [
+        subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, input=content,
+                       capture_output=True, check=True).stdout.decode().strip()
+        for _, content in MERGE_VERSIONS
+    ]
+    # git treats the empty tree as built in and never writes it; pygit needs the object
+    subprocess.run(["git", "hash-object", "-w", "-t", "tree", "--stdin"], cwd=repo, input=b"",
+                   capture_output=True, check=True)
+
+    scratch_env = {**MERGE_ENV, "GIT_INDEX_FILE": str(repo / ".git" / "scratch-index")}
+
+    def commit(tree: dict, *parents: str) -> str:
+        _mgit(repo, "read-tree", "--empty", env=scratch_env)
+        info = "".join(f"{MERGE_VERSIONS[v][0]:o} {shas[v]}\t{p}\n" for p, v in sorted(tree.items()))
+        _mgit(repo, "update-index", "--index-info", stdin=info, env=scratch_env)
+        tree_sha = _mgit(repo, "write-tree", env=scratch_env).strip()
+        return _mgit(repo, "commit-tree", tree_sha, *(a for p in parents for a in ("-p", p)), "-m", "c").strip()
+
+    base_commit = commit(base)
+    main_commit = base_commit if ours is None else commit(ours, base_commit)
+    _mgit(repo, "update-ref", "refs/heads/main", main_commit)
+    _mgit(repo, "update-ref", f"refs/heads/{branch}", commit(theirs, base_commit))
+    (repo / ".git" / "scratch-index").unlink()
+
+    _mgit(repo, "read-tree", "main")  # index == HEAD
+    head = base if ours is None else ours
+    for path, v in sorted((head if disk is None else disk).items()):
+        mode, content = MERGE_VERSIONS[v]
+        target = repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if mode == 0o120000:
+            os.symlink(content, target)
+        else:
+            target.write_bytes(content)
+            target.chmod(0o755 if mode == 0o100755 else 0o644)
+
+
+def _merge_snapshot(repo: Path, git_dir: str) -> dict:
+    """Everything a merge can change, as git reads it."""
+    worktree = {}
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in (".git", ".pygit")]
+        for name in dirs + files:
+            p = Path(root) / name
+            rel = p.relative_to(repo).as_posix()
+            if p.is_symlink():
+                worktree[rel] = ("link", os.readlink(p))
+            elif p.is_dir():
+                worktree[rel] = ("dir",)
+            else:
+                worktree[rel] = ("file", p.read_bytes(), bool(p.stat().st_mode & 0o100))
+    git = ("git", f"--git-dir={repo / git_dir}")
+    merge_head = repo / git_dir / "MERGE_HEAD"
+    return {
+        "index": subprocess.run([*git, "ls-files", "--stage"], capture_output=True, text=True, check=True).stdout,
+        "HEAD tree and parents": subprocess.run(
+            [*git, "rev-parse", "HEAD^{tree}", "HEAD^@"], capture_output=True, text=True, check=True
+        ).stdout,
+        "MERGE_HEAD": merge_head.read_text() if merge_head.exists() else None,
+        "worktree": worktree,
+    }
+
+
+def _assert_merge_matches_git(state: tuple, branch: str) -> None:
+    """Build the repository, run `git merge` and `pygit merge` on two copies, compare."""
+    base, ours, theirs, disk = state
+    with tempfile.TemporaryDirectory() as tmp:
+        built = Path(tmp) / "built"
+        built.mkdir()
+        _build_merge_repo(built, base, ours, theirs, disk, branch)
+        with_git, with_pygit = Path(tmp) / "git", Path(tmp) / "pygit"
+        shutil.copytree(built, with_git, symlinks=True)
+        shutil.copytree(built, with_pygit, symlinks=True)
+        (with_pygit / ".git").rename(with_pygit / ".pygit")
+
+        args = ["merge", branch, "-m", "merge"]
+        git_rc = subprocess.run(["git", *args], cwd=with_git, capture_output=True, env=MERGE_ENV).returncode
+        cwd = os.getcwd()
+        try:
+            os.chdir(with_pygit)
+            pygit_rc = main(args)
+        finally:
+            os.chdir(cwd)
+
+        assert pygit_rc == git_rc
+        if git_rc == 2:
+            # The merge refused (staged or local changes in the way), so pygit must not
+            # have touched anything. git's own state is no oracle here: after a refused
+            # strategy, git restores its pre-merge state with a hard reset and its
+            # auto-stash, which can rewrite the worktree, even delete an untracked file.
+            assert _merge_snapshot(with_pygit, ".pygit") == _merge_snapshot(built, ".git")
+        else:
+            assert _merge_snapshot(with_pygit, ".pygit") == _merge_snapshot(with_git, ".git")
+
+
+# Hand-picked merges, one per rule; state = (base, ours, theirs, disk) as above.
+# Each id says what git does in that case.
+MERGE_SCENARIOS = [
+    # file/directory conflicts are decided on the merge's outcome
+    pytest.param(({"d": 0, "a": 0}, {"d": 0, "a": 1}, {"d/x": 0, "a": 0}, None), "feat",
+                 id="theirs_replaces_file_by_dir_ours_edits_elsewhere_is_clean"),
+    pytest.param(({"d": 0}, {"d": 1}, {"d/x": 10}, None), "feat",
+                 id="modify_delete_conflict_moves_to_d~HEAD_when_d/x_survives"),
+    pytest.param(({}, {"d": 0}, {"d/x": 0}, None), "feat",
+                 id="ours_file_d_moves_to_d~HEAD"),
+    pytest.param(({}, {"d/x": 0}, {"d": 0}, None), "f/x",
+                 id="theirs_file_d_moves_to_d~f_x_slash_replaced"),
+    pytest.param(({"d": 0}, {"d": 1, "d~HEAD": 0}, {"d/x": 10}, None), "feat",
+                 id="taken_name_d~HEAD_gets_suffix_0"),
+    # modes
+    pytest.param(({}, {"a": 0}, {"a": 5}, None), "feat",
+                 id="add_add_same_content_different_modes_conflicts"),
+    pytest.param(({"a": 5}, {"a": 4}, {"a": 6}, None), "feat",
+                 id="content_conflict_worktree_gets_3way_merged_mode_644"),
+    pytest.param(({"a": 0}, {"a": 5}, {"a": 3}, None), "feat",
+                 id="ours_chmod_theirs_edit_merge_cleanly_to_755"),
+    pytest.param(({"a": 0}, {"a": 6}, {"a": 4}, None), "feat",
+                 id="content_conflict_keeps_ours_755"),
+    # symlinks
+    pytest.param(({"a": 0}, {"a": 7}, {"a": 1}, None), "feat",
+                 id="distinct_types_theirs_file_moves_to_a~feat"),
+    pytest.param(({}, {"a": 0}, {"a": 7}, None), "feat",
+                 id="distinct_types_ours_file_moves_to_a~HEAD"),
+    pytest.param(({"a": 7}, {"a": 8}, {"a": 9}, None), "feat",
+                 id="symlink_retargeted_on_both_sides_conflicts_without_line_merge"),
+    pytest.param(({}, {"a": 7}, {"a": 8}, None), "feat",
+                 id="add_add_symlinks_conflict"),
+    # local changes in the way of the merge's worktree update: refused, nothing touched
+    pytest.param(({"d/x": 0, "a": 0}, {"d/x": 0, "a": 1}, {"d": 0, "a": 0}, {"d/x": 0, "d/y": 0, "a": 1}), "feat",
+                 id="untracked_file_in_a_directory_theirs_replaces"),
+    pytest.param(({"a": 0}, {"a": 1}, {"a": 0, "b": 2}, {"a": 1, "b": 10}), "feat",
+                 id="untracked_file_where_theirs_adds_one"),
+    pytest.param(({"a": 0, "b": 0}, {"a": 1, "b": 0}, {"a": 0, "b": 2}, {"a": 1, "b": 10}), "feat",
+                 id="dirty_file_theirs_changes"),
+    pytest.param(({"a": 0}, {"a": 1}, {"a": 0, "d/x": 0}, {"a": 1, "d": 10}), "feat",
+                 id="untracked_file_d_where_theirs_adds_d/x"),
+    # fast-forward: a switch to theirs, not a 3-way merge
+    pytest.param(({"d": 0}, None, {"d/x": 0}, None), "feat",
+                 id="fast_forward_replaces_file_by_directory"),
+    pytest.param(({"a": 0, "b": 0}, None, {"a": 0, "b": 1}, {"a": 1, "b": 0}), "feat",
+                 id="fast_forward_keeps_an_unrelated_dirty_file"),
+]
+
+
+@pytest.mark.parametrize(("state", "branch"), MERGE_SCENARIOS)
+def test_merge_matches_native_git_in_chosen_scenarios(state, branch):
+    _assert_merge_matches_git(state, branch)
+
+
+@settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(state=merge_states(), branch=st.sampled_from(["feat", "f/x"]))
+def test_merge_matches_native_git_on_generated_states(state, branch):
+    base, ours, theirs, _ = state
+    if ours is not None:  # a fast-forward merges nothing
+        assume(not _git_sees_a_rename(base, ours, theirs))
+        # git's line merge (xdiff) shapes a conflict whose two sides share lines
+        # differently: it moves the shared lines out of the markers and re-joins conflicts
+        # <= 3 lines apart; pygit's merge3 does not do that yet. With MERGE_VERSIONS this
+        # happens when both sides hold different similar text and the base does not.
+        assume(not any(
+            ours.get(p) in SIMILAR_TEXT and theirs.get(p) in SIMILAR_TEXT
+            and MERGE_VERSIONS[ours[p]][1] != MERGE_VERSIONS[theirs[p]][1] and base.get(p) not in SIMILAR_TEXT
+            for p in MERGE_PATHS
+        ))
+    _assert_merge_matches_git(state, branch)
+
+
+def test_merge_refusal_message_matches_native_git(tmp_path: Path, capsys: pytest.CaptureFixture):
+    """
+    A merge whose worktree update would lose local work refuses with git's text (the
+    same blocks as checkout, worded for merge) and exit code 2. git adds one more line,
+    'Merge with strategy ort failed.'; pygit has no strategies.
+    """
+    built, with_git = tmp_path / "built", tmp_path / "git"
+    built.mkdir()
+    # theirs changes b (locally edited) and adds d (an untracked file of the same name exists)
+    state = ({"a": 0, "b": 0}, {"a": 1, "b": 0}, {"a": 0, "b": 2, "d": 0}, {"a": 1, "b": 10, "d": 10})
+    _build_merge_repo(built, *state, "feat")
+    shutil.copytree(built, with_git, symlinks=True)
+    (built / ".git").rename(built / ".pygit")
+    git = subprocess.run(["git", "merge", "feat"], cwd=with_git, capture_output=True, text=True, env=MERGE_ENV)
+
+    cwd = os.getcwd()
+    try:
+        os.chdir(built)
+        assert main(["merge", "feat"]) == 2
+    finally:
+        os.chdir(cwd)
+    assert git.returncode == 2
+    assert capsys.readouterr().err == git.stderr.removesuffix("Merge with strategy ort failed.\n")

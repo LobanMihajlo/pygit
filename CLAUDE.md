@@ -51,6 +51,15 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
 .venv/bin/python -m pygit <cmd> ...           # run the CLI
 ```
 
+## Comments
+
+- Explanations are welcome and preferred: say why the code does what it does (the rule, the
+  failure it prevents, the git behaviour it matches).
+- A comment must make sense to someone with only the repository. Don't cite things that live
+  outside it: plan steps ("step 4.2"), bug numbers from a review, scenario letters, dates of a
+  conversation, or the git version something was checked against. Describe the behaviour
+  instead. References to the DD (`DD Section 4.4`) are fine; it is in the repo.
+
 ## Testing conventions
 
 - Layers: `unit/`, `compat/` (real git is the oracle), `fault/` (syscall fault injection, short
@@ -65,21 +74,26 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
 
 ## Intentional divergences from git
 
-- checkout never silently drops a staged file. git 2.43 does when the staged path clashes
+- checkout never silently drops a staged file. git does when the staged path clashes
   (file vs directory) with HEAD or the target; pygit keeps the file or refuses
   (tests in `tests/unit/test_checkout.py`, excluded from the git differential test).
+- merge has no rename detection (not in the DD). git's merge-ort always detects renames
+  (`-X no-renames` does not turn it off), so the merge differential test excludes states where a
+  rename would change the outcome.
+- A merge that refuses touches nothing. When git's merge strategy refuses (exit 2), git then
+  restores its pre-merge state with a hard reset plus auto-stash, which can rewrite the worktree
+  (even delete untracked files); the differential test compares pygit with the pre-merge state.
 
-## Known open issues (review of 2026-11-23; remove entries as they are fixed)
+## Known open issues (remove entries as they are fixed)
 
 - `merge --abort` uses `checkout(force=True)` and wipes unrelated local edits.
 - pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
-- Fast-forward reuses `merge_trees` and ignores its result (file→dir leaves stage-2 entries).
-  D/F detection ignores the merge base; branch names with `/` break `foo~<branch>` paths.
-- MERGE_HEAD/MERGE_MSG are not written via LockFile/atomic_write (step 4.4).
-- `merge` still reads the index without the lock and blind-writes it (`Index.write_to`); add and
-  checkout use `update_index` (lock held from read to write).
+- MERGE_HEAD/MERGE_MSG are not written via LockFile/atomic_write.
 - `algo/graph.py` does I/O and imports core/storage (DD 2.3 violation).
 - `resolve_ref` reads any file under `.pygit/`; `log` on a non-commit exits 0 silently.
 - No fault-injection tests for merge; merge3 property tests only hit the early-return fast paths.
+- merge3 does not shape conflict hunks like git's xdiff (moving lines both sides share out of the
+  markers, re-joining conflicts <= 3 lines apart): add/add of similar files differs
+  (excluded from the merge differential test until fixed).
 - The syscall fault injector does not hook os.symlink/os.unlink/os.rmdir, so symlink creation and
   deletions are never failure points (covered by targeted crash tests where it matters).

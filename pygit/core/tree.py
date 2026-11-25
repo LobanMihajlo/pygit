@@ -93,23 +93,28 @@ class _TreeNode:
 
 def build_tree_from_index(repo_root: Path, index: Index) -> str:
     """
-    Construct hierarchical Git tree objects bottom-up from staged index entries.
-    Writes all created tree objects to repo_root object storage.
-    Returns the root tree 40-character hex SHA-1 digest.
+    Write the tree objects for the staged (stage 0) entries; returns the root tree SHA.
+    An index with conflicts cannot be written as a tree.
     """
     if index.has_conflicts():
         raise ValueError("Cannot write tree with unmerged index entries")
+    return write_tree(repo_root, {e.path: (e.mode, e.sha1) for e in index.entries.values()})
 
+
+def write_tree(repo_root: Path, files: Dict[str, Tuple[int, str]]) -> str:
+    """
+    Construct hierarchical Git tree objects bottom-up from flat paths -> (mode, blob sha)
+    (the inverse of flatten_tree). Writes every tree object; returns the root tree SHA.
+    """
     root_node = _TreeNode()
 
-    # 1. Populate hierarchical tree structure from index entries
-    for entry in index.entries.values():
-        parts = entry.path.split("/")
+    # 1. Populate hierarchical tree structure from the flat paths
+    for path, (mode, blob_sha) in files.items():
+        parts = path.split("/")
         current = root_node
         for dir_name in parts[:-1]:
             current = current.subdirs.setdefault(dir_name, _TreeNode())
-        file_name = parts[-1]
-        current.files[file_name] = (entry.mode, entry.sha1)
+        current.files[parts[-1]] = (mode, blob_sha)
 
     # 2. Recursively write tree objects in post-order (bottom-up)
     def write_node(node: _TreeNode) -> str:
@@ -141,7 +146,7 @@ def flatten_tree(
         relative_path -> (mode, blob_sha)
     for all non-directory entries (blobs, symlinks, executables).
 
-    Inverse of build_tree_from_index (DD Section 3.4).
+    Inverse of write_tree (DD Section 3.4).
     """
     if not tree_sha:
         return {}

@@ -101,16 +101,16 @@ class MergeCommand(BaseCommand):
         except UnresolvedMergeError as e:
             print(str(e), file=sys.stderr)
             return 128
-        except StagedChangesError as e:
+        except (StagedChangesError, WorkingTreeCollisionError) as e:
             print(str(e), file=sys.stderr)
-            return 2  # git: the merge strategy refused before touching anything
+            return e.exit_code  # git: 2 if the merge strategy refused, 1 for a fast-forward
         except NoMergeBaseError:
             print("fatal: refusing to merge unrelated histories", file=sys.stderr)
             return 1
         except MultipleMergeBasesError:
             print("fatal: multiple merge bases found", file=sys.stderr)
             return 1
-        except (RefError, WorkingTreeCollisionError, IdentityError) as e:
+        except (RefError, IdentityError) as e:
             print(str(e), file=sys.stderr)
             return 1
         except (LockError, ConcurrencyError) as e:
