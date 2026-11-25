@@ -16,6 +16,7 @@ from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
 from pygit.core.index import Index
 from pygit.core.refs import RefError, get_head
+from pygit.core.worktree import remove_worktree_path
 
 
 def _commit(repo: Path, message: str) -> str:
@@ -497,3 +498,146 @@ def test_add_started_during_checkout_fails_and_checkout_is_kept(
     assert get_head(repo)[0] == "feat"
     assert git_listing.staged(repo) == git_listing.tree(repo, "feat")
     assert (repo / "new.txt").read_text() == "new\n"  # still there, untracked
+
+
+# ---------------------------------------------------------------------------
+# Two-tree switch rules: named regressions. The whole rule table is pinned against
+# native git by test_compat_checkout.py::test_checkout_matches_native_git_on_generated_states.
+# ---------------------------------------------------------------------------
+
+def _branch(repo: Path, name: str, files: dict) -> None:
+    """Create branch `name` from HEAD whose tree is exactly `files`, then switch back.
+    files: path -> text, or path -> ("link", target) for a symlink."""
+    back = get_head(repo)[0]
+    checkout(repo, name, create_branch_flag=True)
+    for path in Index.read_from(repo).all_paths():
+        remove_worktree_path(repo, path)
+    for path, content in files.items():
+        target = repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, tuple):
+            os.symlink(content[1], target)
+        else:
+            target.write_text(content, encoding="utf-8")
+    assert main(["add", "."]) == 0
+    assert main(["commit", "-m", name, "--author", "T <t@e.com>", "--date", "1700000100 +0000"]) == 0
+    checkout(repo, back)
+
+
+def test_checkout_keeps_a_staged_new_file_that_neither_branch_has(repo: Path):
+    """Bug 1: the staged file was deleted from disk and index (main == feat == absent -> keep)."""
+    (repo / "a.txt").write_text("v1\n", encoding="utf-8")
+    _commit(repo, "main")
+    _branch(repo, "feat", {"a.txt": "v2\n"})
+    (repo / "new.txt").write_text("mine\n", encoding="utf-8")
+    assert main(["add", "new.txt"]) == 0
+    staged = Index.read_from(repo).get("new.txt").sha1
+
+    checkout(repo, "feat")
+
+    assert (repo / "new.txt").read_text(encoding="utf-8") == "mine\n"
+    assert Index.read_from(repo).get("new.txt").sha1 == staged
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "v2\n"
+
+
+def test_checkout_refuses_when_feat_changes_a_file_with_a_staged_edit(repo: Path):
+    """Bug 2: worktree == index, so the old disk-vs-index check passed and the staged edit was lost."""
+    (repo / "f.txt").write_text("v1\n", encoding="utf-8")
+    _commit(repo, "main")
+    _branch(repo, "feat", {"f.txt": "v2\n"})
+    (repo / "f.txt").write_text("mine\n", encoding="utf-8")
+    assert main(["add", "f.txt"]) == 0
+
+    with pytest.raises(CheckoutConflictError) as exc:
+        checkout(repo, "feat")
+    assert exc.value.dirty == ["f.txt"]
+    assert (repo / "f.txt").read_text(encoding="utf-8") == "mine\n"
+    assert get_head(repo)[0] == "main"
+
+
+def test_checkout_replaces_a_clean_tracked_directory_with_a_file(repo: Path):
+    """Bug 5: the tracked directory docs/ was reported as an untracked obstacle."""
+    (repo / "docs").mkdir()
+    (repo / "docs" / "a.txt").write_text("a\n", encoding="utf-8")
+    _commit(repo, "main")
+    _branch(repo, "feat", {"docs": "now a file\n"})
+
+    checkout(repo, "feat")
+
+    assert (repo / "docs").read_text(encoding="utf-8") == "now a file\n"
+    assert sorted(Index.read_from(repo).entries) == ["docs"]
+
+
+def test_checkout_turns_a_file_into_a_symlink_with_the_same_blob(repo: Path):
+    """Same blob, different mode (file -> symlink) must be written, not just chmod'ed."""
+    (repo / "link").write_text("target", encoding="utf-8")  # blob "target", mode 100644
+    _commit(repo, "main")
+    _branch(repo, "feat", {"link": ("link", "target")})  # blob "target", mode 120000
+
+    checkout(repo, "feat")
+
+    assert (repo / "link").is_symlink()
+    assert os.readlink(repo / "link") == "target"
+
+
+def test_checkout_restores_a_deleted_file_that_feat_changes(repo: Path):
+    """A tracked file deleted from disk (not staged) holds nothing to lose: take feat's version."""
+    (repo / "f.txt").write_text("v1\n", encoding="utf-8")
+    _commit(repo, "main")
+    _branch(repo, "feat", {"f.txt": "v2\n"})
+    (repo / "f.txt").unlink()
+
+    checkout(repo, "feat")
+
+    assert (repo / "f.txt").read_text(encoding="utf-8") == "v2\n"
+
+
+# Intentional divergence from git 2.43, which silently drops the staged file in the
+# next three cases (it survives only as an unreachable blob). pygit keeps or refuses.
+
+def test_checkout_keeps_staged_file_that_replaced_a_tracked_file(repo: Path):
+    """main has file d; you replaced it with a staged d/x; feat has neither -> d/x stays staged."""
+    (repo / "d").write_text("file\n", encoding="utf-8")
+    (repo / "a").write_text("a\n", encoding="utf-8")
+    _commit(repo, "main")
+    _branch(repo, "feat", {"a": "a\n"})
+    (repo / "d").unlink()
+    (repo / "d").mkdir()
+    (repo / "d" / "x").write_text("mine\n", encoding="utf-8")
+    assert main(["add", "d"]) == 0
+
+    checkout(repo, "feat")
+
+    assert (repo / "d" / "x").read_text(encoding="utf-8") == "mine\n"
+    assert "d/x" in Index.read_from(repo).entries
+
+
+def test_checkout_refuses_to_replace_a_staged_directory_with_feats_file(repo: Path):
+    """You staged a new d/x; feat adds a file d -> refuse (git replaces d/x with d)."""
+    (repo / "a").write_text("a\n", encoding="utf-8")
+    _commit(repo, "main")
+    _branch(repo, "feat", {"a": "a\n", "d": "feat's file\n"})
+    (repo / "d").mkdir()
+    (repo / "d" / "x").write_text("mine\n", encoding="utf-8")
+    assert main(["add", "d/x"]) == 0
+
+    with pytest.raises(CheckoutConflictError) as exc:
+        checkout(repo, "feat")
+    assert exc.value.dirty == ["d/x"]
+    assert (repo / "d" / "x").read_text(encoding="utf-8") == "mine\n"
+
+
+def test_checkout_refuses_when_a_staged_file_missing_on_disk_clashes_with_feat(repo: Path):
+    """Staged n, deleted from disk; feat adds n/x. Nothing on disk is in the way, but the
+    new index cannot hold both n and n/x -> refuse instead of dropping the staged n."""
+    (repo / "a").write_text("a\n", encoding="utf-8")
+    _commit(repo, "main")
+    _branch(repo, "feat", {"a": "a\n", "n/x": "feat\n"})
+    (repo / "n").write_text("mine\n", encoding="utf-8")
+    assert main(["add", "n"]) == 0
+    (repo / "n").unlink()
+
+    with pytest.raises(CheckoutConflictError) as exc:
+        checkout(repo, "feat")
+    assert exc.value.dirty == ["n"]
+    assert Index.read_from(repo).get("n") is not None

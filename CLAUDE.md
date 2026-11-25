@@ -63,12 +63,18 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
 - For each new rule, test it through every public entry point that relies on it, and add negative
   scenarios (invalid input, staged/dirty/untracked state, D/F swaps, symlinks, modes, detached HEAD).
 
+## Intentional divergences from git
+
+- checkout never silently drops a staged file. git 2.43 does when the staged path clashes
+  (file vs directory) with HEAD or the target; pygit keeps the file or refuses
+  (tests in `tests/unit/test_checkout.py`, excluded from the git differential test).
+
 ## Known open issues (review of 2026-11-23; remove entries as they are fixed)
 
-- checkout/merge ignore staged changes (index ≠ HEAD): checkout drops staged new files and
-  overwrites staged edits; merge folds unrelated staged changes into the merge commit.
+- merge ignores staged changes (index ≠ HEAD) and folds unrelated staged changes into the merge
+  commit.
 - `merge --abort` uses `checkout(force=True)` and wipes unrelated local edits.
-- checkout falsely reports "untracked" when a tracked dir becomes a file on the target branch.
+- pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
 - Fast-forward reuses `merge_trees` and ignores its result (file→dir leaves stage-2 entries).
   D/F detection ignores the merge base; branch names with `/` break `foo~<branch>` paths.
 - `checkout -f` leaves MERGE_HEAD; MERGE_HEAD/MERGE_MSG are not written via LockFile.

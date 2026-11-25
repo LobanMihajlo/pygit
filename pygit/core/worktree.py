@@ -237,13 +237,20 @@ def materialize_entry(
     The old path is removed first and the new file is created fresh (git's
     unlink + O_EXCL create), so a symlink at the path is never followed and a
     hard-linked copy elsewhere is never modified.
-    A directory in the way is removed recursively: callers must have verified before
-    any write that it holds nothing untracked (checkout/merge pre-flight checks).
+    A directory in the way is removed recursively, and a file or symlink where a parent
+    directory must be is removed (so nothing is ever written through a symlinked
+    parent): callers must have verified before any write that nothing untracked is
+    lost (checkout/merge pre-flight checks).
     """
     if mode not in (MODE_REGULAR, MODE_EXECUTABLE, MODE_SYMLINK):
         raise ValueError(f"Cannot materialize {rel_path!r}: unsupported mode {mode:o}")
 
     file_path = Path(repo_root) / rel_path
+    parent = Path(repo_root)
+    for part in Path(rel_path).parts[:-1]:
+        parent = parent / part
+        if parent.is_symlink() or parent.is_file():
+            parent.unlink()
     file_path.parent.mkdir(parents=True, exist_ok=True)
 
     if file_path.is_symlink() or file_path.is_file():

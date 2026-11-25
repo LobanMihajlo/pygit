@@ -4,10 +4,10 @@ Handles branch switching, detached HEAD, working tree synchronization,
 conflict detection pre-flight invariants, index rebuilding, and atomic ref updates.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from pygit.core.branch import create_branch, validate_branch_name
 from pygit.core.commit import parse_commit
@@ -40,156 +40,259 @@ class CheckoutResult:
     files_removed: int
 
 
-def check_checkout_conflicts(
+Version = Optional[Tuple[int, str]]  # (mode, blob sha) of a path, or None if absent
+
+
+@dataclass
+class CheckoutPlan:
+    """
+    What a checkout will do, decided for every path before anything is written.
+    writes/removes are applied to the worktree and the index; every other index entry
+    is carried over unchanged (with its stat data). Non-empty refusal lists abort.
+    """
+    writes: Dict[str, Tuple[int, str]] = field(default_factory=dict)
+    removes: List[str] = field(default_factory=list)
+    local_changes: List[str] = field(default_factory=list)
+    untracked: List[str] = field(default_factory=list)
+    untracked_removed: List[str] = field(default_factory=list)
+    untracked_dirs: List[str] = field(default_factory=list)
+
+    def refusal_message(self) -> Optional[str]:
+        """git's error text for every refusal category that applies, or None."""
+        blocks = []
+        if self.local_changes:
+            blocks.append(
+                "error: Your local changes to the following files would be overwritten by checkout:\n"
+                + "".join(f"\t{p}\n" for p in self.local_changes)
+                + "Please commit your changes or stash them before you switch branches.\n"
+            )
+        if self.untracked_dirs:
+            blocks.append(
+                "error: Updating the following directories would lose untracked files in them:\n"
+                + "".join(f"\t{p}\n" for p in self.untracked_dirs)
+                + "\n"
+            )
+        if self.untracked:
+            blocks.append(
+                "error: The following untracked working tree files would be overwritten by checkout:\n"
+                + "".join(f"\t{p}\n" for p in self.untracked)
+                + "Please move or remove them before you switch branches.\n"
+            )
+        if self.untracked_removed:
+            blocks.append(
+                "error: The following untracked working tree files would be removed by checkout:\n"
+                + "".join(f"\t{p}\n" for p in self.untracked_removed)
+                + "Please move or remove them before you switch branches.\n"
+            )
+        return "".join(blocks) + "Aborting" if blocks else None
+
+
+def _changed_on_disk(repo_root: Path, path: str, entry: Optional[IndexEntry], index_mtime_ns: Optional[int]) -> bool:
+    """
+    Did the user change this path on disk (relative to the index)?
+    - not in the index: a file or symlink there is untracked data -> changed
+      (a directory is handled by the file/directory rules);
+    - in the index: changed if its content, mode or type differs, or if a parent
+      directory was replaced by a file. A missing file (ENOENT) is NOT a change:
+      there is nothing to lose (git restores or drops it).
+    """
+    disk_path = repo_root / path
+    if entry is None:
+        return disk_path.is_symlink() or disk_path.is_file()
+    try:
+        os.lstat(disk_path)
+    except FileNotFoundError:
+        return False  # missing (ENOENT)
+    except NotADirectoryError:
+        return True  # a parent became a file (ENOTDIR): that file is your change
+    return is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns)
+
+
+def _is_file_or_link(path: Path) -> bool:
+    return path.is_symlink() or (os.path.lexists(path) and not path.is_dir())
+
+
+def _untracked_parent_file(repo_root: Path, path: str, tracked: Set[str]) -> Optional[str]:
+    """The first parent of path that is an untracked file or symlink on disk, if any."""
+    parts = path.split("/")
+    for i in range(1, len(parts)):
+        parent = "/".join(parts[:i])
+        if parent not in tracked and _is_file_or_link(repo_root / parent):
+            return parent
+    return None
+
+
+def _files_under(directory: Path, repo_root: Path) -> List[str]:
+    """Repo-relative paths of all files and symlinks below a real directory."""
+    found = []
+    for root, dirs, files in os.walk(directory):
+        names = files + [d for d in dirs if (Path(root) / d).is_symlink()]
+        found.extend((Path(root) / n).relative_to(repo_root).as_posix() for n in names)
+    return found
+
+
+def plan_checkout(
     repo_root: Path,
-    current_index: Index,
-    target_tree_files: Dict[str, Tuple[int, str]],
-) -> Tuple[List[str], List[str]]:
+    index: Index,
+    head_tree: Dict[str, Tuple[int, str]],
+    target_tree: Dict[str, Tuple[int, str]],
+    force: bool,
+) -> CheckoutPlan:
     """
-    Inspect working tree and index against target tree before any disk writes.
-    Returns:
-        (untracked_conflicts, dirty_conflicts)
+    Decide, per path, how switching from HEAD's tree to the target tree treats the
+    index and worktree (git's two-tree merge, `git read-tree -m -u HEAD target`):
+
+        you_changed  = index != head  or  changed on disk
+        feat_changes = target != head
+        not feat_changes  -> keep      (your staged/unstaged state is carried over)
+        index == target   -> keep      (you already have what the target wants)
+        not you_changed   -> take the target version (write it, or remove the path)
+        otherwise         -> refuse
+
+    Then, for every path to be written, the worktree and the index must have room for
+    it: a parent that is a file must be one the plan removes, a directory at the path
+    must only contain files the plan removes, and no kept index entry may clash with it
+    as file vs directory. A staged entry is never silently dropped (git 2.43 drops
+    staged files in such clashes; pygit refuses or keeps them instead).
+
+    force: the index and worktree become the target: index paths the target lacks are
+    removed, every target path is written, anything in the way is replaced.
     """
-    untracked_conflicts: List[str] = []
-    dirty_conflicts: List[str] = []
+    plan = CheckoutPlan()
+    index_file = repo_root / ".pygit" / "index"
+    index_mtime_ns = index_file.stat().st_mtime_ns if index_file.exists() else None
+    tracked = index.all_paths()
 
-    # 1. Check for untracked files/directories that would be overwritten by target tree
-    for path in target_tree_files:
-        if path not in current_index.entries:
-            disk_path = repo_root / path
-            if disk_path.is_file() or disk_path.is_symlink() or disk_path.is_dir():
-                untracked_conflicts.append(path)
+    for path in sorted(set(head_tree) | tracked | set(target_tree)):
+        main, feat = head_tree.get(path), target_tree.get(path)
+        if force:
+            if feat is not None:
+                plan.writes[path] = feat
+            elif path in tracked:
+                plan.removes.append(path)
+            continue
 
-        # Check if any parent directory of a target file collides with an untracked file on disk
+        entry = index.get(path)
+        staged: Version = (entry.mode, entry.sha1) if entry else None
+        if feat == main:
+            continue  # keep
+        if staged == feat:
+            if staged is None:
+                # main tracked it, you staged its deletion and the target deletes it too:
+                # the target's deletion lands on whatever untracked data sits there now,
+                # so git refuses rather than risk it
+                disk_path = repo_root / path
+                blocker = _untracked_parent_file(repo_root, path, tracked)
+                if blocker is not None:
+                    plan.untracked_removed.append(blocker)
+                elif _is_file_or_link(disk_path):
+                    plan.untracked_removed.append(path)
+                elif disk_path.is_dir() and any(
+                    f not in tracked for f in _files_under(disk_path, repo_root)
+                ):
+                    plan.untracked_dirs.append(path)
+            continue  # keep
+        if staged == main and not _changed_on_disk(repo_root, path, entry, index_mtime_ns):
+            if feat is None:
+                plan.removes.append(path)
+            else:
+                plan.writes[path] = feat
+        elif entry is None and main is None:
+            plan.untracked.append(path)  # your own file where the target adds one
+        else:
+            plan.local_changes.append(path)
+
+    if force:
+        return plan
+
+    removed = set(plan.removes)
+    refused = set(plan.local_changes) | set(plan.untracked)
+    for path in plan.writes:
+        # Rule 1: a parent that is a file on disk must be one the plan removes
         parts = path.split("/")
         for i in range(1, len(parts)):
-            parent_dir = "/".join(parts[:i])
-            if parent_dir not in current_index.entries:
-                parent_path = repo_root / parent_dir
-                if parent_path.is_file() or parent_path.is_symlink():
-                    untracked_conflicts.append(parent_dir)
+            parent = "/".join(parts[:i])
+            if _is_file_or_link(repo_root / parent) and parent not in removed and parent not in refused:
+                plan.untracked.append(parent)
+                refused.add(parent)
+        # Rule 2: a directory at the path may only contain files the plan removes
+        disk_path = repo_root / path
+        if disk_path.is_dir() and not disk_path.is_symlink():
+            blocking = [f for f in _files_under(disk_path, repo_root) if f not in removed]
+            for f in blocking:
+                if f in tracked and f not in refused:
+                    plan.local_changes.append(f)  # a staged file of yours lives there
+                    refused.add(f)
+            if any(f not in tracked for f in blocking):
+                plan.untracked_dirs.append(path)
 
-    # 2. Check for locally modified tracked files that differ in target or are deleted in target
-    index_file = repo_root / ".pygit" / "index"
-    index_mtime_ns = None
-    if index_file.exists():
-        try:
-            index_mtime_ns = index_file.stat().st_mtime_ns
-        except OSError:
-            pass
+    # Rule 3: an index entry that is kept must not clash (file vs directory) with a
+    # written path, even when nothing is on disk: the new index could not hold both,
+    # and dropping the staged entry would silently lose it (git 2.43 does drop it).
+    kept = tracked - removed - set(plan.writes)
+    kept_dirs = {"/".join(k.split("/")[:i]) for k in kept for i in range(1, k.count("/") + 1)}
+    for path in plan.writes:
+        parts = path.split("/")
+        clashes = [p for p in ("/".join(parts[:i]) for i in range(1, len(parts))) if p in kept]
+        if path in kept_dirs:
+            clashes += [k for k in kept if k.startswith(path + "/")]
+        for k in clashes:
+            if k not in refused:
+                plan.local_changes.append(k)
+                refused.add(k)
 
-    for path, entry in current_index.entries.items():
-        target_info = target_tree_files.get(path)
-
-        # Check if file has local changes on disk
-        if is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns):
-            if target_info is None:
-                # Target deletes this file -> conflict
-                dirty_conflicts.append(path)
-            elif target_info[1] != entry.sha1:
-                # Target changes this file -> conflict
-                dirty_conflicts.append(path)
-
-    untracked_conflicts = sorted(set(untracked_conflicts))
-    dirty_conflicts = sorted(set(dirty_conflicts))
-    return untracked_conflicts, dirty_conflicts
+    for name in ("local_changes", "untracked", "untracked_removed", "untracked_dirs"):
+        setattr(plan, name, sorted(set(getattr(plan, name))))
+    return plan
 
 
-def _sync_worktree_and_index(
-    repo_root: Path,
-    current_index: Index,
-    target_tree_files: Dict[str, Tuple[int, str]],
-    force: bool,
-) -> Tuple[int, int]:
+def apply_checkout_plan(repo_root: Path, plan: CheckoutPlan, index: Index) -> Tuple[int, int]:
     """
-    Pre-flight checks, worktree update and index rebuild for checkout.
-    Runs inside update_index(): index.lock is held from the read of current_index until
-    the new index is written, so no other command can change the index in between.
+    Carry out a plan that has no refusals: removals first (so a file can become a
+    directory and vice versa), then writes; the index is updated in the same order.
     Returns (files_updated, files_removed).
     """
-    # 3. Pre-flight conflict check (DD Section 4.4)
+    files_removed = 0
+    for path in sorted(plan.removes, key=lambda p: p.count("/"), reverse=True):
+        if remove_worktree_path(repo_root, path):
+            files_removed += 1
+        index.remove(path)
+
+    for path, (mode, blob_sha) in sorted(plan.writes.items()):
+        _, blob_data = read_object(repo_root, blob_sha)
+        materialize_entry(repo_root, path, mode, blob_data)
+        # Index.add's file/directory rule drops a kept entry the target replaces (as git does)
+        index.add(IndexEntry.from_stat(path, blob_sha, (repo_root / path).lstat()))
+    return len(plan.writes), files_removed
+
+
+def _checkout_under_index_lock(
+    repo_root: Path,
+    index: Index,
+    head_tree: Dict[str, Tuple[int, str]],
+    target_tree: Dict[str, Tuple[int, str]],
+    force: bool,
+) -> Tuple[int, int]:
+    """Runs inside update_index(): index.lock is held from reading the index to writing it."""
     if not force:
         # Conflicted paths have no merged entry to compare against; like git, refuse
         # until they are resolved (add/rm) or the merge is aborted.
-        unmerged = current_index.unmerged_paths()
+        unmerged = index.unmerged_paths()
         if unmerged:
             needs_merge = "".join(f"{p}: needs merge\n" for p in unmerged)
             raise CheckoutConflictError(
                 f"error: you need to resolve your current index first\n{needs_merge}".rstrip("\n")
             )
-        untracked, dirty = check_checkout_conflicts(repo_root, current_index, target_tree_files)
-        if untracked:
-            files_str = "\n".join(f"\t{f}" for f in untracked)
-            msg = (
-                f"error: The following untracked working tree files would be overwritten by checkout:\n"
-                f"{files_str}\n"
-                f"Please move or remove them before you switch branches.\nAborting"
-            )
-            raise CheckoutConflictError(msg, untracked=untracked)
-        if dirty:
-            files_str = "\n".join(f"\t{f}" for f in dirty)
-            msg = (
-                f"error: Your local changes to the following files would be overwritten by checkout:\n"
-                f"{files_str}\n"
-                f"Please commit your changes or stash them before you switch branches.\nAborting"
-            )
-            raise CheckoutConflictError(msg, dirty=dirty)
 
-    # 4. Synchronize working tree files
-    files_removed = 0
-    files_updated = 0
-
-    # Delete tracked files not in target tree (all stages: with --force a conflicted
-    # path that the target does not have must go too, e.g. during merge --abort)
-    for path in sorted(current_index.all_paths()):
-        if path not in target_tree_files:
-            if remove_worktree_path(repo_root, path):
-                files_removed += 1
-
-    # Write / update target files
-    for path, (mode, blob_sha) in target_tree_files.items():
-        file_path = repo_root / path
-        existing_entry = current_index.entries.get(path)
-
-        # If not force and file is identical in current index and already exists on disk,
-        # preserve disk file so any local modifications are carried over cleanly
-        if not force and existing_entry and file_path.exists():
-            if existing_entry.sha1 == blob_sha and existing_entry.mode == mode:
-                continue
-            elif existing_entry.sha1 == blob_sha and existing_entry.mode != mode:
-                # Mode-only change
-                if mode == 0o100755:
-                    os.chmod(file_path, 0o755)
-                elif mode == 0o100644:
-                    os.chmod(file_path, 0o644)
-                files_updated += 1
-                continue
-
-        _, blob_data = read_object(repo_root, blob_sha)
-        materialize_entry(repo_root, path, mode, blob_data)
-        files_updated += 1
-
-    # 5. Rebuild binary index from target tree files with fresh stat
-    new_index = Index()
-    for path, (mode, blob_sha) in sorted(target_tree_files.items()):
-        file_path = repo_root / path
-        existing_entry = current_index.entries.get(path)
-        # If preserving an unchanged file that was carried over, preserve its existing index entry
-        if (
-            not force
-            and existing_entry
-            and existing_entry.sha1 == blob_sha
-            and existing_entry.mode == mode
-            and file_path.exists()
-        ):
-            new_index.add(existing_entry)
-        else:
-            stat_res = file_path.lstat()
-            entry = IndexEntry.from_stat(path, blob_sha, stat_res)
-            new_index.add(entry)
-
-    current_index.replace_with(new_index)
-    return files_updated, files_removed
+    plan = plan_checkout(repo_root, index, head_tree, target_tree, force)
+    message = plan.refusal_message()
+    if message:
+        raise CheckoutConflictError(
+            message,
+            untracked=plan.untracked + plan.untracked_removed + plan.untracked_dirs,
+            dirty=plan.local_changes,
+        )
+    return apply_checkout_plan(repo_root, plan, index)
 
 
 def checkout(
@@ -204,11 +307,11 @@ def checkout(
 
     Steps:
       1. Target resolution (branch name, commit SHA, or new branch).
-      2. Tree flattening of target commit.
-      3. Pre-flight conflict check (DD Section 4.4).
-      4. Working tree synchronization (delete missing, write/chmod target).
-      5. Rebuild binary index from target tree + fresh stat.
-      6. Atomic update of .pygit/HEAD (and ref if -b).
+      2. Flatten the HEAD tree and the target tree.
+      3. Under index.lock: plan every path (plan_checkout), refuse before any write if
+         local work would be lost (DD Section 4.4), else apply the plan to the
+         worktree and the index.
+      4. Atomic update of .pygit/HEAD (and ref if -b).
     """
     current_branch, current_commit = get_head(repo_root)
 
@@ -275,13 +378,19 @@ def checkout(
     commit_obj = parse_commit(commit_data)
     target_tree_sha = commit_obj.tree_sha
 
-    # 2. Flatten target tree
+    # 2. Flatten the trees of HEAD (empty on an unborn branch) and of the target
     target_tree_files = flatten_tree(repo_root, target_tree_sha)
+    head_tree_files: Dict[str, Tuple[int, str]] = {}
+    if current_commit is not None:
+        _, head_data = read_object(repo_root, current_commit)
+        head_tree_files = flatten_tree(repo_root, parse_commit(head_data).tree_sha)
 
-    # 3-5. Pre-flight checks, worktree update and index rebuild, all under index.lock
+    # 3-5. Plan, refuse or apply (worktree + index), all under index.lock
     files_updated, files_removed = update_index(
         repo_root,
-        lambda index: _sync_worktree_and_index(repo_root, index, target_tree_files, force),
+        lambda index: _checkout_under_index_lock(
+            repo_root, index, head_tree_files, target_tree_files, force
+        ),
     )
 
     # 6. Atomic HEAD update

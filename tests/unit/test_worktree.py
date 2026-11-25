@@ -140,6 +140,28 @@ def test_materialize_creates_missing_parent_directories(tmp_path: Path):
     assert (tmp_path / "a" / "b" / "c.txt").read_bytes() == b"x\n"
 
 
+@pytest.mark.parametrize("parent_kind", ["file", "symlink_to_dir"])
+def test_materialize_replaces_a_file_or_symlink_where_a_parent_directory_must_be(
+    tmp_path: Path, parent_kind: str
+):
+    """Writing a/b when 'a' is a file or a symlink: 'a' becomes a real directory, and
+    nothing is ever written through the symlink into the directory it points to."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    if parent_kind == "file":
+        (repo / "a").write_bytes(b"old file\n")
+    else:
+        os.symlink(outside, repo / "a")
+
+    materialize_entry(repo, "a/b", MODE_REGULAR, b"new\n")
+
+    assert not (repo / "a").is_symlink() and (repo / "a").is_dir()
+    assert (repo / "a" / "b").read_bytes() == b"new\n"
+    assert list(outside.iterdir()) == []
+
+
 def test_materialize_does_not_modify_a_hard_linked_copy(tmp_path: Path):
     """Replacing (unlink + create) instead of overwriting in place keeps other links intact."""
     other = tmp_path / "other.txt"
