@@ -166,6 +166,16 @@ class Index:
         """Sorted paths that are in conflict (have stage 1-3 entries)."""
         return sorted({path for (path, stage) in self._entries if stage > 0})
 
+    def staged_changes(self, tree: Dict[str, Tuple[int, str]]) -> List[str]:
+        """
+        Sorted paths whose merged entry differs from a flattened tree (path -> (mode, sha)),
+        like `git diff --cached --name-only <tree>`: staged edits and mode changes, staged
+        new files (not in the tree) and staged deletions (not in the index).
+        Only stage 0 is compared; a conflicted path counts as missing from the index.
+        """
+        staged = {path: (entry.mode, entry.sha1) for path, entry in self.entries.items()}
+        return sorted(p for p in set(staged) | set(tree) if staged.get(p) != tree.get(p))
+
     def add(self, entry: IndexEntry) -> None:
         """
         Add or replace an entry, keeping the index a valid tree:

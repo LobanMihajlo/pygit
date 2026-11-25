@@ -71,8 +71,6 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
 
 ## Known open issues (review of 2026-11-23; remove entries as they are fixed)
 
-- merge ignores staged changes (index ≠ HEAD) and folds unrelated staged changes into the merge
-  commit.
 - `merge --abort` uses `checkout(force=True)` and wipes unrelated local edits.
 - pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
 - Fast-forward reuses `merge_trees` and ignores its result (file→dir leaves stage-2 entries).

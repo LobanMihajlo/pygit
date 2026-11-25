@@ -12,6 +12,7 @@ from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError
 from pygit.core.commands.base import BaseCommand
 from pygit.core.merge import (
     NoMergeToAbortError,
+    StagedChangesError,
     UnresolvedMergeError,
     WorkingTreeCollisionError,
     abort_merge,
@@ -100,6 +101,9 @@ class MergeCommand(BaseCommand):
         except UnresolvedMergeError as e:
             print(str(e), file=sys.stderr)
             return 128
+        except StagedChangesError as e:
+            print(str(e), file=sys.stderr)
+            return 2  # git: the merge strategy refused before touching anything
         except NoMergeBaseError:
             print("fatal: refusing to merge unrelated histories", file=sys.stderr)
             return 1

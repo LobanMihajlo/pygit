@@ -46,6 +46,20 @@ class NoMergeToAbortError(MergeError):
     pass
 
 
+class StagedChangesError(MergeError):
+    """
+    Raised when the index differs from HEAD before a 3-way merge. The merge result is
+    built in the index, so staged changes would be folded into the merge commit.
+    """
+
+    def __init__(self, paths: List[str]):
+        self.paths = paths
+        super().__init__(
+            "error: Your local changes to the following files would be overwritten by merge:\n  "
+            + " ".join(paths)
+        )
+
+
 class WorkingTreeCollisionError(MergeError):
     """Raised when untracked or locally modified working tree files would be overwritten by merge."""
 
@@ -472,7 +486,14 @@ def merge(
             merge_base=merge_base,
         )
 
-    # Case 3: True 3-way merge
+    # Case 3: True 3-way merge. Its result is built in the index, so the index must equal
+    # HEAD: a staged change would otherwise end up in the merge commit unreviewed (or be
+    # overwritten by the merge). Unstaged worktree changes are checked per merged path
+    # in merge_trees. Already-up-to-date and fast-forward allow staged changes, like git.
+    staged = index.staged_changes(flatten_tree(repo_root, ours_tree_sha))
+    if staged:
+        raise StagedChangesError(staged)
+
     res = merge_trees(
         repo_root=repo_root,
         base_tree_sha=base_tree_sha,

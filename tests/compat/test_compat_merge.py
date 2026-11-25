@@ -3,6 +3,7 @@ Native Git compatibility cross-validation for merge-base / Lowest Common Ancesto
 Implements Design Document Section 5.2, 6.2, and Section 7 (M5).
 """
 
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -592,3 +593,147 @@ def test_abort_removes_conflicted_file_that_head_does_not_have(compat_repo: Path
 
     assert not (compat_repo / "gone.txt").exists()
     assert _git_out(compat_repo, "status", "--porcelain") == ""
+
+
+# ---------------------------------------------------------------------------
+# Merge preconditions: the index must equal HEAD before a 3-way merge (bug 4).
+# git builds the merge result in the index, so it refuses when anything is staged;
+# unstaged edits are allowed unless the merge touches that path.
+# Oracle: git merge on a byte-for-byte copy of the same repository.
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def diverged(compat_repo: Path) -> Path:
+    """base: a.txt, b.txt. feature changes b.txt; main adds c.txt. A 3-way merge is clean."""
+    (compat_repo / "a.txt").write_text("a\n")
+    (compat_repo / "b.txt").write_text("b\n")
+    _git_commit_all(compat_repo, "base")
+    _git_out(compat_repo, "checkout", "-q", "-b", "feature")
+    (compat_repo / "b.txt").write_text("b theirs\n")
+    _git_commit_all(compat_repo, "feature")
+    _git_out(compat_repo, "checkout", "-q", "main")
+    (compat_repo / "c.txt").write_text("c\n")
+    _git_commit_all(compat_repo, "main")
+    return compat_repo
+
+
+def _stage_edit(repo: Path) -> None:
+    (repo / "a.txt").write_text("a staged\n")
+    _git_out(repo, "add", "a.txt")
+
+
+def _stage_new_file(repo: Path) -> None:
+    (repo / "n.txt").write_text("new\n")
+    _git_out(repo, "add", "n.txt")
+
+
+def _stage_deletion(repo: Path) -> None:
+    _git_out(repo, "rm", "-q", "a.txt")
+
+
+def _stage_mode_change(repo: Path) -> None:
+    (repo / "a.txt").chmod(0o755)
+    _git_out(repo, "add", "a.txt")
+
+
+def _stage_edit_of_merged_path(repo: Path) -> None:
+    (repo / "b.txt").write_text("b mine\n")  # the merge would overwrite this staged edit
+    _git_out(repo, "add", "b.txt")
+
+
+def _stage_then_restore(repo: Path) -> None:
+    _stage_edit(repo)
+    (repo / "a.txt").write_text("a\n")
+    _git_out(repo, "add", "a.txt")  # index == HEAD again
+
+
+def _edit_without_staging(repo: Path) -> None:
+    (repo / "a.txt").write_text("a unstaged\n")
+
+
+def _content_or_none(path: Path):
+    return path.read_bytes() if path.exists() else None
+
+
+@pytest.mark.parametrize(
+    ("local_change", "git_refuses"),
+    [
+        (_stage_edit, True),
+        (_stage_new_file, True),
+        (_stage_deletion, True),
+        (_stage_mode_change, True),
+        (_stage_edit_of_merged_path, True),
+        (_stage_then_restore, False),
+        (_edit_without_staging, False),
+    ],
+    ids=lambda v: v.__name__.lstrip("_") if callable(v) else None,
+)
+def test_merge_requires_index_to_match_head(diverged: Path, tmp_path: Path, git_listing, local_change, git_refuses):
+    """
+    Bug 4: pygit built the merge commit from the whole index, so an unrelated staged
+    change was silently committed as part of the merge (and a staged edit of a merged
+    path was overwritten). git refuses (exit 2) as soon as the index differs from HEAD,
+    in content, mode or presence, and changes nothing. Edits that are not staged are
+    carried over.
+    """
+    local_change(diverged)
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(diverged, git_copy, symlinks=True)
+    head_before = _git_out(diverged, "rev-parse", "HEAD")
+
+    pygit_rc = main(["merge", "feature", "-m", "merge"])
+    git_rc = subprocess.run(
+        ["git", "merge", "feature", "-m", "merge"], cwd=git_copy, capture_output=True
+    ).returncode
+
+    assert git_rc == (2 if git_refuses else 0)  # the scenario still means what it says
+    assert pygit_rc == git_rc
+    if git_refuses:
+        assert _git_out(diverged, "rev-parse", "HEAD") == head_before
+    else:
+        assert _git_out(diverged, "rev-parse", "HEAD^{tree}", "HEAD^@") == _git_out(
+            git_copy, "rev-parse", "HEAD^{tree}", "HEAD^@"
+        )
+    assert git_listing.staged(diverged) == git_listing.staged(git_copy)
+    assert _git_out(diverged, "status", "--porcelain") == _git_out(git_copy, "status", "--porcelain")
+    assert _content_or_none(diverged / "a.txt") == _content_or_none(git_copy / "a.txt")
+    assert not (diverged / ".pygit" / "MERGE_HEAD").exists()
+
+
+def test_merge_refusal_lists_every_staged_path(diverged: Path, capsys):
+    """git's message: sorted paths on one line, separated by spaces."""
+    _stage_new_file(diverged)
+    _stage_edit(diverged)
+    capsys.readouterr()
+
+    assert main(["merge", "feature"]) == 2
+
+    assert capsys.readouterr().err == (
+        "error: Your local changes to the following files would be overwritten by merge:\n"
+        "  a.txt n.txt\n"
+    )
+
+
+@pytest.mark.parametrize("merged", ["older", "newer"], ids=["already_up_to_date", "fast_forward"])
+def test_merge_without_a_merge_commit_keeps_staged_changes(compat_repo: Path, git_listing, merged: str):
+    """
+    No merge commit is built, so git allows staged changes here and carries them over:
+    'Already up to date.' (HEAD stays), or a fast-forward that does not touch the
+    staged path (HEAD moves to the merged commit).
+    """
+    (compat_repo / "a.txt").write_text("a\n")
+    _git_commit_all(compat_repo, "older")
+    _git_out(compat_repo, "branch", "older")
+    (compat_repo / "b.txt").write_text("b\n")
+    _git_commit_all(compat_repo, "newer")
+    _git_out(compat_repo, "branch", "newer")
+    if merged == "newer":
+        _git_out(compat_repo, "reset", "-q", "--hard", "older")  # main is behind: fast-forward
+    _stage_new_file(compat_repo)
+
+    assert main(["merge", merged]) == 0
+
+    assert _git_out(compat_repo, "rev-parse", "HEAD") == _git_out(compat_repo, "rev-parse", "newer")
+    assert git_listing.staged(compat_repo) == git_listing.tree(compat_repo, "HEAD") + [
+        git_listing.worktree_file(compat_repo, "n.txt")
+    ]
