@@ -6,7 +6,7 @@ Validates end-to-end command invocations through main(argv) for diff, checkout, 
 from pathlib import Path
 import pytest
 
-from pygit.cli import main
+from pygit.cli import build_parser, main
 from pygit.core.commands.add import AddCommand, AddOptions
 from pygit.core.commands.branch import BranchOptions
 from pygit.core.commands.checkout import CheckoutOptions
@@ -203,6 +203,29 @@ def test_branch_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixture
     capsys.readouterr()
     assert main(["branch", "-D", "topic3"]) == 0
     assert "Deleted branch topic3" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["merge", "feat"], MergeOptions(branch="feat")),
+        (["merge", "-m", "msg", "feat"], MergeOptions(branch="feat", message="msg")),
+        (["merge", "--message", "msg", "feat"], MergeOptions(branch="feat", message="msg")),
+        (["merge", "--abort"], MergeOptions(abort=True)),
+        (["merge"], MergeOptions()),
+    ],
+    ids=["branch", "short_message", "long_message", "abort", "bare"],
+)
+def test_merge_options_from_cli_forms(argv: list, expected: MergeOptions):
+    """Every advertised form of 'merge' parses into the typed options the command runs with."""
+    assert MergeOptions.from_namespace(build_parser().parse_args(argv)) == expected
+
+
+def test_merge_abort_with_a_branch_is_a_usage_error(repo: Path, capsys: pytest.CaptureFixture):
+    """Like git: --abort takes no arguments (exit 129), and nothing is merged or aborted."""
+    capsys.readouterr()
+    assert main(["merge", "--abort", "feat"]) == 129
+    assert capsys.readouterr().err == "fatal: --abort expects no arguments\n"
 
 
 def test_typed_options_direct_construction():

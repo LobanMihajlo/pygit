@@ -90,7 +90,9 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
 - pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
 - `algo/graph.py` does I/O and imports core/storage (DD 2.3 violation).
 - `resolve_ref` reads any file under `.pygit/`; `log` on a non-commit exits 0 silently.
-- No fault-injection tests for merge; merge3 property tests only hit the early-return fast paths.
+- merge3 property tests only hit the early-return fast paths.
+- `traverse_commits` (used by `log`) still treats an unreadable commit as the end of history;
+  `load_commit_graph` (merge) raises instead.
 - merge3 does not shape conflict hunks like git's xdiff (moving lines both sides share out of the
   markers, re-joining conflicts <= 3 lines apart): add/add of similar files differs
   (excluded from the merge differential test until fixed).

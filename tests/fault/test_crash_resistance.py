@@ -512,3 +512,58 @@ merge.create_commit = die
         assert git_listing.staged(repo) == git_listing.tree(repo, "main")
     assert git_listing.status(repo) == ""
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+
+
+@pytest.mark.parametrize("committed_by", ["merge", "commit"])
+def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merge_template, git_listing, committed_by: str
+):
+    """
+    DD Sections 2.4 and 4.4: the merge commit is in the history (the ref moved), then
+    the process dies before MERGE_HEAD/MERGE_MSG are removed. The order is git's: the
+    reverse would risk losing the second parent silently. The leftover is visible: a new
+    `merge` refuses, and the next commit would get a second parent again. The
+    documented recovery, `merge --abort`, only clears the merge state (the index equals
+    HEAD), so the next commit has one parent.
+
+    committed_by: the clean merge commits itself, or `commit` finishes an interrupted
+    merge (state left by a crash just before the merge's own commit).
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    merge_template(repo)
+    main_sha = get_head(repo)[1]
+    feat_sha = (repo / ".pygit" / "refs" / "heads" / "feat").read_text().strip()
+    die_at = "os._exit(137)"
+
+    if committed_by == "merge":
+        patch = f"import pygit.core.merge as m\nm.clear_merge_state = lambda *a, **k: {die_at}\n"
+        assert _run_pygit_until(repo, patch, ["merge", "feat"]) == 137
+    else:
+        patch = f"import pygit.core.merge as m\nm.create_commit = lambda *a, **k: {die_at}\n"
+        assert _run_pygit_until(repo, patch, ["merge", "feat"]) == 137
+        patch = f"import pygit.core.commit as c\nc.clear_merge_state = lambda *a, **k: {die_at}\n"
+        args = ["commit", "--author", "A <a@example.com>", "--date", "1700000300 +0000"]
+        assert _run_pygit_until(repo, patch, args) == 137
+
+    git = ["git", f"--git-dir={repo / '.pygit'}"]
+    head_sha = get_head(repo)[1]
+    parents = subprocess.run([*git, "rev-parse", "HEAD^@"], capture_output=True, text=True, check=True).stdout
+    assert parents.split() == [main_sha, feat_sha]  # the merge commit is in the history
+    assert (repo / ".pygit" / "MERGE_HEAD").read_text() == f"{feat_sha}\n"  # ...and the state survived
+    assert _pygit(repo, "merge", "feat").returncode == 128  # "Merging is not possible ..."
+    assert run_git_fsck(repo).returncode == 0
+
+    assert _pygit(repo, "merge", "--abort").returncode == 0
+    assert get_head(repo)[1] == head_sha
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+    assert not (repo / ".pygit" / "MERGE_MSG").exists()
+    assert git_listing.status(repo) == ""
+
+    (repo / "later.txt").write_text("later\n")
+    assert _pygit(repo, "add", "later.txt").returncode == 0
+    assert _pygit(repo, "commit", "-m", "later", "--author", "A <a@example.com>",
+                  "--date", "1700000400 +0000").returncode == 0
+    later_parents = subprocess.run([*git, "rev-parse", "HEAD^@"], capture_output=True, text=True, check=True).stdout
+    assert later_parents.split() == [head_sha]

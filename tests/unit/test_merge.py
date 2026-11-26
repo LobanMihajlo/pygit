@@ -16,6 +16,7 @@ from pygit.core.commands.merge import MergeCommand, MergeOptions
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index
 from pygit.core.merge import (
+    MergeStatus,
     merge,
 )
 from pygit.core.refs import get_head, update_head
@@ -297,9 +298,9 @@ def test_merge_not_in_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caps
 
 
 def test_merge_no_args(repo: Path, capsys):
-    """Running merge without branch argument and without --abort returns 1."""
+    """Running merge without branch argument and without --abort fails with 128, like git."""
     code = MergeCommand.run(MergeOptions(branch=""))
-    assert code == 1
+    assert code == 128
     err = capsys.readouterr().err
     assert "fatal: No commit specified to merge." in err
 
@@ -361,7 +362,7 @@ def test_merge_fast_forward(repo: Path, capsys):
 
     # Perform fast-forward merge via core API and CLI
     res = merge(repo, "feature")
-    assert res.status == "FAST_FORWARD"
+    assert res.status == MergeStatus.FAST_FORWARD
     assert res.head_sha == c2
 
     # CLI verification

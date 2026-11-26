@@ -164,6 +164,9 @@ def load_commit_graph(repo_root: Path, start_shas: Iterable[str]) -> Dict[str, L
     """
     Build an in-memory commit DAG mapping commit_sha -> list of parent_shas
     by iteratively reading commit objects from repo_root object storage.
+
+    An unreadable commit, or a "parent" that is not a commit, is an error: treating it
+    as a root would silently change the merge base (and so the merge result).
     """
     graph: Dict[str, List[str]] = {}
     visited: Set[str] = set()
@@ -175,15 +178,9 @@ def load_commit_graph(repo_root: Path, start_shas: Iterable[str]) -> Dict[str, L
             continue
         visited.add(curr_sha)
 
-        try:
-            obj_type, payload = read_object(repo_root, curr_sha)
-        except Exception:
-            graph[curr_sha] = []
-            continue
-
+        obj_type, payload = read_object(repo_root, curr_sha)
         if obj_type != "commit":
-            graph[curr_sha] = []
-            continue
+            raise GraphError(f"object {curr_sha} is a {obj_type}, not a commit")
 
         commit = parse_commit(payload)
         graph[curr_sha] = list(commit.parent_shas)

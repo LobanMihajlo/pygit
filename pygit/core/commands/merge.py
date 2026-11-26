@@ -12,6 +12,7 @@ from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError
 from pygit.core.commands.base import BaseCommand
 from pygit.core.merge import (
     AbortBlockedError,
+    MergeStatus,
     NoMergeToAbortError,
     StagedChangesError,
     UnresolvedMergeError,
@@ -81,6 +82,9 @@ class MergeCommand(BaseCommand):
 
         # 1. Handle --abort
         if options.abort:
+            if options.branch:
+                print("fatal: --abort expects no arguments", file=sys.stderr)
+                return 129  # git: a usage error
             try:
                 abort_merge(repo_root)
                 return 0
@@ -97,7 +101,7 @@ class MergeCommand(BaseCommand):
         # 2. Validate branch argument
         if not options.branch:
             print("fatal: No commit specified to merge.", file=sys.stderr)
-            return 1
+            return 128  # git exits 128 here too (it would look for a remote; pygit has none)
 
         # 3. Execute merge orchestration
         try:
@@ -127,16 +131,16 @@ class MergeCommand(BaseCommand):
         for msg in result.messages:
             print(msg)
 
-        if result.status == "ALREADY_UP_TO_DATE":
+        if result.status == MergeStatus.ALREADY_UP_TO_DATE:
             print("Already up to date.")
             return 0
-        elif result.status == "FAST_FORWARD":
+        elif result.status == MergeStatus.FAST_FORWARD:
             print(f"Updating {result.old_head_sha[:7]}..{result.head_sha[:7]}")
             print("Fast-forward")
             return 0
-        elif result.status == "CLEAN":
+        elif result.status == MergeStatus.CLEAN:
             print("Merge made by the '3way' strategy.")
             return 0
-        elif result.status == "CONFLICT":
+        elif result.status == MergeStatus.CONFLICT:
             return 1
         return 0

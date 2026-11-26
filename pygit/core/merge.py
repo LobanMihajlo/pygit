@@ -427,10 +427,18 @@ def _apply_tree_merge(
             index.add(IndexEntry.for_conflict(path, sha, mode, stage=stage))
 
 
+class MergeStatus(StrEnum):
+    """How a merge ended."""
+    ALREADY_UP_TO_DATE = "already up to date"  # the target is already in HEAD's history
+    FAST_FORWARD = "fast-forward"  # HEAD moved to the target, no merge commit
+    CLEAN = "clean"  # a merge commit was created
+    CONFLICT = "conflict"  # conflicts recorded; MERGE_HEAD left for commit or --abort
+
+
 @dataclass(frozen=True)
 class MergeResult:
     """High-level result of a branch or commit merge operation."""
-    status: str  # "ALREADY_UP_TO_DATE", "FAST_FORWARD", "CLEAN", "CONFLICT"
+    status: MergeStatus
     head_sha: str
     target_sha: str
     merge_base: str
@@ -523,7 +531,7 @@ def merge(
     # Case 1: Already up to date
     if merge_base == target_sha:
         return MergeResult(
-            status="ALREADY_UP_TO_DATE",
+            status=MergeStatus.ALREADY_UP_TO_DATE,
             head_sha=head_sha,
             target_sha=target_sha,
             merge_base=merge_base,
@@ -542,7 +550,7 @@ def merge(
         update_index(repo_root, lambda index: _fast_forward_worktree(repo_root, index, head_tree, target_tree))
         update_head(repo_root, target_sha, expected_old_sha=head_sha)
         return MergeResult(
-            status="FAST_FORWARD",
+            status=MergeStatus.FAST_FORWARD,
             head_sha=target_sha,
             old_head_sha=head_sha,
             target_sha=target_sha,
@@ -572,7 +580,7 @@ def merge(
         # MERGE_HEAD and MERGE_MSG are written: `commit` finishes the merge once the
         # conflicts are resolved, `merge --abort` undoes it.
         return MergeResult(
-            status="CONFLICT",
+            status=MergeStatus.CONFLICT,
             head_sha=head_sha,
             target_sha=target_sha,
             merge_base=merge_base,
@@ -590,7 +598,7 @@ def merge(
     # The merge is in the history now; the merge state goes last, as in commit (DD 2.4)
     clear_merge_state(repo_root)
     return MergeResult(
-        status="CLEAN",
+        status=MergeStatus.CLEAN,
         head_sha=commit_sha,
         old_head_sha=head_sha,
         target_sha=target_sha,

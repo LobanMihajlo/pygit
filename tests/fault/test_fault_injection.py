@@ -531,3 +531,94 @@ def test_systematic_checkout_fault_injection(
         assert get_head(run_dir)[0] == "feat", where
         assert git_listing.staged(run_dir) == feat_tree, where
         assert git_listing.status(run_dir) == "", where
+
+
+def test_systematic_merge_fault_injection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merge_template, git_listing
+):
+    """
+    DD Sections 4.4 and 6.1: fail each of the K I/O calls of a clean 3-way merge in turn.
+    After every failure: merge reports it; no lock is left; fsck passes; and the
+    repository is in one of the states DD 4.4 describes, whose documented recovery then
+    leaves HEAD's tree in the index and a clean worktree:
+      before    - failed before MERGE_HEAD was written: nothing changed
+      worktree  - MERGE_HEAD written, the index still HEAD's: `checkout --force`; a file
+                  the merge was adding may be left behind as untracked (checkout --force
+                  never deletes untracked files, in git either)
+      merged    - the index holds the merge result, HEAD not moved: `merge --abort`
+      committed - HEAD is the merge commit, MERGE_HEAD not yet removed: `merge --abort`
+    Every one of the four states must occur, so no window goes untested.
+    """
+    from pygit.cli import main
+
+    template = tmp_path / "template"
+    template.mkdir()
+    monkeypatch.chdir(template)
+    merge_template(template)
+    main_sha = get_head(template)[1]
+    feat_sha = (template / ".pygit" / "refs" / "heads" / "feat").read_text().strip()
+    main_tree = git_listing.tree(template, "main")
+    added_by_feat = {line.split("\t")[1] for line in git_listing.tree(template, "feat")} - {
+        line.split("\t")[1] for line in main_tree
+    }
+
+    trace_dir = tmp_path / "trace"
+    shutil.copytree(template, trace_dir, symlinks=True)
+    monkeypatch.chdir(trace_dir)
+    with SyscallFaultInjector(trace_dir, track_reads=True) as tracer:
+        assert main(["merge", "feat"]) == 0
+    K = tracer.call_count
+    root = str(trace_dir.resolve())
+    written = {path[len(root) + 1:] for op, path, _ in tracer.calls if op == "write"}
+    assert {"b.txt", "n.txt"} <= written  # worktree writes are injection points too
+
+    seen = set()
+    for fail_i in range(1, K + 1):
+        run_dir = tmp_path / f"run_merge_fail_{fail_i}"
+        shutil.copytree(template, run_dir, symlinks=True)
+        monkeypatch.chdir(run_dir)
+
+        with SyscallFaultInjector(run_dir, fail_on_count=fail_i, track_reads=True) as injector:
+            rc = main(["merge", "feat"])
+        where = f"failure #{fail_i} {tracer.calls[fail_i - 1][:2]}"
+
+        assert injector.fault_injected, where
+        assert rc != 0, f"{where}: an I/O failure was reported as success"
+        assert list((run_dir / ".pygit").glob("**/*.lock")) == [], where
+        assert list((run_dir / ".pygit").glob("tmp_*")) == [], where  # atomic_write cleans up
+        fsck = run_git_fsck(run_dir)
+        assert fsck.returncode == 0, f"{where}: {fsck.stderr}"
+
+        head_sha = get_head(run_dir)[1]
+        merging = (run_dir / ".pygit" / "MERGE_HEAD").exists()
+        if not merging:
+            seen.add("before")
+            assert head_sha == main_sha, where
+            assert git_listing.staged(run_dir) == main_tree, where
+            assert git_listing.status(run_dir) == "", where
+            continue
+        assert (run_dir / ".pygit" / "MERGE_HEAD").read_text() == f"{feat_sha}\n", where
+        if head_sha != main_sha:
+            state = "committed"
+            parents = subprocess.run(
+                ["git", f"--git-dir={run_dir / '.pygit'}", "rev-parse", "HEAD^@"],
+                capture_output=True, text=True, check=True,
+            ).stdout.split()
+            assert parents == [main_sha, feat_sha], where
+            assert main(["merge", "--abort"]) == 0, where
+        elif git_listing.staged(run_dir) == main_tree:
+            state = "worktree"
+            assert main(["checkout", "--force", "main"]) == 0, where
+        else:
+            state = "merged"
+            assert main(["merge", "--abort"]) == 0, where
+        seen.add(state)
+
+        assert get_head(run_dir)[1] == head_sha, f"{where} ({state}): recovery moved HEAD"
+        assert git_listing.staged(run_dir) == git_listing.tree(run_dir, "HEAD"), f"{where} ({state})"
+        leftovers = {f"?? {p}" for p in added_by_feat} if state == "worktree" else set()
+        assert set(git_listing.status(run_dir).splitlines()) <= leftovers, f"{where} ({state})"
+        assert not (run_dir / ".pygit" / "MERGE_HEAD").exists(), f"{where} ({state})"
+        assert not (run_dir / ".pygit" / "MERGE_MSG").exists(), f"{where} ({state})"
+
+    assert seen == {"before", "worktree", "merged", "committed"}, seen
