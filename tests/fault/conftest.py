@@ -53,3 +53,40 @@ def make_checkout_template(repo: Path) -> None:
 def checkout_template():
     """Builds the main -> feat checkout scenario in a given (current) directory."""
     return make_checkout_template
+
+
+def make_merge_template(repo: Path) -> None:
+    """
+    main and feat both moved on from base, so `merge feat` is a clean 3-way merge whose
+    worktree update writes two files: b.txt (changed by feat) and n.txt (added by feat).
+    main changed only a.txt. The merge commit's identity comes from .pygit/config.
+    """
+    from pygit.cli import main
+
+    author = ["--author", "A <a@example.com>"]
+    assert main(["init"]) == 0
+    (repo / ".pygit" / "info").mkdir(exist_ok=True)
+    (repo / ".pygit" / "info" / "exclude").write_text(".pygit/\n")  # for git status
+    with open(repo / ".pygit" / "config", "a") as config:
+        config.write("[user]\nname = A\nemail = a@example.com\n")
+    (repo / "a.txt").write_text("a1\n")
+    (repo / "b.txt").write_text("b1\n")
+    assert main(["add", "."]) == 0
+    assert main(["commit", "-m", "base", *author, "--date", "1700000000 +0000"]) == 0
+
+    assert main(["checkout", "-b", "feat"]) == 0
+    (repo / "b.txt").write_text("b2\n")
+    (repo / "n.txt").write_text("new\n")
+    assert main(["add", "."]) == 0
+    assert main(["commit", "-m", "feat", *author, "--date", "1700000100 +0000"]) == 0
+
+    assert main(["checkout", "main"]) == 0
+    (repo / "a.txt").write_text("a2\n")
+    assert main(["add", "a.txt"]) == 0
+    assert main(["commit", "-m", "main", *author, "--date", "1700000200 +0000"]) == 0
+
+
+@pytest.fixture
+def merge_template():
+    """Builds the clean main + feat 3-way merge scenario in a given (current) directory."""
+    return make_merge_template

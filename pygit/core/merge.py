@@ -8,6 +8,12 @@ Tree-level 3-way merge (DD Section 5.3 & Section 7 M5), structured like git's me
 2. merge() moves the worktree and the index from HEAD's tree to the merged tree with
    checkout's two-tree rules (refusing before any write if local work would be lost),
    records the conflict stages, then commits or leaves MERGE_HEAD.
+3. abort_merge() is git's `reset --merge`: only the paths the merge changed go back to
+   HEAD; other local edits survive.
+
+Order of writes in a 3-way merge (DD Section 4.4): all checks and refusals first, then
+MERGE_HEAD/MERGE_MSG, then worktree and index. An interrupted merge therefore always
+leaves MERGE_HEAD behind, so it is recognisable and can be aborted or committed.
 """
 
 from dataclasses import dataclass, field, replace
@@ -20,7 +26,7 @@ from pygit.algo.graph import (
     load_commit_graph,
 )
 from pygit.algo.merge import merge3
-from pygit.core.checkout import Version, apply_checkout_plan, checkout, plan_checkout
+from pygit.core.checkout import CheckoutPlan, Version, apply_checkout_plan, plan_checkout
 from pygit.core.commit import (
     create_commit,
     parse_commit,
@@ -31,8 +37,11 @@ from pygit.core.refs import (
     clear_merge_state,
     get_head,
     resolve_commit,
+    resolve_identity,
     update_head,
+    write_merge_state,
 )
+from pygit.core.worktree import is_modified
 from pygit.core.tree import flatten_tree, write_tree
 from pygit.storage.objects import read_object, write_object
 
@@ -55,6 +64,20 @@ class UnresolvedMergeError(MergeError):
 class NoMergeToAbortError(MergeError):
     """Raised when attempting to abort a merge when no MERGE_HEAD exists."""
     pass
+
+
+class AbortBlockedError(MergeError):
+    """
+    Raised when `merge --abort` would lose work: a path the merge changed (merged
+    cleanly, stage 0) also has unstaged edits in the worktree. Nothing is changed.
+    """
+
+    def __init__(self, path: str):
+        self.path = path
+        super().__init__(
+            f"error: Entry '{path}' not uptodate. Cannot merge.\n"
+            "fatal: Could not reset index file to revision 'HEAD'."
+        )
 
 
 class StagedChangesError(MergeError):
@@ -342,19 +365,19 @@ def merge_trees(
     return TreeMerge(tree, conflicts, messages)
 
 
-def _update_worktree(
+def _plan_worktree_update(
     repo_root: Path,
     index: Index,
     head_tree: Dict[str, Tuple[int, str]],
     merged_tree: Dict[str, Tuple[int, str]],
     fast_forward: bool,
-) -> None:
+) -> CheckoutPlan:
     """
-    Move the worktree and the index from HEAD's tree to the merged tree with checkout's
-    two-tree rules, as git does (a merge's worktree update is a checkout of its result):
-    paths the merge does not change keep your local edits; a change that would overwrite
-    local work or untracked files refuses before anything is written.
-    Runs inside update_index().
+    Plan moving the worktree and the index from HEAD's tree to the merged tree with
+    checkout's two-tree rules, as git does (a merge's worktree update is a checkout of
+    its result): paths the merge does not change keep your local edits; a change that
+    would overwrite local work or untracked files refuses here, before anything is
+    written. Runs inside update_index(); the caller applies the plan.
     """
     if index.has_conflicts():
         raise UnresolvedMergeError()
@@ -362,11 +385,29 @@ def _update_worktree(
     message = plan.refusal_message("merge")
     if message:
         raise WorkingTreeCollisionError(message, fast_forward)
+    return plan
+
+
+def _fast_forward_worktree(
+    repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, str]], target_tree: Dict[str, Tuple[int, str]]
+) -> None:
+    """Runs inside update_index(): a fast-forward is a switch to the target tree."""
+    plan = _plan_worktree_update(repo_root, index, head_tree, target_tree, fast_forward=True)
     apply_checkout_plan(repo_root, plan, index)
 
 
-def _apply_tree_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, str]], result: TreeMerge) -> None:
-    """Runs inside update_index(): check the index, update worktree + index, record conflicts."""
+def _apply_tree_merge(
+    repo_root: Path,
+    index: Index,
+    head_tree: Dict[str, Tuple[int, str]],
+    result: TreeMerge,
+    target_sha: str,
+    merge_msg: str,
+) -> None:
+    """
+    Runs inside update_index(): check the index, refuse or plan the worktree update,
+    mark the merge as in progress, then update worktree + index and record conflicts.
+    """
     if index.has_conflicts():
         raise UnresolvedMergeError()
     # The merge commit is built from the index, so it must equal HEAD: a staged change
@@ -374,7 +415,12 @@ def _apply_tree_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[
     staged = index.staged_changes(head_tree)
     if staged:
         raise StagedChangesError(staged)
-    _update_worktree(repo_root, index, head_tree, result.tree, fast_forward=False)
+    plan = _plan_worktree_update(repo_root, index, head_tree, result.tree, fast_forward=False)
+
+    # Every check passed. MERGE_HEAD goes in before the first worktree write, so a merge
+    # interrupted from here on is always recognisable as one (and can be aborted).
+    write_merge_state(repo_root, target_sha, merge_msg)
+    apply_checkout_plan(repo_root, plan, index)
     for path, stages in result.conflicts.items():
         index.remove(path)
         for stage, (mode, sha) in stages.items():
@@ -394,21 +440,51 @@ class MergeResult:
     messages: List[str] = field(default_factory=list)
 
 
+def _reset_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, str]]) -> None:
+    """
+    git's `reset --merge` to HEAD. Runs inside update_index().
+
+    Since a merge starts only when the index equals HEAD, every path whose index entry
+    now differs from HEAD (conflicted, or merged differently) was changed by the merge,
+    or staged afterwards; those paths go back to HEAD's version in the index and the
+    worktree, and are removed if HEAD does not have them. Paths whose index entry still
+    equals HEAD are not touched, so local edits made before the merge survive.
+
+    A merged (stage 0) path with unstaged edits on top refuses the whole abort, because
+    resetting it would lose those edits. A conflicted path is reset even if you edited
+    it: its worktree file holds the conflict, and its versions are in the stages.
+    """
+    unmerged = set(index.unmerged_paths())
+    changed = set(index.staged_changes(head_tree)) | unmerged
+    index_file = repo_root / ".pygit" / "index"
+    index_mtime_ns = index_file.stat().st_mtime_ns if index_file.exists() else None
+    for path in sorted(changed - unmerged):
+        entry = index.get(path)
+        if entry is not None and is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns):
+            raise AbortBlockedError(path)
+
+    plan = CheckoutPlan(
+        writes={p: head_tree[p] for p in changed if p in head_tree},
+        removes=[p for p in changed if p not in head_tree],
+    )
+    apply_checkout_plan(repo_root, plan, index)
+
+
 def abort_merge(repo_root: Path) -> None:
     """
-    Abort the current in-progress merge and restore the pre-merge state.
+    Abort the in-progress merge: restore the paths the merge changed to HEAD (keeping
+    unrelated local edits), then forget the merge state.
     """
     merge_head_path = repo_root / ".pygit" / "MERGE_HEAD"
     if not merge_head_path.exists():
         raise NoMergeToAbortError("There is no merge to abort (MERGE_HEAD missing).")
 
-    current_branch, head_sha = get_head(repo_root)
+    _, head_sha = get_head(repo_root)
     if head_sha is None:
         raise NoMergeToAbortError("There is no merge to abort.")
 
-    # Restore working directory and index to pre-merge HEAD (checkout also clears the
-    # merge state; called explicitly so abort does not depend on that)
-    checkout(repo_root, target=current_branch or head_sha, force=True)
+    head_tree = flatten_tree(repo_root, parse_commit(read_object(repo_root, head_sha)[1]).tree_sha)
+    update_index(repo_root, lambda index: _reset_merge(repo_root, index, head_tree))
     clear_merge_state(repo_root)
 
 
@@ -463,10 +539,7 @@ def merge(
     # Staged and unstaged changes the target does not touch are carried over.
     if merge_base == head_sha:
         target_tree = flatten_tree(repo_root, tree_of(target_sha))
-        update_index(
-            repo_root,
-            lambda index: _update_worktree(repo_root, index, head_tree, target_tree, fast_forward=True),
-        )
+        update_index(repo_root, lambda index: _fast_forward_worktree(repo_root, index, head_tree, target_tree))
         update_head(repo_root, target_sha, expected_old_sha=head_sha)
         return MergeResult(
             status="FAST_FORWARD",
@@ -485,39 +558,19 @@ def merge(
         ours_label="HEAD",
         theirs_label=branch_or_commit,
     )
-    update_index(repo_root, lambda index: _apply_tree_merge(repo_root, index, head_tree, res))
-
     if res.clean:
-        commit_msg = message if message else f"Merge branch '{branch_or_commit}'\n"
-        commit_sha = create_commit(
-            repo_root=repo_root,
-            tree_sha=write_tree(repo_root, res.tree),
-            parent_shas=[head_sha, target_sha],
-            message=commit_msg,
-        )
-
-        update_head(repo_root, commit_sha, expected_old_sha=head_sha)
-        return MergeResult(
-            status="CLEAN",
-            head_sha=commit_sha,
-            old_head_sha=head_sha,
-            target_sha=target_sha,
-            merge_base=merge_base,
-            merge_commit_sha=commit_sha,
-            messages=res.messages,
-        )
+        merge_msg = message if message else f"Merge branch '{branch_or_commit}'\n"
+        # A clean merge commits at once: fail on a missing identity before writing
+        # anything, not after the worktree has been updated (git checks it first too).
+        resolve_identity(repo_root)
     else:
-        # Write MERGE_HEAD
-        merge_head_path = repo_root / ".pygit" / "MERGE_HEAD"
-        merge_head_path.write_text(f"{target_sha}\n", encoding="utf-8")
+        title = message.strip() if message else f"Merge branch '{branch_or_commit}'"
+        merge_msg = f"{title}\n\n# Conflicts:\n" + "".join(f"#\t{c}\n" for c in sorted(res.conflicts))
+    update_index(repo_root, lambda index: _apply_tree_merge(repo_root, index, head_tree, res, target_sha, merge_msg))
 
-        # Write MERGE_MSG
-        conflicts_str = "".join(f"#\t{c}\n" for c in sorted(res.conflicts))
-        default_title = message.strip() if message else f"Merge branch '{branch_or_commit}'"
-        msg_body = f"{default_title}\n\n# Conflicts:\n{conflicts_str}"
-        merge_msg_path = repo_root / ".pygit" / "MERGE_MSG"
-        merge_msg_path.write_text(msg_body, encoding="utf-8")
-
+    if not res.clean:
+        # MERGE_HEAD and MERGE_MSG are written: `commit` finishes the merge once the
+        # conflicts are resolved, `merge --abort` undoes it.
         return MergeResult(
             status="CONFLICT",
             head_sha=head_sha,
@@ -526,3 +579,22 @@ def merge(
             conflicts=sorted(res.conflicts),
             messages=res.messages,
         )
+
+    commit_sha = create_commit(
+        repo_root=repo_root,
+        tree_sha=write_tree(repo_root, res.tree),
+        parent_shas=[head_sha, target_sha],
+        message=merge_msg,
+    )
+    update_head(repo_root, commit_sha, expected_old_sha=head_sha)
+    # The merge is in the history now; the merge state goes last, as in commit (DD 2.4)
+    clear_merge_state(repo_root)
+    return MergeResult(
+        status="CLEAN",
+        head_sha=commit_sha,
+        old_head_sha=head_sha,
+        target_sha=target_sha,
+        merge_base=merge_base,
+        merge_commit_sha=commit_sha,
+        messages=res.messages,
+    )

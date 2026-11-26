@@ -915,3 +915,78 @@ def test_merge_refusal_message_matches_native_git(tmp_path: Path, capsys: pytest
         os.chdir(cwd)
     assert git.returncode == 2
     assert capsys.readouterr().err == git.stderr.removesuffix("Merge with strategy ort failed.\n")
+
+
+# ---------------------------------------------------------------------------
+# `merge --abort` is git's `reset --merge`: only the paths the merge changed (or that
+# were staged since) go back to HEAD; local edits made before the merge survive.
+# Each case: a conflicted merge, then something done to the repository, then abort.
+# The same steps run with git and with pygit on two copies; abort's exit code and the
+# resulting index, worktree, HEAD and MERGE_HEAD must be equal.
+# State: c conflicts (line 3 edited on both sides), b merges cleanly (feat edits it),
+# u is not touched by the merge.
+# ---------------------------------------------------------------------------
+
+ABORT_STATE = ({"c": 0, "b": 0, "u": 0}, {"c": 3, "b": 0, "u": 0}, {"c": 4, "b": 1, "u": 0})
+
+
+def _write(path: str, content: str):
+    return lambda repo, add: (repo / path).write_text(content)
+
+
+def _write_and_add(path: str, content: str):
+    def act(repo, add):
+        (repo / path).write_text(content)
+        add(repo, path)
+    return act
+
+
+ABORT_CASES = [
+    pytest.param(ABORT_STATE, {"c": 3, "b": 0, "u": 10}, None,
+                 id="keeps_an_edit_made_before_the_merge"),
+    pytest.param(ABORT_STATE, None, _write("b", "edited after the merge\n"),
+                 id="refuses_when_a_merged_file_was_edited_after_the_merge"),
+    pytest.param(ABORT_STATE, None, _write("c", "resolved\n"),
+                 id="resets_an_edited_conflicted_file"),
+    pytest.param(ABORT_STATE, None, _write_and_add("c", "resolved\n"),
+                 id="resets_a_resolved_and_added_conflict"),
+    pytest.param(ABORT_STATE, None, _write("n", "new\n"),
+                 id="keeps_a_file_created_after_the_merge"),
+    pytest.param(ABORT_STATE, None, _write_and_add("n", "new\n"),
+                 id="removes_a_file_staged_after_the_merge"),
+    pytest.param(ABORT_STATE, None, _write_and_add("u", "staged after the merge\n"),
+                 id="resets_a_file_staged_after_the_merge"),
+    pytest.param(({"d": 0}, {"d": 1}, {"d/x": 10}), None, None,
+                 id="restores_a_file_the_merge_moved_aside_for_a_directory"),
+]
+
+
+def _pygit_in(repo: Path, *args: str) -> int:
+    cwd = os.getcwd()
+    try:
+        os.chdir(repo)
+        return main(list(args))
+    finally:
+        os.chdir(cwd)
+
+
+@pytest.mark.parametrize(("state", "disk", "after_merge"), ABORT_CASES)
+def test_merge_abort_matches_native_git(tmp_path: Path, state, disk, after_merge):
+    built, with_git, with_pygit = tmp_path / "built", tmp_path / "git", tmp_path / "pygit"
+    built.mkdir()
+    _build_merge_repo(built, *state, disk, "feat")
+    shutil.copytree(built, with_git, symlinks=True)
+    shutil.copytree(built, with_pygit, symlinks=True)
+    (with_pygit / ".git").rename(with_pygit / ".pygit")
+
+    def git(*args: str) -> int:
+        return subprocess.run(["git", *args], cwd=with_git, capture_output=True, env=MERGE_ENV).returncode
+
+    assert git("merge", "feat") == 1  # the scenario really is a conflicted merge
+    assert _pygit_in(with_pygit, "merge", "feat") == 1
+    if after_merge is not None:
+        after_merge(with_git, lambda repo, path: git("add", path))
+        after_merge(with_pygit, lambda repo, path: _pygit_in(repo, "add", path))
+
+    assert _pygit_in(with_pygit, "merge", "--abort") == git("merge", "--abort")
+    assert _merge_snapshot(with_pygit, ".pygit") == _merge_snapshot(with_git, ".git")

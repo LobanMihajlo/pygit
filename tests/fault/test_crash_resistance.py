@@ -412,3 +412,103 @@ os.replace = replace_unless_head
                           cwd=repo, capture_output=True).returncode == 0
     assert get_head(repo)[0] == "feat"
     assert git_listing.status(repo) == ""
+
+
+def _pygit(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "pygit", *args], cwd=repo, capture_output=True, text=True)
+
+
+def test_crash_in_the_middle_of_the_merge_worktree_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merge_template, git_listing
+):
+    """
+    DD Section 4.4: killed after the merge's first worktree file is written. MERGE_HEAD
+    and MERGE_MSG are already there (they are written before any worktree file), so the
+    interrupted merge is recognisable; index and HEAD are untouched and index.lock is
+    left behind. The documented recovery: remove the lock, `checkout --force <branch>`,
+    which also ends the merge.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    merge_template(repo)
+    index_before = (repo / ".pygit" / "index").read_bytes()
+    head_before = get_head(repo)
+    feat_sha = (repo / ".pygit" / "refs" / "heads" / "feat").read_text().strip()
+
+    patch = """
+import pygit.core.worktree as worktree
+real_write_file = worktree.write_file
+calls = []
+def write_then_die(*args, **kwargs):
+    if calls:
+        os._exit(137)
+    calls.append(args)
+    return real_write_file(*args, **kwargs)
+worktree.write_file = write_then_die
+"""
+    assert _run_pygit_until(repo, patch, ["merge", "feat"]) == 137
+
+    assert (repo / ".pygit" / "MERGE_HEAD").read_text() == f"{feat_sha}\n"
+    assert (repo / ".pygit" / "MERGE_MSG").read_text() == "Merge branch 'feat'\n"
+    assert (repo / "b.txt").read_text() == "b2\n"  # the first file was written...
+    assert not (repo / "n.txt").exists()  # ...the second was not
+    assert (repo / ".pygit" / "index").read_bytes() == index_before
+    assert get_head(repo) == head_before
+    assert (repo / ".pygit" / "index.lock").exists()
+    assert run_git_fsck(repo).returncode == 0
+
+    (repo / ".pygit" / "index.lock").unlink()
+    assert _pygit(repo, "checkout", "--force", "main").returncode == 0
+    assert git_listing.status(repo) == ""
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+    assert not (repo / ".pygit" / "MERGE_MSG").exists()
+
+
+@pytest.mark.parametrize("recovery", ["commit", "abort"])
+def test_crash_between_the_merge_index_and_the_merge_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merge_template, git_listing, recovery: str
+):
+    """
+    DD Section 4.4: a clean merge killed after the index and worktree hold the merge
+    result, before the merge commit is written. MERGE_HEAD marks the merge as in
+    progress, so both documented recoveries work: `commit` finishes the merge (two
+    parents, the merged tree), `merge --abort` goes back to HEAD.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    merge_template(repo)
+    main_sha = get_head(repo)[1]
+    feat_sha = (repo / ".pygit" / "refs" / "heads" / "feat").read_text().strip()
+    merged_tree = subprocess.run(
+        ["git", f"--git-dir={repo / '.pygit'}", "merge-tree", "--write-tree", "main", "feat"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+    patch = """
+import pygit.core.merge as merge
+def die(*args, **kwargs):
+    os._exit(137)
+merge.create_commit = die
+"""
+    assert _run_pygit_until(repo, patch, ["merge", "feat"]) == 137
+
+    assert (repo / ".pygit" / "MERGE_HEAD").read_text() == f"{feat_sha}\n"
+    assert get_head(repo) == ("main", main_sha)
+    assert git_listing.staged(repo) == git_listing.tree(repo, merged_tree)
+    assert not (repo / ".pygit" / "index.lock").exists()
+    assert run_git_fsck(repo).returncode == 0
+
+    if recovery == "commit":
+        assert _pygit(repo, "commit", "--author", "A <a@example.com>", "--date", "1700000300 +0000").returncode == 0
+        git = ["git", f"--git-dir={repo / '.pygit'}"]
+        parents = subprocess.run([*git, "rev-parse", "HEAD^@"], capture_output=True, text=True, check=True).stdout
+        assert parents.split() == [main_sha, feat_sha]
+        assert git_listing.tree(repo, "HEAD") == git_listing.tree(repo, merged_tree)
+    else:
+        assert _pygit(repo, "merge", "--abort").returncode == 0
+        assert get_head(repo) == ("main", main_sha)
+        assert git_listing.staged(repo) == git_listing.tree(repo, "main")
+    assert git_listing.status(repo) == ""
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()

@@ -461,6 +461,35 @@ def test_merge_3way_clean(repo: Path, capsys):
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
 
 
+def test_clean_merge_without_an_identity_changes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    """
+    A clean merge commits at once, so a missing author identity must stop it before
+    anything is written: no MERGE_HEAD, index, worktree and HEAD as before (git checks
+    the identity first too). Checked late, it would leave a half-finished merge.
+    """
+    (repo / "base.txt").write_text("base\n", encoding="utf-8")
+    _commit_all(repo, "Base commit")
+    checkout(repo, "feature", create_branch_flag=True)
+    (repo / "feat.txt").write_text("feat content\n", encoding="utf-8")
+    _commit_all(repo, "Feat commit", date="1700000100 +0000")
+    checkout(repo, "main")
+    (repo / "main.txt").write_text("main content\n", encoding="utf-8")
+    _commit_all(repo, "Main commit", date="1700000200 +0000")
+    (repo / ".pygit" / "config").write_text("", encoding="utf-8")  # no [user] section
+    monkeypatch.setattr(Path, "home", lambda: repo / "no_home")  # and no ~/.pygitconfig
+    index_before = (repo / ".pygit" / "index").read_bytes()
+    head_before = get_head(repo)
+    capsys.readouterr()
+
+    assert MergeCommand.run(MergeOptions(branch="feature")) == 1
+
+    assert "Author identity unknown" in capsys.readouterr().err
+    assert get_head(repo) == head_before
+    assert (repo / ".pygit" / "index").read_bytes() == index_before
+    assert not (repo / "feat.txt").exists()
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+
+
 def test_merge_3way_clean_with_custom_message(repo: Path, capsys):
     """Clean 3-way merge respects -m / --message option."""
     (repo / "base.txt").write_text("base\n", encoding="utf-8")

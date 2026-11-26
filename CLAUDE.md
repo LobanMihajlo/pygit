@@ -36,8 +36,9 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
 
 - Dependency rule (DD 2.3): `cli → core → (algo, storage)`. `algo` must stay pure: no I/O, no
   imports from `core`/`storage`. `storage` knows nothing about commands.
-- Every state-file mutation (HEAD, refs, index, merge state) goes through `storage.lockfile.LockFile`;
-  read-check-write must happen while the lock is held. Objects are written tmp → fsync → `os.replace`
+- Every state-file mutation (HEAD, refs, index) goes through `storage.lockfile.LockFile`;
+  read-check-write must happen while the lock is held. Write-once merge state (MERGE_HEAD,
+  MERGE_MSG) uses `storage.fs.atomic_write`, written while index.lock is held (DD 4.4). Objects are written tmp → fsync → `os.replace`
   → fsync dir (DD 4.1).
 - Worktree ↔ index rules live in `core/worktree.py` (`entry_from_disk`, `is_modified`,
   `materialize_entry`). Reuse them; don't re-derive modes or stat checks elsewhere.
@@ -86,9 +87,7 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
 
 ## Known open issues (remove entries as they are fixed)
 
-- `merge --abort` uses `checkout(force=True)` and wipes unrelated local edits.
 - pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
-- MERGE_HEAD/MERGE_MSG are not written via LockFile/atomic_write.
 - `algo/graph.py` does I/O and imports core/storage (DD 2.3 violation).
 - `resolve_ref` reads any file under `.pygit/`; `log` on a non-commit exits 0 silently.
 - No fault-injection tests for merge; merge3 property tests only hit the early-return fast paths.

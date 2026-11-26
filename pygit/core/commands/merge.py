@@ -11,6 +11,7 @@ from typing import Optional
 from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError
 from pygit.core.commands.base import BaseCommand
 from pygit.core.merge import (
+    AbortBlockedError,
     NoMergeToAbortError,
     StagedChangesError,
     UnresolvedMergeError,
@@ -85,6 +86,9 @@ class MergeCommand(BaseCommand):
                 return 0
             except NoMergeToAbortError as e:
                 print(f"fatal: {e}", file=sys.stderr)
+                return 128
+            except AbortBlockedError as e:
+                print(str(e), file=sys.stderr)  # git's text carries its own error:/fatal: lines
                 return 128
             except Exception as e:
                 print(f"fatal: {e}", file=sys.stderr)

@@ -10,6 +10,7 @@ import re
 import time
 from typing import Optional, Tuple
 
+from pygit.storage.fs import atomic_write
 from pygit.storage.lockfile import LockFile
 
 _AUTHOR_REGEX = re.compile(r"^\s*([^<]+?)\s*<\s*([^>]+?)\s*>\s*$")
@@ -248,6 +249,19 @@ def set_head_detached(repo_root: Path, commit_sha: str) -> None:
 
 
 MERGE_STATE_FILES = ("MERGE_HEAD", "MERGE_MSG")
+
+
+def write_merge_state(repo_root: Path, merge_head_sha: str, message: str) -> None:
+    """
+    Record an in-progress merge: MERGE_MSG (the default commit message), then MERGE_HEAD
+    (the commit being merged in). Each file is replaced atomically, so it is never seen
+    half-written. MERGE_HEAD goes last because its existence is what "a merge is in
+    progress" means: a crash in between leaves only a stray MERGE_MSG, which nothing
+    reads without MERGE_HEAD.
+    """
+    git_dir = repo_root / ".pygit"
+    atomic_write(git_dir / "MERGE_MSG", message.encode("utf-8"))
+    atomic_write(git_dir / "MERGE_HEAD", f"{merge_head_sha}\n".encode("ascii"))
 
 
 def clear_merge_state(repo_root: Path) -> None:
