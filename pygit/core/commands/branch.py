@@ -17,6 +17,7 @@ from pygit.core.branch import (
 from pygit.core.commit import parse_commit
 from pygit.core.refs import BrokenRefError, RefError, read_ref
 from pygit.core.worktree import WorktreeError, find_repo_root
+from pygit.storage.lockfile import LockError
 from pygit.storage.objects import read_object
 
 
@@ -118,6 +119,9 @@ class BranchCommand(BaseCommand):
                 return 0
             except RefError as e:
                 print(str(e), file=sys.stderr)
+                return 1
+            except LockError as e:  # another process is updating this branch
+                print(f"error: cannot lock ref 'refs/heads/{options.name}': {e}", file=sys.stderr)
                 return 1
 
         # 2. Creation Mode

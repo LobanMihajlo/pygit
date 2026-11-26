@@ -16,9 +16,11 @@ import shutil
 import subprocess
 from typing import Callable
 
+from hypothesis import assume, given, settings, strategies as st
 import pytest
 
 from pygit.cli import main
+from pygit.core.refs import is_valid_refname
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -139,3 +141,16 @@ def test_checkout_target_resolves_like_git(tmp_path: Path, repo: Path, capsys: p
         assert (out, err) == (git.stdout, _without_broken_ref_warnings(git.stderr))
     for state in (["symbolic-ref", "-q", "HEAD"], ["rev-parse", "HEAD"], ["ls-files", "--stage"]):
         assert _git(repo, *state).stdout == _git(git_copy, *state).stdout, state
+
+
+# Pieces that hit every rule of git check-ref-format: separators, dots, '.lock', '@', '@{',
+# forbidden characters, a control character.
+REFNAME_PIECES = ["a", "b", "/", ".", ".lock", "@", "{", "~", " ", "\\", "*", ":", "\t", "-"]
+
+
+@settings(max_examples=300, deadline=None)
+@given(name=st.lists(st.sampled_from(REFNAME_PIECES), min_size=1, max_size=6).map("".join))
+def test_ref_name_rules_match_git_check_ref_format(name: str):
+    assume(not name.startswith("-"))  # git check-ref-format would read it as an option
+    git = subprocess.run(["git", "check-ref-format", "--allow-onelevel", name], capture_output=True)
+    assert is_valid_refname(name) == (git.returncode == 0)

@@ -7,14 +7,23 @@ import os
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from pygit.core.refs import RefError, get_head, is_valid_refname, read_ref, resolve_commit
+from pygit.algo.graph import is_ancestor
+from pygit.core.log import load_commit_graph
+from pygit.core.refs import RefError, delete_ref, get_head, is_valid_refname, resolve_commit
 from pygit.storage.fs import remove_empty_parents
 from pygit.storage.lockfile import LockFile
 
 
+def is_valid_branch_name(branch_name: str) -> bool:
+    """
+    git's rule: refs/heads/<name> must be a valid ref name, and <name> is not 'HEAD'.
+    Checked as the full ref, so '@' is a valid branch (only a ref named '@' alone is not).
+    """
+    return branch_name != "HEAD" and is_valid_refname(f"refs/heads/{branch_name}")
+
+
 def validate_branch_name(branch_name: str) -> None:
-    """A branch name follows git's ref name rules (is_valid_refname) and is not 'HEAD'."""
-    if branch_name == "HEAD" or not is_valid_refname(branch_name):
+    if not is_valid_branch_name(branch_name):
         raise RefError(f"fatal: '{branch_name}' is not a valid branch name")
 
 
@@ -82,23 +91,35 @@ def delete_branch(
     force: bool = False,
 ) -> str:
     """
-    Delete a branch from .pygit/refs/heads/.
-    Prevents deleting the currently checked-out branch.
-    Returns the deleted commit SHA.
+    Delete refs/heads/<branch_name> (git branch -d, or -D with force); returns its SHA.
+
+    Refused: the current branch, and without force a branch whose tip is not reachable
+    from HEAD ("not fully merged"): its commits would be left unreachable, and gc would
+    eventually delete them. The check and the deletion happen under the branch's lock.
     """
-    validate_branch_name(branch_name)
+    not_found = RefError(f"error: branch '{branch_name}' not found")
+    if not is_valid_branch_name(branch_name):
+        raise not_found  # git: an invalid name names no branch
 
-    current_branch, _ = get_head(repo_root)
+    current_branch, head_sha = get_head(repo_root)
     if current_branch == branch_name:
-        raise RefError(f"error: cannot delete branch '{branch_name}' checked out at '{repo_root}'")
+        raise RefError(f"error: cannot delete branch '{branch_name}' used by worktree at '{repo_root}'")
 
-    ref_path = repo_root / ".pygit" / "refs" / "heads" / Path(branch_name)
-    old_sha = read_ref(repo_root, f"refs/heads/{branch_name}")
+    def refuse_unless_merged(tip: str) -> None:
+        if force:
+            return
+        if head_sha is None or not is_ancestor(load_commit_graph(repo_root, [head_sha]), tip, head_sha):
+            raise RefError(
+                f"error: the branch '{branch_name}' is not fully merged.\n"
+                f"If you are sure you want to delete it, run 'git branch -D {branch_name}'"
+            )
+
+    old_sha = delete_ref(repo_root, f"refs/heads/{branch_name}", refuse_unless_merged)
     if old_sha is None:
-        raise RefError(f"error: branch '{branch_name}' not found")
-    ref_path.unlink()
+        raise not_found
 
     # Hierarchical names (feature/ui) leave directories behind; prune up to refs/heads
-    remove_empty_parents(ref_path.parent, repo_root / ".pygit" / "refs" / "heads")
+    ref_dir = (repo_root / ".pygit" / "refs" / "heads" / branch_name).parent
+    remove_empty_parents(ref_dir, repo_root / ".pygit" / "refs" / "heads")
 
     return old_sha

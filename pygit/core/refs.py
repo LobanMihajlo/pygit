@@ -8,9 +8,9 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
-from pygit.storage.fs import atomic_write
+from pygit.storage.fs import atomic_write, fsync_dir
 from pygit.storage.lockfile import LockFile
 
 _AUTHOR_REGEX = re.compile(r"^\s*([^<]+?)\s*<\s*([^>]+?)\s*>\s*$")
@@ -68,18 +68,19 @@ def _sha_in(raw: bytes) -> Optional[str]:
 
 def is_valid_refname(name: str) -> bool:
     """
-    git's ref name rules (git check-ref-format): no empty, '.'-leading or '..' components,
-    no leading or trailing '/', no control characters or any of ' ~^:?*[\\', no '@{',
-    and not ending in '.lock' or '.'. Besides keeping names portable, the rules keep a
-    name from leaving the refs directory ('..') or naming a lock file.
+    git's ref name rules (git check-ref-format --allow-onelevel): no empty, '.'-leading or
+    '..' components, no component ending in '.lock', no leading or trailing '/', no control
+    characters or any of ' ~^:?*[\\', no '@{', not ending in '.', and not '@' alone.
+    Besides keeping names portable, the rules keep a name from leaving the refs directory
+    ('..') or colliding with a lock file ('main.lock' is main's lock).
     """
-    if not name or name.startswith("/") or name.endswith(("/", ".", ".lock")):
+    if not name or name == "@" or name.startswith("/") or name.endswith(("/", ".")):
         return False
     if ".." in name or "@{" in name:
         return False
     if any(c in " ~^:?*[\\" or ord(c) < 32 or ord(c) == 127 for c in name):
         return False
-    return all(part and not part.startswith(".") for part in name.split("/"))
+    return all(part and not part.startswith(".") and not part.endswith(".lock") for part in name.split("/"))
 
 
 def read_ref(repo_root: Path, refname: str) -> Optional[str]:
@@ -94,6 +95,28 @@ def read_ref(repo_root: Path, refname: str) -> Optional[str]:
     sha = _sha_in(raw)
     if sha is None:
         raise BrokenRefError(refname)
+    return sha
+
+
+def delete_ref(repo_root: Path, refname: str, may_delete: Callable[[str], None]) -> Optional[str]:
+    """
+    Delete ref `refname` while holding its lock, and return the SHA it held.
+    may_delete(sha) runs under the lock and raises to refuse, so the value it approved is
+    the value deleted: an update in between (a commit to that branch) cannot be lost.
+    None if there is no ref to delete: missing, or broken (git's branch -d says "not
+    found" for a broken ref too, and leaves the file).
+    """
+    path = repo_root / ".pygit" / refname
+    if not path.is_file():
+        return None
+    with LockFile(path) as lock:
+        raw = lock.read_existing()
+        sha = None if raw is None else _sha_in(raw)
+        if sha is None:
+            return None
+        may_delete(sha)
+        os.unlink(path)
+        fsync_dir(path.parent)
     return sha
 
 

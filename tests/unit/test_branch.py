@@ -190,7 +190,29 @@ def test_delete_current_active_branch_fails(repo_with_commit: tuple[Path, str]):
     repo, _ = repo_with_commit
     with pytest.raises(RefError) as exc_info:
         delete_branch(repo, "main")
-    assert "cannot delete branch 'main' checked out" in str(exc_info.value)
+    assert str(exc_info.value) == f"error: cannot delete branch 'main' used by worktree at '{repo}'"
+
+
+def test_delete_of_a_locked_branch_fails_and_keeps_it(repo_with_commit: tuple[Path, str], capsys):
+    """
+    The merged check and the removal run under the branch's lock. A lock held by another
+    process (say a commit moving that branch) makes the delete fail: deleting anyway could
+    remove a tip that commit has just written. The other process's lock file is not ours
+    to remove.
+    """
+    repo, sha = repo_with_commit
+    main(["branch", "side"])
+    lock = repo / ".pygit" / "refs" / "heads" / "side.lock"
+    lock.write_text("")
+    capsys.readouterr()
+
+    assert main(["branch", "-D", "side"]) == 1
+
+    err = capsys.readouterr().err
+    assert err.startswith("error: cannot lock ref 'refs/heads/side': ")
+    assert (repo / ".pygit" / "refs" / "heads" / "side").read_text() == f"{sha}\n"
+    assert lock.exists()
+    lock.unlink()
 
 
 def test_delete_nonexistent_branch_fails(repo_with_commit: tuple[Path, str]):
