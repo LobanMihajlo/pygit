@@ -70,7 +70,7 @@ def test_add_and_diff_symlink_with_non_utf8_target(repo: Path):
     assert entry.mode == MODE_SYMLINK
     assert entry.sha1 == hash_object("blob", NON_UTF8_TARGET)[0]
     assert read_object(repo, entry.sha1) == ("blob", NON_UTF8_TARGET)
-    assert diff_unstaged(repo) == []
+    assert list(diff_unstaged(repo)) == []
 
 
 # --- materialize_entry: every "what is on disk" x "what must be written" pair ------

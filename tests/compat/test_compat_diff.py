@@ -288,3 +288,112 @@ def test_compat_unified_diff_pure_insertion_and_deletion_hunk_headers(compat_rep
     pygit_out, git_out = _pygit_and_git_diff(compat_repo, capsysbinary, cached=True)
     assert pygit_out == git_out
     assert b"@@ -1,2 +0,0 @@\n" in pygit_out
+
+
+# ---------------------------------------------------------------------------
+# Worktree states x diff forms, compared with git in full (exit code, stdout, stderr)
+# ---------------------------------------------------------------------------
+
+def _base(repo: Path) -> None:
+    """a.txt, b.txt, bin (binary) and link (symlink to 'a.txt') committed; then a.txt is
+    edited, so a file before the case's path always has a patch of its own (git prints it
+    even when a later path fails)."""
+    (repo / "a.txt").write_text("1\n")
+    (repo / "b.txt").write_text("2\n")
+    (repo / "bin").write_bytes(b"\x00\x01\x02")
+    os.symlink("a.txt", repo / "link")
+    assert main(["add", "."]) == 0
+    _commit(repo, "base")
+    (repo / "a.txt").write_text("A\n")
+
+
+def _dir_replaces_file(repo: Path):
+    (repo / "b.txt").unlink()
+    (repo / "b.txt").mkdir()
+    (repo / "b.txt" / "inner").write_text("x\n")
+
+
+def _file_becomes_symlink(repo: Path):
+    (repo / "b.txt").unlink()
+    os.symlink("target", repo / "b.txt")
+
+
+def _symlink_becomes_file_same_content(repo: Path):
+    """The file holds the old link target: same blob, only the type changes."""
+    (repo / "link").unlink()
+    (repo / "link").write_text("a.txt")  # no newline, as a link target
+
+
+def _binary_becomes_symlink(repo: Path):
+    (repo / "bin").unlink()
+    os.symlink("target", repo / "bin")
+
+
+def _staged(prepare):
+    def run(repo: Path):
+        prepare(repo)
+        assert main(["add", "."]) == 0
+    return run
+
+
+def _unreadable_file(repo: Path):
+    path = repo / "b.txt"
+    path.write_text("changed\n")
+    path.chmod(0)
+    return lambda: path.chmod(0o644)
+
+
+def _blob_missing(repo: Path):
+    """b.txt deleted on disk and its blob gone from the object store."""
+    (repo / "b.txt").unlink()
+    obj = repo / ".pygit" / "objects" / "0c" / "fbf08886fca9a91cb753ec8734c84fcbe52c9f"  # blob "2\n"
+    saved = obj.read_bytes()
+    obj.unlink()
+    return lambda: obj.write_bytes(saved)  # git fsck (run on every test repo) needs it back
+
+
+def _broken_branch(repo: Path):
+    """HEAD's branch holds no SHA: git's diff --cached compares the index with the empty tree."""
+    ref = repo / ".pygit" / "refs" / "heads" / "main"
+    saved = ref.read_bytes()
+    ref.write_text("garbage\n")
+    return lambda: ref.write_bytes(saved)  # git fsck (run on every test repo) refuses a broken ref
+
+
+DIFF_CASES = [
+    pytest.param(_dir_replaces_file, [], id="dir_replaces_file-worktree"),
+    pytest.param(_dir_replaces_file, ["HEAD"], id="dir_replaces_file-head"),
+    pytest.param(_file_becomes_symlink, [], id="file_becomes_symlink-worktree"),
+    pytest.param(_file_becomes_symlink, ["HEAD"], id="file_becomes_symlink-head"),
+    pytest.param(_file_becomes_symlink, ["--numstat"], id="file_becomes_symlink-numstat"),
+    pytest.param(_staged(_file_becomes_symlink), ["--cached"], id="file_becomes_symlink-cached"),
+    pytest.param(_staged(_file_becomes_symlink), ["HEAD", "HEAD"], id="no_change_between_same_commit"),
+    pytest.param(_symlink_becomes_file_same_content, [], id="symlink_becomes_file-worktree"),
+    pytest.param(_symlink_becomes_file_same_content, ["--numstat"], id="symlink_becomes_file-numstat"),
+    pytest.param(_staged(_binary_becomes_symlink), ["--cached"], id="binary_becomes_symlink-cached"),
+    pytest.param(_staged(_binary_becomes_symlink), ["--cached", "--numstat"], id="binary_becomes_symlink-numstat"),
+    pytest.param(_unreadable_file, [], id="unreadable_file-worktree",
+                 marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")),
+    pytest.param(_unreadable_file, ["HEAD"], id="unreadable_file-head",
+                 marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")),
+    pytest.param(_blob_missing, [], id="blob_missing-worktree"),
+    pytest.param(_blob_missing, ["HEAD"], id="blob_missing-head"),
+    pytest.param(_blob_missing, ["--numstat"], id="blob_missing-numstat"),
+    pytest.param(_broken_branch, ["--cached"], id="broken_branch-cached"),
+]
+
+
+@pytest.mark.parametrize(("prepare", "args"), DIFF_CASES)
+def test_diff_of_a_worktree_state_matches_git(compat_repo: Path, capsysbinary, prepare, args: list[str]):
+    _base(compat_repo)
+    restore = prepare(compat_repo)
+    try:
+        capsysbinary.readouterr()
+        code = main(["diff", *args])
+        out, err = capsysbinary.readouterr()
+
+        git = subprocess.run(["git", "diff", *args], cwd=compat_repo, env=GIT_ENV, capture_output=True)
+        assert (code, out, err) == (git.returncode, git.stdout, git.stderr)
+    finally:
+        if restore:
+            restore()

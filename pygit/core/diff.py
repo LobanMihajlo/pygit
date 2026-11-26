@@ -1,15 +1,18 @@
 """
 Core Diff Engine for PyGit (DD Section 5.1 & 7 M4).
 Computes differences between working tree, index, and commit trees using Myers algorithm.
+
+Each diff function yields one FileDiff per changed path, in path order, as it goes: like
+git, a patch already printed stays printed when a later file cannot be read.
 """
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, Tuple
+import stat
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 from pygit.algo.diff import (
     Edit,
-    Hunk,
     compute_numstat,
     format_unified_diff,
     generate_unified_hunks,
@@ -19,10 +22,35 @@ from pygit.algo.diff import (
 )
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index
-from pygit.core.refs import RefError, get_head, resolve_commit, resolve_ref
+from pygit.core.refs import BrokenRefError, get_head, resolve_commit
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import is_modified, read_worktree_blob
-from pygit.storage.objects import hash_object, read_object
+from pygit.storage.objects import ObjectError, hash_object, read_object
+
+# A path's version on one side of a diff: (git mode, blob SHA). None = absent.
+Version = Tuple[int, str]
+
+
+class DiffError(Exception):
+    """A diff cannot be computed: some content it needs cannot be read."""
+    pass
+
+
+class UnreadableBlobError(DiffError):
+    """A blob named by the index or a tree is missing or corrupt (git: "unable to read")."""
+
+    def __init__(self, sha: str):
+        super().__init__(f"unable to read {sha}")
+        self.sha = sha
+
+
+class CannotHashError(DiffError):
+    """A worktree file exists but cannot be read (git: "cannot hash")."""
+
+    def __init__(self, path: str, error: OSError):
+        super().__init__(f"cannot hash {path}")
+        self.path = path
+        self.reason = error.strerror or str(error)
 
 
 @dataclass(frozen=True)
@@ -39,28 +67,31 @@ class Deleted:
 
 @dataclass(frozen=True)
 class Modified:
+    """Content or mode changed. A change of type (file <-> symlink) is Modified too:
+    numstat counts it as a content change; the patch shows it as delete + add."""
     old_mode: int
     new_mode: int
     old_sha: str
     new_sha: str
 
 
-FileChange = Added | Deleted | Modified
+@dataclass(frozen=True)
+class Unmerged:
+    """The path is in merge conflict: no single version to diff (git: '* Unmerged path')."""
+    pass
+
+
+FileChange = Added | Deleted | Modified | Unmerged
 
 
 @dataclass(frozen=True)
 class FileDiff:
-    """Represents the computed difference for a single file path."""
+    """One changed path: what changed, and the old and new content (b"" when absent).
+    Edits, hunks and the binary check are derived from the content when formatting."""
     path: str
-    status: Literal["modified", "added", "deleted", "unmerged"]
-    old_sha: Optional[str]
-    new_sha: Optional[str]
-    old_mode: Optional[int]
-    new_mode: Optional[int]
-    edits: List[Edit]
-    hunks: List[Hunk]
-    is_binary: bool
-    change: Optional[FileChange] = None
+    change: FileChange
+    old: bytes = b""
+    new: bytes = b""
 
 
 def matches_pathspecs(path: str, pathspecs: Optional[List[str]]) -> bool:
@@ -76,411 +107,158 @@ def matches_pathspecs(path: str, pathspecs: Optional[List[str]]) -> bool:
     return False
 
 
-def _unmerged_diff(path: str) -> FileDiff:
-    """A path in merge conflict: it has no single version to diff (git: '* Unmerged path')."""
-    return FileDiff(
-        path=path, status="unmerged", old_sha=None, new_sha=None, old_mode=None, new_mode=None,
-        edits=[], hunks=[], is_binary=False,
-    )
+def _read_blob(repo_root: Path, sha: str) -> bytes:
+    try:
+        obj_type, data = read_object(repo_root, sha)
+    except ObjectError as e:
+        raise UnreadableBlobError(sha) from e
+    if obj_type != "blob":
+        raise UnreadableBlobError(sha)
+    return data
 
 
-def _compute_single_file_diff(
+def _worktree_version(repo_root: Path, path: str) -> Tuple[Optional[Version], bytes]:
+    """The version of `path` on disk and its content. A directory (or nothing) at the
+    path is absent, as in git; a file that exists but cannot be read is an error, not
+    "unchanged"."""
+    disk_path = repo_root / path
+    if not (disk_path.is_file() or disk_path.is_symlink()):
+        return None, b""
+    try:
+        mode, content = read_worktree_blob(disk_path)
+    except OSError as e:
+        raise CannotHashError(path, e) from e
+    return (mode, hash_object("blob", content)[0]), content
+
+
+def _file_diff(
+    repo_root: Path,
     path: str,
-    status: Literal["modified", "added", "deleted"],
-    old_bytes: Optional[bytes],
-    new_bytes: Optional[bytes],
-    old_sha: Optional[str],
-    new_sha: Optional[str],
-    old_mode: Optional[int],
-    new_mode: Optional[int],
+    old: Optional[Version],
+    new: Optional[Version],
+    new_content: Optional[bytes] = None,
 ) -> FileDiff:
-    """Helper to compute Myers diff and hunks between old and new byte contents."""
-    a = old_bytes or b""
-    b = new_bytes or b""
-
-    binary_flag = is_binary(a) or is_binary(b)
-    if binary_flag:
-        edits: List[Edit] = []
-        hunks: List[Hunk] = []
-    else:
-        lines_a = split_lines(a)
-        lines_b = split_lines(b)
-        edits = myers_diff(lines_a, lines_b)
-        hunks = generate_unified_hunks(edits)
-
+    """The diff of one path from `old` to `new` (at least one present). `new_content` is
+    the new side's bytes when they come from the worktree, not the object store."""
     change: FileChange
-    if status == "added":
-        change = Added(mode=new_mode or 0o100644, sha=new_sha or "")
-    elif status == "deleted":
-        change = Deleted(mode=old_mode or 0o100644, sha=old_sha or "")
+    match old, new:
+        case None, (mode, sha):
+            change = Added(mode=mode, sha=sha)
+        case (mode, sha), None:
+            change = Deleted(mode=mode, sha=sha)
+        case (old_mode, old_sha), (new_mode, new_sha):
+            change = Modified(old_mode=old_mode, new_mode=new_mode, old_sha=old_sha, new_sha=new_sha)
+        case _:
+            raise AssertionError(f"{path}: absent on both sides")
+    old_bytes = b"" if old is None else _read_blob(repo_root, old[1])
+    if new is None:
+        new_bytes = b""
+    elif new_content is not None:
+        new_bytes = new_content
     else:
-        change = Modified(
-            old_mode=old_mode or 0o100644,
-            new_mode=new_mode or 0o100644,
-            old_sha=old_sha or "",
-            new_sha=new_sha or "",
-        )
+        new_bytes = _read_blob(repo_root, new[1])
+    return FileDiff(path=path, change=change, old=old_bytes, new=new_bytes)
 
-    return FileDiff(
-        path=path,
-        status=status,
-        old_sha=old_sha,
-        new_sha=new_sha,
-        old_mode=old_mode,
-        new_mode=new_mode,
-        edits=edits,
-        hunks=hunks,
-        is_binary=binary_flag,
-        change=change,
-    )
+
+def _commit_files(repo_root: Path, commit_sha: str) -> Dict[str, Version]:
+    _, payload = read_object(repo_root, commit_sha)
+    return flatten_tree(repo_root, parse_commit(payload).tree_sha)
+
+
+def _index_files(index: Index) -> Dict[str, Version]:
+    return {path: (entry.mode, entry.sha1) for path, entry in index.entries.items()}
+
+
+def diff_trees(
+    repo_root: Path,
+    old_files: Dict[str, Version],
+    new_files: Dict[str, Version],
+    pathspecs: Optional[List[str]] = None,
+    unmerged: Iterable[str] = (),
+) -> Iterator[FileDiff]:
+    """Differences between two flattened trees (or a tree and the index). `unmerged`
+    paths are reported as Unmerged whatever the two sides hold."""
+    unmerged = set(unmerged)
+    for path in sorted(old_files.keys() | new_files.keys() | unmerged):
+        if not matches_pathspecs(path, pathspecs):
+            continue
+        if path in unmerged:
+            yield FileDiff(path=path, change=Unmerged())
+            continue
+        old, new = old_files.get(path), new_files.get(path)
+        if old != new:
+            yield _file_diff(repo_root, path, old, new)
 
 
 def diff_unstaged(
     repo_root: Path,
     pathspecs: Optional[List[str]] = None,
-) -> List[FileDiff]:
+) -> Iterator[FileDiff]:
     """
     Compute unstaged changes: compares the Index against the Working Tree on disk.
     Only tracked files are considered (matches standard Git behavior).
     """
     index_path = repo_root / ".pygit" / "index"
     if not index_path.is_file():
-        return []
-
+        return
     index = Index.read_from(repo_root)
-    file_diffs: List[FileDiff] = []
-
-    index_mtime_ns = None
-    try:
-        index_mtime_ns = index_path.stat().st_mtime_ns
-    except OSError:
-        pass
+    index_mtime_ns = index_path.stat().st_mtime_ns
 
     unmerged = set(index.unmerged_paths())
     for path in sorted(index.all_paths()):
         if not matches_pathspecs(path, pathspecs):
             continue
         if path in unmerged:
-            file_diffs.append(_unmerged_diff(path))
+            yield FileDiff(path=path, change=Unmerged())
             continue
-
         entry = index.entries[path]
-        disk_path = repo_root / path
-
-        if not (disk_path.exists() or disk_path.is_symlink()):
-            # File deleted on disk
-            try:
-                _, old_bytes = read_object(repo_root, entry.sha1)
-            except Exception:
-                old_bytes = b""
-
-            file_diffs.append(
-                _compute_single_file_diff(
-                    path=path,
-                    status="deleted",
-                    old_bytes=old_bytes,
-                    new_bytes=None,
-                    old_sha=entry.sha1,
-                    new_sha=None,
-                    old_mode=entry.mode,
-                    new_mode=None,
-                )
-            )
+        # Stat first: a file whose stat matches the index is not read (DD 5.1).
+        if not is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns):
             continue
-
-        # File exists on disk: perform fast stat check
-        try:
-            if not is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns):
-                continue
-
-            new_mode, disk_data = read_worktree_blob(disk_path)
-            disk_sha, _ = hash_object("blob", disk_data)
-            if disk_sha == entry.sha1 and new_mode == entry.mode:
-                continue
-
-            _, old_bytes = read_object(repo_root, entry.sha1)
-
-            file_diffs.append(
-                _compute_single_file_diff(
-                    path=path,
-                    status="modified",
-                    old_bytes=old_bytes,
-                    new_bytes=disk_data,
-                    old_sha=entry.sha1,
-                    new_sha=disk_sha,
-                    old_mode=entry.mode,
-                    new_mode=new_mode,
-                )
-            )
-        except OSError:
-            continue
-
-    return file_diffs
+        old = (entry.mode, entry.sha1)
+        new, content = _worktree_version(repo_root, path)
+        if new != old:
+            yield _file_diff(repo_root, path, old, new, content)
 
 
 def diff_staged(
     repo_root: Path,
     rev: Optional[str] = None,
     pathspecs: Optional[List[str]] = None,
-) -> List[FileDiff]:
+) -> Iterator[FileDiff]:
     """
     Compute staged changes: compares a commit tree (defaults to HEAD) against the Index.
     """
     index = Index.read_from(repo_root)
-
-    # Resolve commit tree (defaults to HEAD)
-    head_commit_sha = None
     if rev is not None:
-        head_commit_sha = resolve_commit(repo_root, rev)
+        commit_sha: Optional[str] = resolve_commit(repo_root, rev)
     else:
         try:
-            _, head_commit_sha = get_head(repo_root)
-        except Exception:
-            head_commit_sha = None
-
-    head_tree_files: Dict[str, Tuple[int, str]] = {}
-
-    if head_commit_sha:
-        _, commit_payload = read_object(repo_root, head_commit_sha)
-        commit = parse_commit(commit_payload)
-        head_tree_files = flatten_tree(repo_root, commit.tree_sha)
-
-    # Union of all paths in HEAD tree and Index
-    all_paths = sorted(set(head_tree_files.keys()) | index.all_paths())
-    unmerged = set(index.unmerged_paths())
-    file_diffs: List[FileDiff] = []
-
-    for path in all_paths:
-        if not matches_pathspecs(path, pathspecs):
-            continue
-        if path in unmerged:
-            file_diffs.append(_unmerged_diff(path))
-            continue
-
-        in_head = path in head_tree_files
-        in_index = path in index.entries
-
-        if in_head and in_index:
-            head_mode, head_sha = head_tree_files[path]
-            entry = index.entries[path]
-            if head_sha == entry.sha1 and head_mode == entry.mode:
-                continue
-
-            _, old_bytes = read_object(repo_root, head_sha)
-            _, new_bytes = read_object(repo_root, entry.sha1)
-
-            file_diffs.append(
-                _compute_single_file_diff(
-                    path=path,
-                    status="modified",
-                    old_bytes=old_bytes,
-                    new_bytes=new_bytes,
-                    old_sha=head_sha,
-                    new_sha=entry.sha1,
-                    old_mode=head_mode,
-                    new_mode=entry.mode,
-                )
-            )
-        elif in_index:
-            # File added to index
-            entry = index.entries[path]
-            _, new_bytes = read_object(repo_root, entry.sha1)
-
-            file_diffs.append(
-                _compute_single_file_diff(
-                    path=path,
-                    status="added",
-                    old_bytes=None,
-                    new_bytes=new_bytes,
-                    old_sha=None,
-                    new_sha=entry.sha1,
-                    old_mode=None,
-                    new_mode=entry.mode,
-                )
-            )
-        elif in_head:
-            # File deleted from index
-            head_mode, head_sha = head_tree_files[path]
-            _, old_bytes = read_object(repo_root, head_sha)
-
-            file_diffs.append(
-                _compute_single_file_diff(
-                    path=path,
-                    status="deleted",
-                    old_bytes=old_bytes,
-                    new_bytes=None,
-                    old_sha=head_sha,
-                    new_sha=None,
-                    old_mode=head_mode,
-                    new_mode=None,
-                )
-            )
-
-    return file_diffs
+            commit_sha = get_head(repo_root)[1]
+        except BrokenRefError:  # git diffs against the empty tree, as for an unborn HEAD
+            commit_sha = None
+    old_files = _commit_files(repo_root, commit_sha) if commit_sha else {}
+    yield from diff_trees(repo_root, old_files, _index_files(index), pathspecs, index.unmerged_paths())
 
 
 def diff_commit_worktree(
     repo_root: Path,
     rev: str,
     pathspecs: Optional[List[str]] = None,
-) -> List[FileDiff]:
+) -> Iterator[FileDiff]:
     """
-    Compute differences between a commit tree and the working tree.
+    Compute differences between a commit tree and the working tree (tracked paths:
+    those in the commit or the index).
     """
-    commit_sha = resolve_commit(repo_root, rev)
-    _, commit_payload = read_object(repo_root, commit_sha)
-    commit = parse_commit(commit_payload)
-    tree_files = flatten_tree(repo_root, commit.tree_sha)
-
+    tree_files = _commit_files(repo_root, resolve_commit(repo_root, rev))
     index = Index.read_from(repo_root)
-    all_paths = sorted(set(tree_files.keys()) | set(index.entries.keys()))
-    file_diffs: List[FileDiff] = []
-
-    for path in all_paths:
+    for path in sorted(tree_files.keys() | index.entries.keys()):
         if not matches_pathspecs(path, pathspecs):
             continue
-
-        disk_path = repo_root / path
-        disk_exists = disk_path.is_file() or disk_path.is_symlink()
-        in_tree = path in tree_files
-
-        if in_tree and disk_exists:
-            tree_mode, tree_sha = tree_files[path]
-            try:
-                disk_mode, disk_data = read_worktree_blob(disk_path)
-                disk_sha, _ = hash_object("blob", disk_data)
-                if disk_sha == tree_sha and disk_mode == tree_mode:
-                    continue
-
-                _, old_bytes = read_object(repo_root, tree_sha)
-                file_diffs.append(
-                    _compute_single_file_diff(
-                        path=path,
-                        status="modified",
-                        old_bytes=old_bytes,
-                        new_bytes=disk_data,
-                        old_sha=tree_sha,
-                        new_sha=disk_sha,
-                        old_mode=tree_mode,
-                        new_mode=disk_mode,
-                    )
-                )
-            except OSError:
-                continue
-
-        elif in_tree and not disk_exists:
-            tree_mode, tree_sha = tree_files[path]
-            try:
-                _, old_bytes = read_object(repo_root, tree_sha)
-            except Exception:
-                old_bytes = b""
-            file_diffs.append(
-                _compute_single_file_diff(
-                    path=path,
-                    status="deleted",
-                    old_bytes=old_bytes,
-                    new_bytes=None,
-                    old_sha=tree_sha,
-                    new_sha=None,
-                    old_mode=tree_mode,
-                    new_mode=None,
-                )
-            )
-
-        elif not in_tree and disk_exists:
-            try:
-                disk_mode, disk_data = read_worktree_blob(disk_path)
-                disk_sha, _ = hash_object("blob", disk_data)
-                file_diffs.append(
-                    _compute_single_file_diff(
-                        path=path,
-                        status="added",
-                        old_bytes=None,
-                        new_bytes=disk_data,
-                        old_sha=None,
-                        new_sha=disk_sha,
-                        old_mode=None,
-                        new_mode=disk_mode,
-                    )
-                )
-            except OSError:
-                continue
-
-    return file_diffs
-
-
-def diff_trees(
-    repo_root: Path,
-    tree1_files: Dict[str, Tuple[int, str]],
-    tree2_files: Dict[str, Tuple[int, str]],
-    pathspecs: Optional[List[str]] = None,
-) -> List[FileDiff]:
-    """
-    Compute differences between two flattened trees.
-    """
-    all_paths = sorted(set(tree1_files.keys()) | set(tree2_files.keys()))
-    file_diffs: List[FileDiff] = []
-
-    for path in all_paths:
-        if not matches_pathspecs(path, pathspecs):
-            continue
-
-        in_t1 = path in tree1_files
-        in_t2 = path in tree2_files
-
-        if in_t1 and in_t2:
-            m1, sha1 = tree1_files[path]
-            m2, sha2 = tree2_files[path]
-            if sha1 == sha2 and m1 == m2:
-                continue
-
-            _, b1 = read_object(repo_root, sha1)
-            _, b2 = read_object(repo_root, sha2)
-
-            file_diffs.append(
-                _compute_single_file_diff(
-                    path=path,
-                    status="modified",
-                    old_bytes=b1,
-                    new_bytes=b2,
-                    old_sha=sha1,
-                    new_sha=sha2,
-                    old_mode=m1,
-                    new_mode=m2,
-                )
-            )
-        elif in_t2:
-            m2, sha2 = tree2_files[path]
-            _, b2 = read_object(repo_root, sha2)
-            file_diffs.append(
-                _compute_single_file_diff(
-                    path=path,
-                    status="added",
-                    old_bytes=None,
-                    new_bytes=b2,
-                    old_sha=None,
-                    new_sha=sha2,
-                    old_mode=None,
-                    new_mode=m2,
-                )
-            )
-        elif in_t1:
-            m1, sha1 = tree1_files[path]
-            _, b1 = read_object(repo_root, sha1)
-            file_diffs.append(
-                _compute_single_file_diff(
-                    path=path,
-                    status="deleted",
-                    old_bytes=b1,
-                    new_bytes=None,
-                    old_sha=sha1,
-                    new_sha=None,
-                    old_mode=m1,
-                    new_mode=None,
-                )
-            )
-
-    return file_diffs
+        old = tree_files.get(path)
+        new, content = _worktree_version(repo_root, path)
+        if old != new:
+            yield _file_diff(repo_root, path, old, new, content)
 
 
 def diff_commits(
@@ -488,28 +266,21 @@ def diff_commits(
     rev1: str,
     rev2: str,
     pathspecs: Optional[List[str]] = None,
-) -> List[FileDiff]:
+) -> Iterator[FileDiff]:
     """
     Compute differences between two commit revisions.
     """
-    c1_sha = resolve_ref(repo_root, rev1)
-    if not c1_sha:
-        raise RefError(f"Cannot resolve revision: '{rev1}'")
+    old_files = _commit_files(repo_root, resolve_commit(repo_root, rev1))
+    new_files = _commit_files(repo_root, resolve_commit(repo_root, rev2))
+    yield from diff_trees(repo_root, old_files, new_files, pathspecs)
 
-    c2_sha = resolve_ref(repo_root, rev2)
-    if not c2_sha:
-        raise RefError(f"Cannot resolve revision: '{rev2}'")
 
-    _, p1 = read_object(repo_root, c1_sha)
-    _, p2 = read_object(repo_root, c2_sha)
+def _edits(old: bytes, new: bytes) -> List[Edit]:
+    return myers_diff(split_lines(old), split_lines(new))
 
-    t1_sha = parse_commit(p1).tree_sha
-    t2_sha = parse_commit(p2).tree_sha
 
-    t1_files = flatten_tree(repo_root, t1_sha)
-    t2_files = flatten_tree(repo_root, t2_sha)
-
-    return diff_trees(repo_root, t1_files, t2_files, pathspecs=pathspecs)
+def _is_type_change(change: FileChange) -> bool:
+    return isinstance(change, Modified) and stat.S_IFMT(change.old_mode) != stat.S_IFMT(change.new_mode)
 
 
 def format_file_diff(file_diff: FileDiff, numstat: bool = False) -> str:
@@ -517,86 +288,44 @@ def format_file_diff(file_diff: FileDiff, numstat: bool = False) -> str:
     Format a single FileDiff into Git-compatible string output.
     Supports unified diff format and machine-readable numstat format.
     """
-    if file_diff.status == "unmerged":
-        return f"0\t0\t{file_diff.path}\n" if numstat else f"* Unmerged path {file_diff.path}\n"
-
+    path, change = file_diff.path, file_diff.change
+    if isinstance(change, Unmerged):
+        return f"0\t0\t{path}\n" if numstat else f"* Unmerged path {path}\n"
     if numstat:
-        if file_diff.is_binary:
-            return f"-\t-\t{file_diff.path}\n"
-        add, rm = compute_numstat(file_diff.edits)
-        return f"{add}\t{rm}\t{file_diff.path}\n"
+        if is_binary(file_diff.old) or is_binary(file_diff.new):
+            return f"-\t-\t{path}\n"
+        added, removed = compute_numstat(_edits(file_diff.old, file_diff.new))
+        return f"{added}\t{removed}\t{path}\n"
+    if isinstance(change, Modified) and _is_type_change(change):
+        # git shows a file <-> symlink change as the old path deleted and the new one added.
+        return (_format_patch(path, Deleted(mode=change.old_mode, sha=change.old_sha), file_diff.old, b"")
+                + _format_patch(path, Added(mode=change.new_mode, sha=change.new_sha), b"", file_diff.new))
+    return _format_patch(path, change, file_diff.old, file_diff.new)
 
-    # Unified diff format
-    out: List[str] = [f"diff --git a/{file_diff.path} b/{file_diff.path}\n"]
 
-    if file_diff.status == "added":
-        mode_oct = f"{file_diff.new_mode:o}" if file_diff.new_mode else "100644"
-        out.append(f"new file mode {mode_oct}\n")
-        new_hash = file_diff.new_sha[:7] if file_diff.new_sha else "0000000"
-        out.append(f"index 0000000..{new_hash}\n")
-        if file_diff.is_binary:
-            out.append(f"Binary files /dev/null and b/{file_diff.path} differ\n")
-            return "".join(out)
-        diff_body = format_unified_diff(
-            a_path=file_diff.path,
-            b_path=file_diff.path,
-            hunks=file_diff.hunks,
-            a_label="/dev/null",
-            b_label=f"b/{file_diff.path}",
-        )
-        out.append(diff_body)
-        return "".join(out)
-
-    elif file_diff.status == "deleted":
-        mode_oct = f"{file_diff.old_mode:o}" if file_diff.old_mode else "100644"
-        out.append(f"deleted file mode {mode_oct}\n")
-        old_hash = file_diff.old_sha[:7] if file_diff.old_sha else "0000000"
-        out.append(f"index {old_hash}..0000000\n")
-        if file_diff.is_binary:
-            out.append(f"Binary files a/{file_diff.path} and /dev/null differ\n")
-            return "".join(out)
-        diff_body = format_unified_diff(
-            a_path=file_diff.path,
-            b_path=file_diff.path,
-            hunks=file_diff.hunks,
-            a_label=f"a/{file_diff.path}",
-            b_label="/dev/null",
-        )
-        out.append(diff_body)
-        return "".join(out)
-
-    else:
-        # status == "modified"
-        old_hash = file_diff.old_sha[:7] if file_diff.old_sha else "0000000"
-        new_hash = file_diff.new_sha[:7] if file_diff.new_sha else "0000000"
-        mode_changed = (
-            file_diff.old_mode is not None
-            and file_diff.new_mode is not None
-            and file_diff.old_mode != file_diff.new_mode
-        )
-        if mode_changed:
-            out.append(f"old mode {file_diff.old_mode:o}\n")
-            out.append(f"new mode {file_diff.new_mode:o}\n")
-
-        content_changed = (file_diff.old_sha != file_diff.new_sha)
-        if content_changed:
-            if mode_changed:
-                out.append(f"index {old_hash}..{new_hash}\n")
-            else:
-                mode_str = f"{file_diff.new_mode:o}" if file_diff.new_mode else (f"{file_diff.old_mode:o}" if file_diff.old_mode else "100644")
-                out.append(f"index {old_hash}..{new_hash} {mode_str}\n")
-
-            if file_diff.is_binary:
-                out.append(f"Binary files a/{file_diff.path} and b/{file_diff.path} differ\n")
+def _format_patch(path: str, change: FileChange, old: bytes, new: bytes) -> str:
+    out: List[str] = [f"diff --git a/{path} b/{path}\n"]
+    a_label, b_label = f"a/{path}", f"b/{path}"
+    match change:
+        case Added(mode=mode, sha=sha):
+            out += [f"new file mode {mode:o}\n", f"index 0000000..{sha[:7]}\n"]
+            a_label = "/dev/null"
+        case Deleted(mode=mode, sha=sha):
+            out += [f"deleted file mode {mode:o}\n", f"index {sha[:7]}..0000000\n"]
+            b_label = "/dev/null"
+        case Modified(old_mode=old_mode, new_mode=new_mode, old_sha=old_sha, new_sha=new_sha):
+            if old_mode != new_mode:
+                out += [f"old mode {old_mode:o}\n", f"new mode {new_mode:o}\n"]
+            if old_sha == new_sha:  # mode-only change: no index line, no content
                 return "".join(out)
-
-            diff_body = format_unified_diff(
-                a_path=file_diff.path,
-                b_path=file_diff.path,
-                hunks=file_diff.hunks,
-                a_label=f"a/{file_diff.path}",
-                b_label=f"b/{file_diff.path}",
-            )
-            out.append(diff_body)
-
-        return "".join(out)
+            # The mode goes on the index line only when it did not change.
+            mode_suffix = f" {new_mode:o}" if old_mode == new_mode else ""
+            out.append(f"index {old_sha[:7]}..{new_sha[:7]}{mode_suffix}\n")
+        case Unmerged():
+            raise AssertionError("an unmerged path has no patch")
+    if is_binary(old) or is_binary(new):
+        out.append(f"Binary files {a_label} and {b_label} differ\n")
+    else:
+        hunks = generate_unified_hunks(_edits(old, new))
+        out.append(format_unified_diff(a_path=path, b_path=path, hunks=hunks, a_label=a_label, b_label=b_label))
+    return "".join(out)

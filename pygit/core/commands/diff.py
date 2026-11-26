@@ -5,11 +5,13 @@ CLI command adapter for 'pygit diff' (DD Section 5.1 & 7 M4).
 import argparse
 from dataclasses import dataclass, field
 import sys
-from typing import List
+from typing import Iterable, List
 
 from pygit.core.commands.base import BaseCommand
 from pygit.core.commit import parse_commit
 from pygit.core.diff import (
+    CannotHashError,
+    DiffError,
     FileDiff,
     diff_commit_worktree,
     diff_commits,
@@ -81,7 +83,7 @@ class DiffCommand(BaseCommand):
             sys.stderr.write("fatal: not a pygit repository (or any of the parent directories)\n")
             return 128
 
-        file_diffs: List[FileDiff] = []
+        file_diffs: Iterable[FileDiff] = []
         raw_positional = options.paths or []
 
         if "--" in raw_positional:
@@ -196,13 +198,29 @@ class DiffCommand(BaseCommand):
                 else:
                     file_diffs = diff_unstaged(repo_root, pathspecs=pathspecs)
 
-        # Format and output results
-        for fd in file_diffs:
-            formatted = format_file_diff(fd, numstat=options.numstat)
-            raw = formatted.encode("utf-8", errors="surrogateescape")
-            try:
-                sys.stdout.buffer.write(raw)
-            except AttributeError:
-                sys.stdout.write(formatted)
-
+        # Patches are written one file at a time, as git does: those before a file that
+        # cannot be read stay printed. numstat is computed in full before printing.
+        try:
+            if options.numstat:
+                _write("".join(format_file_diff(fd, numstat=True) for fd in file_diffs))
+            else:
+                for fd in file_diffs:
+                    _write(format_file_diff(fd))
+        except CannotHashError as e:
+            sys.stderr.write(f'error: open("{e.path}"): {e.reason}\nfatal: {e}\n')
+            return 128
+        except (DiffError, ObjectError) as e:
+            sys.stderr.write(f"fatal: {e}\n")
+            return 128
+        except RefError as e:  # its messages carry git's "fatal: " already
+            sys.stderr.write(f"{e}\n")
+            return 128
         return 0
+
+
+def _write(text: str) -> None:
+    raw = text.encode("utf-8", errors="surrogateescape")
+    try:
+        sys.stdout.buffer.write(raw)
+    except AttributeError:
+        sys.stdout.write(text)
