@@ -15,7 +15,7 @@ from pygit.core.commit import (
     UnmergedConflictsError,
     commit,
 )
-from pygit.core.refs import IdentityError, RefError
+from pygit.core.refs import BrokenRefError, IdentityError, RefError
 from pygit.core.worktree import WorktreeError, find_repo_root
 from pygit.storage.lockfile import LockError
 
@@ -111,6 +111,11 @@ class CommitCommand(BaseCommand):
         except (IdentityError, ValueError) as e:
             sys.stderr.write(f"fatal: {e}\n")
             return 1
+        except BrokenRefError as e:  # git's wording; the broken ref is left as it is
+            sys.stderr.write(
+                f"fatal: cannot lock ref 'HEAD': unable to resolve reference '{e.refname}': reference broken\n"
+            )
+            return 128
         except (RefError, LockError) as e:
             sys.stderr.write(f"fatal: Failed to update ref: {e}\n")
             return 1

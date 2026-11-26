@@ -318,3 +318,23 @@ def test_log_of_a_tree_or_blob_shows_nothing_like_git(repo: Path, capsys: pytest
 
     git = subprocess.run(["git", f"--git-dir={repo / '.pygit'}", "log", sha], capture_output=True, text=True)
     assert (code, *capsys.readouterr()) == (git.returncode, git.stdout, git.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("main_ref", [
+    pytest.param(None, id="unborn_branch"),
+    pytest.param("garbage\n", id="broken_branch"),
+])
+def test_log_on_a_branch_without_a_commit_fails_like_git(repo: Path, capsys: pytest.CaptureFixture, main_ref):
+    """An unborn branch has "no commits yet"; a branch file holding no SHA is broken, not unborn."""
+    ref = repo / ".pygit" / "refs" / "heads" / "main"
+    if main_ref is not None:
+        ref.write_text(main_ref)
+    capsys.readouterr()
+    try:
+        code = main(["log"])
+        git = subprocess.run(["git", f"--git-dir={repo / '.pygit'}", "log"], capture_output=True, text=True)
+    finally:
+        ref.unlink(missing_ok=True)
+
+    assert (code, *capsys.readouterr()) == (git.returncode, git.stdout, git.stderr)
+    assert code == 128

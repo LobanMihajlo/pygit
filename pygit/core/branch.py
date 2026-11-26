@@ -7,48 +7,15 @@ import os
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from pygit.core.refs import RefError, _read_ref_file, get_head, resolve_commit
+from pygit.core.refs import RefError, get_head, is_valid_refname, read_ref, resolve_commit
 from pygit.storage.fs import remove_empty_parents
 from pygit.storage.lockfile import LockFile
 
 
 def validate_branch_name(branch_name: str) -> None:
-    """
-    Validate branch name according to standard Git ref naming rules:
-    - Cannot be empty.
-    - Cannot start or end with '/' or '.'.
-    - Cannot contain '..', '//', '@{', '\\'.
-    - Cannot contain control chars, spaces, '~', '^', ':', '?', '*', '['.
-    - Cannot end with '.lock'.
-    - Cannot be 'HEAD'.
-    - Path components cannot start with '.' (e.g. 'foo/.bar' is invalid).
-    """
-    if not branch_name:
-        raise RefError("fatal: '' is not a valid branch name")
-
-    if branch_name == "HEAD":
-        raise RefError("fatal: 'HEAD' is not a valid branch name")
-
-    if branch_name.startswith("/") or branch_name.endswith("/"):
+    """A branch name follows git's ref name rules (is_valid_refname) and is not 'HEAD'."""
+    if branch_name == "HEAD" or not is_valid_refname(branch_name):
         raise RefError(f"fatal: '{branch_name}' is not a valid branch name")
-
-    if branch_name.startswith(".") or branch_name.endswith("."):
-        raise RefError(f"fatal: '{branch_name}' is not a valid branch name")
-
-    if branch_name.endswith(".lock"):
-        raise RefError(f"fatal: '{branch_name}' is not a valid branch name")
-
-    invalid_chars = set(" ~^:?*[\\")
-    if any(c in invalid_chars or ord(c) < 32 or ord(c) == 127 for c in branch_name):
-        raise RefError(f"fatal: '{branch_name}' is not a valid branch name")
-
-    if ".." in branch_name or "//" in branch_name or "@{" in branch_name:
-        raise RefError(f"fatal: '{branch_name}' is not a valid branch name")
-
-    # Check each slash-separated component
-    for part in branch_name.split("/"):
-        if not part or part.startswith("."):
-            raise RefError(f"fatal: '{branch_name}' is not a valid branch name")
 
 
 def list_branches(repo_root: Path) -> List[Tuple[str, bool]]:
@@ -126,10 +93,9 @@ def delete_branch(
         raise RefError(f"error: cannot delete branch '{branch_name}' checked out at '{repo_root}'")
 
     ref_path = repo_root / ".pygit" / "refs" / "heads" / Path(branch_name)
-    if not ref_path.is_file():
+    old_sha = read_ref(repo_root, f"refs/heads/{branch_name}")
+    if old_sha is None:
         raise RefError(f"error: branch '{branch_name}' not found")
-
-    old_sha = _read_ref_file(ref_path)
     ref_path.unlink()
 
     # Hierarchical names (feature/ui) leave directories behind; prune up to refs/heads

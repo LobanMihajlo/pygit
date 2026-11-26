@@ -31,22 +31,90 @@ class ConcurrencyError(RefError):
     pass
 
 
-def _read_ref_file(path: Path) -> str:
-    """Read a reference file using low-level POSIX syscalls, wrapping OSError in RefError."""
+class BrokenRefError(RefError):
+    """A ref file exists but does not hold a SHA (git: "reference broken")."""
+
+    def __init__(self, refname: str):
+        super().__init__(f"fatal: unable to resolve reference '{refname}': reference broken")
+        self.refname = refname
+
+
+_SHA_BYTES = re.compile(rb"[0-9a-fA-F]{40}")
+_SHA_TEXT = re.compile(r"[0-9a-fA-F]{40}")
+
+
+def _read_file(path: Path) -> Optional[bytes]:
+    """Raw content of a ref file; None when nothing is there (missing, or a directory)."""
     try:
-        fd = os.open(str(path), os.O_RDONLY)
+        fd = os.open(path, os.O_RDONLY)
         try:
             chunks = []
-            while True:
-                chunk = os.read(fd, 4096)
-                if not chunk:
-                    break
+            while chunk := os.read(fd, 4096):
                 chunks.append(chunk)
-            return b"".join(chunks).decode("utf-8").strip()
+            return b"".join(chunks)
         finally:
             os.close(fd)
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return None
     except OSError as e:
-        raise RefError(f"Failed to read ref file at {path}: {e}") from e
+        raise RefError(f"fatal: cannot read {path}: {e}") from e
+
+
+def _sha_in(raw: bytes) -> Optional[str]:
+    """The SHA a ref file holds ("<40 hex>\n"), or None if it holds anything else."""
+    value = raw.strip()
+    return value.decode("ascii").lower() if _SHA_BYTES.fullmatch(value) else None
+
+
+def is_valid_refname(name: str) -> bool:
+    """
+    git's ref name rules (git check-ref-format): no empty, '.'-leading or '..' components,
+    no leading or trailing '/', no control characters or any of ' ~^:?*[\\', no '@{',
+    and not ending in '.lock' or '.'. Besides keeping names portable, the rules keep a
+    name from leaving the refs directory ('..') or naming a lock file.
+    """
+    if not name or name.startswith("/") or name.endswith(("/", ".", ".lock")):
+        return False
+    if ".." in name or "@{" in name:
+        return False
+    if any(c in " ~^:?*[\\" or ord(c) < 32 or ord(c) == 127 for c in name):
+        return False
+    return all(part and not part.startswith(".") for part in name.split("/"))
+
+
+def read_ref(repo_root: Path, refname: str) -> Optional[str]:
+    """
+    The SHA stored in ref `refname` (e.g. 'refs/heads/main'); None if the ref does not exist.
+    A ref file holding anything but a SHA raises BrokenRefError: whoever writes the ref next
+    must not mistake it for "no commits yet" and start a new history over it.
+    """
+    raw = _read_file(repo_root / ".pygit" / refname)
+    if raw is None:
+        return None
+    sha = _sha_in(raw)
+    if sha is None:
+        raise BrokenRefError(refname)
+    return sha
+
+
+def _read_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
+    """HEAD as (symbolic ref name, None) or (None, detached SHA)."""
+    head_file = repo_root / ".pygit" / "HEAD"
+    raw = _read_file(head_file)
+    if raw is None:
+        raise RefError(f"HEAD file not found at {head_file}")
+    if raw.startswith(b"ref:"):
+        try:
+            refname = raw[4:].decode("utf-8").strip()
+        except UnicodeDecodeError:
+            refname = ""
+        if not refname.startswith("refs/") or not is_valid_refname(refname):
+            raise RefError("fatal: HEAD is corrupt: not a valid symbolic ref")
+        return refname, None
+    sha = _sha_in(raw)
+    if sha is None:
+        raise RefError("fatal: HEAD is corrupt: neither a symbolic ref nor a SHA")
+    return None, sha
 
 
 def resolve_identity(
@@ -148,88 +216,47 @@ def get_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
     Returns:
       (branch_name, commit_sha) for a symbolic ref (commit_sha is None if unborn branch).
       (None, commit_sha) for a detached HEAD pointing directly to a commit SHA.
+    A current branch whose ref is broken raises BrokenRefError (it is not "unborn").
     """
-    head_file = repo_root / ".pygit" / "HEAD"
-    if not head_file.is_file():
-        raise RefError(f"HEAD file not found at {head_file}")
-
-    head_content = _read_ref_file(head_file)
-
-    if head_content.startswith("ref:"):
-        ref_path_str = head_content[4:].strip()
-        if ref_path_str.startswith("refs/heads/"):
-            branch_name = ref_path_str[len("refs/heads/"):]
-        else:
-            branch_name = ref_path_str
-
-        ref_target = repo_root / ".pygit" / Path(ref_path_str)
-        if ref_target.is_file():
-            commit_sha = _read_ref_file(ref_target)
-            return branch_name, commit_sha
-        else:
-            # Unborn branch (no commits yet)
-            return branch_name, None
-    else:
-        # Detached HEAD: direct commit SHA
-        return None, head_content
+    refname, detached_sha = _read_head(repo_root)
+    if refname is None:
+        return None, detached_sha
+    return refname.removeprefix("refs/heads/"), read_ref(repo_root, refname)
 
 
 def update_head(
     repo_root: Path,
     new_commit_sha: str,
-    expected_old_sha: Optional[str] = None,
+    expected_old_sha: Optional[str],
 ) -> None:
     """
-    Atomically update the current ref or detached HEAD to new_commit_sha using LockFile.
-    Verifies that the ref still matches expected_old_sha before committing (optimistic concurrency).
+    Atomically move the current branch (or a detached HEAD) to new_commit_sha.
+
+    expected_old_sha is the value the caller based its work on; None means "no value"
+    (an unborn branch). It is compared with the current value under the lock
+    (DD Section 2.4), so a concurrent update is detected instead of overwritten.
+    A broken ref is never overwritten.
     """
-    head_file = repo_root / ".pygit" / "HEAD"
-    if not head_file.is_file():
-        raise RefError(f"HEAD file not found at {head_file}")
+    refname, _ = _read_head(repo_root)
+    target = repo_root / ".pygit" / (refname or "HEAD")
+    name = refname or "HEAD"
+    target.parent.mkdir(parents=True, exist_ok=True)
 
-    head_content = head_file.read_text(encoding="utf-8").strip()
+    with LockFile(target) as lock:
+        raw = lock.read_existing()
+        current_sha = None if raw is None else _sha_in(raw)
+        if raw is not None and current_sha is None:
+            raise BrokenRefError(name)
 
-    if head_content.startswith("ref:"):
-        ref_path_str = head_content[4:].strip()
-        ref_target = repo_root / ".pygit" / Path(ref_path_str)
-        ref_target.parent.mkdir(parents=True, exist_ok=True)
+        if current_sha != expected_old_sha:
+            if expected_old_sha is None:
+                raise ConcurrencyError(f"Expected unborn branch {name}, but ref already exists at {current_sha}")
+            if current_sha is None:
+                raise ConcurrencyError(f"Expected ref {name} to be {expected_old_sha}, but it does not exist")
+            raise ConcurrencyError(f"Ref {name} was concurrently modified from {expected_old_sha} to {current_sha}")
 
-        with LockFile(ref_target) as lock:
-            raw_existing = lock.read_existing()
-            current_sha = raw_existing.decode("utf-8").strip() if raw_existing is not None else None
-
-            # Concurrency verification (DD §2.4 Step 4) under the lock
-            if expected_old_sha is not None:
-                if current_sha is None:
-                    raise ConcurrencyError(
-                        f"Expected ref {ref_path_str} to be {expected_old_sha}, but it does not exist"
-                    )
-                if current_sha != expected_old_sha:
-                    raise ConcurrencyError(
-                        f"Ref {ref_path_str} was concurrently modified from {expected_old_sha} to {current_sha}"
-                    )
-            else:
-                # Unborn branch: ref must NOT exist yet
-                if current_sha is not None:
-                    raise ConcurrencyError(
-                        f"Expected unborn branch {ref_path_str}, but ref already exists at {current_sha}"
-                    )
-
-            lock.write(f"{new_commit_sha}\n".encode("ascii"))
-            lock.commit()
-    else:
-        # Detached HEAD: update .pygit/HEAD directly under LockFile
-        with LockFile(head_file) as lock:
-            raw_existing = lock.read_existing()
-            current_head = raw_existing.decode("utf-8").strip() if raw_existing is not None else ""
-
-            if expected_old_sha is not None and current_head != expected_old_sha:
-                raise ConcurrencyError(
-                    f"HEAD was concurrently modified from {expected_old_sha} to {current_head}"
-                )
-
-            lock.write(f"{new_commit_sha}\n".encode("ascii"))
-            lock.commit()
+        lock.write(f"{new_commit_sha}\n".encode("ascii"))
+        lock.commit()
 
 
 def _write_head(repo_root: Path, content: str) -> None:
@@ -277,33 +304,34 @@ def clear_merge_state(repo_root: Path) -> None:
             pass
 
 
+# Where git looks for a name, in order (gitrevisions(7), "<refname>"): the first one that
+# holds a SHA wins. So 'main' is refs/heads/main, 'heads/main' is refs/heads/main, and
+# 'ORIG_HEAD' or 'MERGE_HEAD' are files in .pygit itself.
+_REF_LOOKUP = ("{}", "refs/{}", "refs/tags/{}", "refs/heads/{}", "refs/remotes/{}", "refs/remotes/{}/HEAD")
+
+
 def resolve_ref(repo_root: Path, ref_name: str) -> Optional[str]:
     """
-    Resolve a reference name to a 40-character commit SHA-1 digest.
-    Checks:
-    1. 'HEAD'
-    2. Direct path relative to .pygit/ (e.g. 'refs/heads/main')
-    3. Branch name under .pygit/refs/heads/ (e.g. 'main')
-    4. Direct 40-char SHA
+    Resolve a revision name to a SHA (not checked to exist): 'HEAD', a full 40-hex SHA,
+    or a ref name looked up as git does (_REF_LOOKUP). None if nothing matches.
+
+    A candidate that exists but holds no SHA is skipped, as git ignores broken refs when
+    looking a name up: 'config' or 'index' name files in .pygit, but not refs. A name
+    that breaks the ref name rules ('..', ...) never matches, so it cannot reach a file
+    outside .pygit.
     """
     if ref_name == "HEAD":
         _, sha = get_head(repo_root)
         return sha
-
-    # Check direct relative path
-    direct_target = repo_root / ".pygit" / ref_name
-    if direct_target.is_file():
-        return _read_ref_file(direct_target)
-
-    # Check branch name
-    branch_target = repo_root / ".pygit" / "refs" / "heads" / ref_name
-    if branch_target.is_file():
-        return _read_ref_file(branch_target)
-
-    # Check if raw 40-hex SHA
-    if len(ref_name) == 40 and all(c in "0123456789abcdefABCDEF" for c in ref_name):
+    if _SHA_TEXT.fullmatch(ref_name):
         return ref_name.lower()
-
+    if not is_valid_refname(ref_name):
+        return None
+    for pattern in _REF_LOOKUP:
+        raw = _read_file(repo_root / ".pygit" / pattern.format(ref_name))
+        sha = None if raw is None else _sha_in(raw)
+        if sha is not None:
+            return sha
     return None
 
 

@@ -86,10 +86,13 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
   restores its pre-merge state with a hard reset plus auto-stash, which can rewrite the worktree
   (even delete untracked files); the differential test compares pygit with the pre-merge state.
 
+- pygit does not print git's "warning: ignoring broken ref <name>" when a name lookup skips a
+  ref file that holds no SHA (git prints it once per lookup, so the count is an accident of
+  its internals); the outcome is the same (tests in `tests/compat/test_compat_refs.py`).
+
 ## Known open issues (remove entries as they are fixed)
 
 - pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
-- `resolve_ref` reads any file under `.pygit/`.
 - merge3 property tests only hit the early-return fast paths.
 - merge3 does not shape conflict hunks like git's xdiff (moving lines both sides share out of the
   markers, re-joining conflicts <= 3 lines apart): add/add of similar files differs

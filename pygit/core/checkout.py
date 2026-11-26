@@ -13,10 +13,12 @@ from pygit.core.branch import create_branch, validate_branch_name
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index, IndexEntry, update_index
 from pygit.core.refs import (
+    BrokenRefError,
     RefError,
-    _read_ref_file,
     clear_merge_state,
     get_head,
+    is_valid_refname,
+    read_ref,
     resolve_ref,
     set_head_detached,
     set_head_to_branch,
@@ -355,17 +357,19 @@ def checkout(
         if not target_commit_sha:
             raise RefError(f"fatal: '{rev}' is not a commit and a branch '{target}' cannot be created from it")
         target_branch: Optional[str] = target
-    elif branch_ref_path.is_file():
-        rev = target
-        target_commit_sha = _read_ref_file(branch_ref_path)
-        target_branch = target
     else:
         rev = target
-        resolved = resolve_ref(repo_root, target)
+        branch_sha = None
+        if is_valid_refname(target):
+            try:
+                branch_sha = read_ref(repo_root, f"refs/heads/{target}")
+            except BrokenRefError:  # git ignores a broken ref when it looks a name up
+                pass
+        resolved = branch_sha or resolve_ref(repo_root, target)
         if not resolved:
             raise RefError(f"error: pathspec '{target}' did not match any file(s) known to git")
         target_commit_sha = resolved
-        target_branch = None
+        target_branch = target if branch_sha else None
     _verify_commit(repo_root, target_commit_sha, rev)
 
     is_new_branch = create_branch_flag

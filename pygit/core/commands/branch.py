@@ -15,10 +15,7 @@ from pygit.core.branch import (
     list_branches,
 )
 from pygit.core.commit import parse_commit
-from pygit.core.refs import (
-    RefError,
-    resolve_ref,
-)
+from pygit.core.refs import BrokenRefError, RefError, read_ref
 from pygit.core.worktree import WorktreeError, find_repo_root
 from pygit.storage.objects import read_object
 
@@ -133,9 +130,9 @@ class BranchCommand(BaseCommand):
                     force=options.force,
                 )
                 return 0
-            except RefError as e:
+            except RefError as e:  # every creation error is fatal in git: exit 128
                 print(str(e), file=sys.stderr)
-                return 1
+                return 128
 
         # 3. Listing Mode (default when no branch name is given)
         try:
@@ -156,7 +153,10 @@ class BranchCommand(BaseCommand):
                     label_width = len(branch_name) + 2
 
                 if options.verbose:
-                    sha = resolve_ref(repo_root, branch_name) or ""
+                    try:
+                        sha = read_ref(repo_root, f"refs/heads/{branch_name}") or ""
+                    except BrokenRefError:  # listed, but there is no commit to describe
+                        sha = ""
                     subject = ""
                     if sha:
                         try:

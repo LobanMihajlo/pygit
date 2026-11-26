@@ -18,14 +18,6 @@ from pygit.core.refs import get_head, update_head
 from pygit.storage.objects import write_object
 
 
-def test_log_unborn_branch_fails(repo: Path, capsys: pytest.CaptureFixture):
-    res = main(["log"])
-    assert res == 1
-
-    captured = capsys.readouterr()
-    assert "does not have any commits yet" in captured.err
-
-
 def test_log_single_commit_default(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "file.txt").write_bytes(b"hello\n")
     main(["add", "file.txt"])
@@ -139,18 +131,6 @@ def test_log_custom_revision(repo: Path, capsys: pytest.CaptureFixture):
     lines = captured.out.strip().split("\n")
     assert len(lines) == 1
     assert "first" in lines[0]
-
-
-def test_log_ambiguous_revision_fails(repo: Path, capsys: pytest.CaptureFixture):
-    (repo / "f.txt").write_bytes(b"1\n")
-    main(["add", "f.txt"])
-    main(["commit", "-m", "first", "--author", "A <a@ex.com>"])
-
-    res = main(["log", "nonexistent_branch"])
-    assert res == 1
-
-    captured = capsys.readouterr()
-    assert "ambiguous argument 'nonexistent_branch'" in captured.err
 
 
 def test_log_merge_commit_formatting(repo: Path, capsys: pytest.CaptureFixture):

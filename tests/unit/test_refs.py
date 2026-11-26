@@ -8,6 +8,7 @@ import pytest
 
 from pygit.cli import main
 from pygit.core.refs import (
+    BrokenRefError,
     ConcurrencyError,
     IdentityError,
     RefError,
@@ -162,6 +163,101 @@ def test_resolve_ref(repo: Path, make_commit):
     assert resolve_ref(repo, "refs/heads/main") == commit_sha
     assert resolve_ref(repo, commit_sha) == commit_sha
     assert resolve_ref(repo, "nonexistent") is None
+
+
+@pytest.mark.parametrize("expected", [
+    pytest.param(None, id="none_means_no_value"),
+    pytest.param("0" * 40, id="another_sha"),
+])
+def test_update_head_detached_checks_the_expected_value(repo: Path, make_commit, expected):
+    """None means "expect no value" on a detached HEAD too, not "don't check": a detached
+    HEAD always has a value, so a caller passing None is working from a stale view."""
+    sha1 = make_commit(repo, "commit 1")
+    sha2 = make_commit(repo, "commit 2", parents=[sha1])
+    (repo / ".pygit" / "HEAD").write_text(f"{sha1}\n")
+
+    with pytest.raises(ConcurrencyError):
+        update_head(repo, sha2, expected_old_sha=expected)
+
+    assert (repo / ".pygit" / "HEAD").read_text() == f"{sha1}\n"
+
+
+def test_update_head_never_overwrites_a_broken_ref(repo: Path, make_commit):
+    """A branch holding no SHA is broken, not unborn: moving it would start a new history over it."""
+    sha = make_commit(repo, "commit")
+    ref = repo / ".pygit" / "refs" / "heads" / "main"
+    ref.write_text("garbage\n")
+
+    with pytest.raises(BrokenRefError):
+        update_head(repo, sha, expected_old_sha=None)
+
+    assert ref.read_text() == "garbage\n"
+    ref.write_text(f"{sha}\n")  # a valid repository for the fsck at teardown
+
+
+LOOKUP_ORDER = [".pygit/x", "refs/x", "refs/tags/x", "refs/heads/x", "refs/remotes/x", "refs/remotes/x/HEAD"]
+
+
+@pytest.mark.parametrize("first", [
+    pytest.param(i, id=f"{LOOKUP_ORDER[i]}_before_{LOOKUP_ORDER[i + 1]}") for i in range(4)
+] + [pytest.param(5, id="refs/remotes/x/HEAD_alone")])
+def test_resolve_ref_looks_a_name_up_in_git_order(repo: Path, make_commit, first: int):
+    """
+    gitrevisions(7): <name> is the first of $GIT_DIR/<name>, refs/<name>, refs/tags/<name>,
+    refs/heads/<name>, refs/remotes/<name>, refs/remotes/<name>/HEAD that exists. Checked
+    pairwise: of two neighbours in that list, the earlier one wins. (refs/remotes/x and
+    refs/remotes/x/HEAD cannot both exist: one is a file, the other needs a directory.)
+    """
+    winner = make_commit(repo, "winner")
+    loser = make_commit(repo, "loser", parents=[winner])
+    places = [(LOOKUP_ORDER[first], winner)] + ([(LOOKUP_ORDER[first + 1], loser)] if first < 4 else [])
+    for place, sha in places:
+        path = repo / ".pygit" / place.removeprefix(".pygit/")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{sha}\n")
+
+    assert resolve_ref(repo, "x") == winner
+
+
+@pytest.mark.parametrize("name", [
+    pytest.param("../outside", id="relative_path_out_of_git_dir"),
+    pytest.param("refs/../../outside", id="dotdot_inside_a_ref_name"),
+    pytest.param("ABSOLUTE", id="absolute_path"),
+])
+def test_resolve_ref_never_reads_outside_the_git_dir(repo: Path, make_commit, name: str):
+    """A file outside .pygit holding a SHA is still not a ref (git: ref name rules)."""
+    sha = make_commit(repo, "commit")
+    outside = repo / ".pygit" / ".." / "outside"
+    outside.write_text(f"{sha}\n")
+    name = str(outside.resolve()) if name == "ABSOLUTE" else name
+
+    assert resolve_ref(repo, name) is None
+
+
+@pytest.mark.parametrize("content", [
+    pytest.param(b"garbage\n", id="neither_ref_nor_sha"),
+    pytest.param(b"ref: ../../outside\n", id="symbolic_ref_outside_refs"),
+    pytest.param(b"ref: refs/heads/\xff\n", id="non_utf8_ref_name"),
+    pytest.param(b"", id="empty"),
+])
+def test_get_head_rejects_a_corrupt_head(repo: Path, content: bytes):
+    head = repo / ".pygit" / "HEAD"
+    head.write_bytes(content)
+    try:
+        with pytest.raises(RefError, match="HEAD is corrupt"):
+            get_head(repo)
+    finally:
+        head.write_text("ref: refs/heads/main\n")
+
+
+def test_get_head_reports_a_broken_current_branch(repo: Path):
+    ref = repo / ".pygit" / "refs" / "heads" / "main"
+    ref.write_text("garbage\n")
+    try:
+        with pytest.raises(BrokenRefError):
+            get_head(repo)
+    finally:
+        ref.unlink()
 
 
 def test_resolve_identity_cli_flag(repo: Path):

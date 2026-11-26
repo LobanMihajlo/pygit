@@ -7,7 +7,7 @@ from typing import List, Optional
 from pygit.core.commands.base import BaseCommand
 from pygit.core.commit import Commit
 from pygit.core.log import HistoryError, UnreadableParentError, traverse_commits
-from pygit.core.refs import RefError, get_head, resolve_ref
+from pygit.core.refs import BrokenRefError, RefError, get_head, resolve_ref
 from pygit.core.worktree import WorktreeError, find_repo_root
 from pygit.storage.objects import ObjectError
 
@@ -124,23 +124,28 @@ class LogCommand(BaseCommand):
             sys.stderr.write(f"fatal: {e}\n")
             return 1
 
-        # 1. Resolve starting revision
-        start_sha = resolve_ref(repo_root, options.revision)
+        # 1. Resolve the starting revision (git's messages; all exit 128)
+        try:
+            start_sha = resolve_ref(repo_root, options.revision)
+        except BrokenRefError:  # HEAD's branch holds no SHA: not "no commits yet"
+            sys.stderr.write("fatal: your current branch appears to be broken\n")
+            return 128
+        except RefError as e:
+            sys.stderr.write(f"{e}\n")
+            return 128
         if not start_sha:
             if options.revision == "HEAD":
-                try:
-                    branch_name, _ = get_head(repo_root)
-                except RefError:
-                    branch_name = "HEAD"
+                branch_name, _ = get_head(repo_root)
                 sys.stderr.write(
-                    f"fatal: your current branch '{branch_name or 'HEAD'}' does not have any commits yet\n"
+                    f"fatal: your current branch '{branch_name}' does not have any commits yet\n"
                 )
-                return 1
             else:
                 sys.stderr.write(
                     f"fatal: ambiguous argument '{options.revision}': unknown revision or path not in the working tree.\n"
+                    "Use '--' to separate paths from revisions, like this:\n"
+                    "'git <command> [<revision>...] -- [<file>...]'\n"
                 )
-                return 1
+            return 128
 
         # 2. Print as the walk goes: a commit already shown stays on screen if a later
         # parent turns out to be unreadable, as in git.

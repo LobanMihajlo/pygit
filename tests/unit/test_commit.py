@@ -122,6 +122,30 @@ def test_commit_command_initial_commit(repo: Path, capsys: pytest.CaptureFixture
     assert parsed.message == "feat: initial commit\n"
 
 
+def test_commit_on_a_broken_branch_fails_and_keeps_the_ref(repo: Path, capsys: pytest.CaptureFixture):
+    """
+    A branch file holding no SHA is broken, not unborn: committing must not start a new
+    root commit over it (git: "unable to resolve reference ... reference broken").
+    """
+    (repo / "file1.txt").write_bytes(b"first\n")
+    main(["add", "file1.txt"])
+    ref = repo / ".pygit" / "refs" / "heads" / "main"
+    ref.write_text("garbage\n")
+    objects_before = sorted((repo / ".pygit" / "objects").rglob("*"))
+    capsys.readouterr()
+    try:
+        code = main(["commit", "-m", "first", "--author", "Dev <dev@ex.com>"])
+        assert ref.read_text() == "garbage\n"
+    finally:
+        ref.unlink()
+
+    assert code == 128
+    assert capsys.readouterr().err == (
+        "fatal: cannot lock ref 'HEAD': unable to resolve reference 'refs/heads/main': reference broken\n"
+    )
+    assert sorted((repo / ".pygit" / "objects").rglob("*")) == objects_before
+
+
 def test_commit_command_child_commit(repo: Path):
     # Commit 1
     (repo / "file1.txt").write_bytes(b"first\n")
