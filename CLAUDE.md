@@ -29,8 +29,9 @@ reads it via `git --git-dir=.pygit`.
 ```
 pygit/cli.py              argparse dispatch → core/commands/*
 pygit/core/commands/      thin CLI adapters (typed *Options dataclasses); no domain logic here
-pygit/core/               domain: init, add, index, tree, commit, refs, branch, checkout, diff, merge, worktree
-pygit/algo/               diff (Myers), merge (merge3), graph (merge base / traversal)
+pygit/core/               domain: init, add, index, tree, commit, refs, branch, checkout, diff, merge, worktree,
+                          log (reads commits: merge-base graph, log walk)
+pygit/algo/               diff (Myers), merge (merge3), graph (merge base, pure)
 pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all, atomic_write, fsync)
 ```
 
@@ -88,11 +89,8 @@ pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all,
 ## Known open issues (remove entries as they are fixed)
 
 - pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
-- `algo/graph.py` does I/O and imports core/storage (DD 2.3 violation).
-- `resolve_ref` reads any file under `.pygit/`; `log` on a non-commit exits 0 silently.
+- `resolve_ref` reads any file under `.pygit/`.
 - merge3 property tests only hit the early-return fast paths.
-- `traverse_commits` (used by `log`) still treats an unreadable commit as the end of history;
-  `load_commit_graph` (merge) raises instead.
 - merge3 does not shape conflict hunks like git's xdiff (moving lines both sides share out of the
   markers, re-joining conflicts <= 3 lines apart): add/add of similar files differs
   (excluded from the merge differential test until fixed).

@@ -4,11 +4,12 @@ import datetime
 import sys
 from typing import List, Optional
 
-from pygit.algo.graph import traverse_commits
 from pygit.core.commands.base import BaseCommand
 from pygit.core.commit import Commit
+from pygit.core.log import HistoryError, UnreadableParentError, traverse_commits
 from pygit.core.refs import RefError, get_head, resolve_ref
 from pygit.core.worktree import WorktreeError, find_repo_root
+from pygit.storage.objects import ObjectError
 
 
 @dataclass(frozen=True)
@@ -141,21 +142,27 @@ class LogCommand(BaseCommand):
                 )
                 return 1
 
-        # 2. Traverse history DAG using algo.graph
-        output_blocks: List[str] = []
-        for current_sha, commit in traverse_commits(
-            repo_root,
-            [start_sha],
-            max_count=options.max_count,
-            first_parent=options.first_parent,
-        ):
-            if options.oneline:
-                sys.stdout.write(f"{format_commit_oneline(current_sha, commit)}\n")
-            else:
-                output_blocks.append(format_commit_standard(current_sha, commit))
-
-        # Print standard formatted output with double newlines between commits
-        if not options.oneline and output_blocks:
-            sys.stdout.write("\n\n".join(output_blocks) + "\n")
+        # 2. Print as the walk goes: a commit already shown stays on screen if a later
+        # parent turns out to be unreadable, as in git.
+        try:
+            for i, (current_sha, commit) in enumerate(traverse_commits(
+                repo_root,
+                [start_sha],
+                max_count=options.max_count,
+                first_parent=options.first_parent,
+            )):
+                if options.oneline:
+                    sys.stdout.write(f"{format_commit_oneline(current_sha, commit)}\n")
+                else:
+                    separator = "\n" if i else ""
+                    sys.stdout.write(f"{separator}{format_commit_standard(current_sha, commit)}\n")
+        except UnreadableParentError as e:
+            sys.stderr.write(
+                f"error: Could not read {e.parent}\nfatal: Failed to traverse parents of commit {e.child}\n"
+            )
+            return 128
+        except (HistoryError, ObjectError) as e:
+            sys.stderr.write(f"fatal: {e}\n")
+            return 128
 
         return 0

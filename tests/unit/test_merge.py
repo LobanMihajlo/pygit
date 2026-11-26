@@ -611,6 +611,38 @@ def test_merge_unrelated_histories(repo: Path, capsys):
     assert "fatal: refusing to merge unrelated histories" in err
 
 
+def test_merge_with_an_unreadable_history_fails_and_changes_nothing(repo: Path, capsys):
+    """
+    A missing commit object must stop the merge (git exits 128): read as a root it would
+    give a different merge base, or none, and so a different merge result.
+    """
+    (repo / "base.txt").write_text("base\n", encoding="utf-8")
+    base_sha = _commit_all(repo, "Base commit")
+    checkout(repo, "feature", create_branch_flag=True)
+    (repo / "feat.txt").write_text("feat content\n", encoding="utf-8")
+    _commit_all(repo, "Feat commit", date="1700000100 +0000")
+    checkout(repo, "main")
+    (repo / "main.txt").write_text("main content\n", encoding="utf-8")
+    main_sha = _commit_all(repo, "Main commit", date="1700000200 +0000")
+    index_before = (repo / ".pygit" / "index").read_bytes()
+    obj = repo / ".pygit" / "objects" / base_sha[:2] / base_sha[2:]
+    saved, mode = obj.read_bytes(), obj.stat().st_mode
+    obj.unlink()
+    capsys.readouterr()
+    try:
+        code = MergeCommand.run(MergeOptions(branch="feature"))
+    finally:
+        obj.write_bytes(saved)
+        os.chmod(obj, mode)
+
+    assert code == 128
+    assert capsys.readouterr().err == f"fatal: cannot read {base_sha}, a parent of commit {main_sha}\n"
+    assert get_head(repo) == ("main", main_sha)
+    assert (repo / ".pygit" / "index").read_bytes() == index_before
+    assert not (repo / "feat.txt").exists()
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+
+
 def test_merge_multiple_merge_bases_criss_cross(repo: Path, capsys):
     """
     Merging branches with multiple merge bases (criss-cross) outputs

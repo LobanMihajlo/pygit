@@ -10,6 +10,7 @@ from typing import Optional
 
 from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError
 from pygit.core.commands.base import BaseCommand
+from pygit.core.log import HistoryError
 from pygit.core.merge import (
     AbortBlockedError,
     MergeStatus,
@@ -23,6 +24,7 @@ from pygit.core.merge import (
 from pygit.core.refs import ConcurrencyError, IdentityError, RefError
 from pygit.core.worktree import WorktreeError, find_repo_root
 from pygit.storage.lockfile import LockError
+from pygit.storage.objects import ObjectError
 
 
 @dataclass(frozen=True)
@@ -118,6 +120,9 @@ class MergeCommand(BaseCommand):
         except MultipleMergeBasesError:
             print("fatal: multiple merge bases found", file=sys.stderr)
             return 1
+        except (HistoryError, ObjectError) as e:  # history cannot be read: no merge base to trust
+            print(f"fatal: {e}", file=sys.stderr)
+            return 128
         except (RefError, IdentityError) as e:
             print(str(e), file=sys.stderr)
             return 1

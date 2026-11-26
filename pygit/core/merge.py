@@ -21,10 +21,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple, Union
 
-from pygit.algo.graph import (
-    find_merge_base,
-    load_commit_graph,
-)
+from pygit.algo.graph import find_merge_base
 from pygit.algo.merge import merge3
 from pygit.core.checkout import CheckoutPlan, Version, apply_checkout_plan, plan_checkout
 from pygit.core.commit import (
@@ -32,6 +29,7 @@ from pygit.core.commit import (
     parse_commit,
 )
 from pygit.core.index import MODE_SYMLINK, Index, IndexEntry, update_index
+from pygit.core.log import load_commit_graph
 from pygit.core.refs import (
     RefError,
     clear_merge_state,

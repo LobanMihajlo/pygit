@@ -17,10 +17,10 @@ from pygit.algo.graph import (
     find_merge_base,
     find_merge_bases,
     is_ancestor,
-    load_commit_graph,
 )
 from pygit.algo.merge import merge3
 from pygit.cli import main
+from pygit.core.log import load_commit_graph
 from pygit.core.index import Index
 from pygit.core.commands.merge import MergeCommand, MergeOptions
 from pygit.core.refs import get_head, resolve_ref
