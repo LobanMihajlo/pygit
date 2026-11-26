@@ -4,9 +4,14 @@ Computes differences between working tree, index, and commit trees using Myers a
 
 Each diff function yields one FileDiff per changed path, in path order, as it goes: like
 git, a patch already printed stays printed when a later file cannot be read.
+
+Arguments (parse_diff_args): options first, then revisions, then paths. Not supported:
+options after a revision, revision syntax beyond a name or SHA (A..B, HEAD~1), three or
+more revisions, blob arguments, and glob pathspecs.
 """
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import stat
 from typing import Dict, Iterable, Iterator, List, Optional, Tuple
@@ -22,9 +27,9 @@ from pygit.algo.diff import (
 )
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index
-from pygit.core.refs import BrokenRefError, get_head, resolve_commit
+from pygit.core.refs import BrokenRefError, get_head, resolve_ref
 from pygit.core.tree import flatten_tree
-from pygit.core.worktree import is_modified, read_worktree_blob
+from pygit.core.worktree import is_modified, read_worktree_blob, to_repo_path
 from pygit.storage.objects import ObjectError, hash_object, read_object
 
 # A path's version on one side of a diff: (git mode, blob SHA). None = absent.
@@ -95,16 +100,11 @@ class FileDiff:
 
 
 def matches_pathspecs(path: str, pathspecs: Optional[List[str]]) -> bool:
-    """Check if path matches any of the given pathspecs (file path or directory prefix)."""
+    """A repository-relative path matches a pathspec that names it or a directory
+    above it; '' (the repository root) matches everything. No pathspecs: all match."""
     if not pathspecs:
         return True
-    for ps in pathspecs:
-        clean = ps.strip().rstrip("/")
-        if not clean:
-            return True
-        if path == clean or path.startswith(clean + "/"):
-            return True
-    return False
+    return any(ps == "" or path == ps or path.startswith(ps + "/") for ps in pathspecs)
 
 
 def _read_blob(repo_root: Path, sha: str) -> bytes:
@@ -160,16 +160,15 @@ def _file_diff(
     return FileDiff(path=path, change=change, old=old_bytes, new=new_bytes)
 
 
-def _commit_files(repo_root: Path, commit_sha: str) -> Dict[str, Version]:
-    _, payload = read_object(repo_root, commit_sha)
-    return flatten_tree(repo_root, parse_commit(payload).tree_sha)
+def _tree_files(repo_root: Path, tree_sha: str) -> Dict[str, Version]:
+    return flatten_tree(repo_root, tree_sha)
 
 
 def _index_files(index: Index) -> Dict[str, Version]:
     return {path: (entry.mode, entry.sha1) for path, entry in index.entries.items()}
 
 
-def diff_trees(
+def _diff_maps(
     repo_root: Path,
     old_files: Dict[str, Version],
     new_files: Dict[str, Version],
@@ -188,6 +187,16 @@ def diff_trees(
         old, new = old_files.get(path), new_files.get(path)
         if old != new:
             yield _file_diff(repo_root, path, old, new)
+
+
+def diff_trees(
+    repo_root: Path,
+    old_tree: str,
+    new_tree: str,
+    pathspecs: Optional[List[str]] = None,
+) -> Iterator[FileDiff]:
+    """Differences between two trees."""
+    yield from _diff_maps(repo_root, _tree_files(repo_root, old_tree), _tree_files(repo_root, new_tree), pathspecs)
 
 
 def diff_unstaged(
@@ -223,34 +232,33 @@ def diff_unstaged(
 
 def diff_staged(
     repo_root: Path,
-    rev: Optional[str] = None,
+    tree_sha: Optional[str] = None,
     pathspecs: Optional[List[str]] = None,
 ) -> Iterator[FileDiff]:
     """
-    Compute staged changes: compares a commit tree (defaults to HEAD) against the Index.
+    Compute staged changes: compares a tree (defaults to HEAD's) against the Index.
     """
     index = Index.read_from(repo_root)
-    if rev is not None:
-        commit_sha: Optional[str] = resolve_commit(repo_root, rev)
-    else:
+    if tree_sha is None:
         try:
-            commit_sha = get_head(repo_root)[1]
+            head_sha = get_head(repo_root)[1]
         except BrokenRefError:  # git diffs against the empty tree, as for an unborn HEAD
-            commit_sha = None
-    old_files = _commit_files(repo_root, commit_sha) if commit_sha else {}
-    yield from diff_trees(repo_root, old_files, _index_files(index), pathspecs, index.unmerged_paths())
+            head_sha = None
+        tree_sha = _tree_of(repo_root, head_sha) if head_sha else None
+    old_files = _tree_files(repo_root, tree_sha) if tree_sha else {}
+    yield from _diff_maps(repo_root, old_files, _index_files(index), pathspecs, index.unmerged_paths())
 
 
-def diff_commit_worktree(
+def diff_tree_worktree(
     repo_root: Path,
-    rev: str,
+    tree_sha: str,
     pathspecs: Optional[List[str]] = None,
 ) -> Iterator[FileDiff]:
     """
-    Compute differences between a commit tree and the working tree (tracked paths:
-    those in the commit or the index).
+    Compute differences between a tree and the working tree (tracked paths: those in
+    the tree or the index).
     """
-    tree_files = _commit_files(repo_root, resolve_commit(repo_root, rev))
+    tree_files = _tree_files(repo_root, tree_sha)
     index = Index.read_from(repo_root)
     for path in sorted(tree_files.keys() | index.entries.keys()):
         if not matches_pathspecs(path, pathspecs):
@@ -261,18 +269,92 @@ def diff_commit_worktree(
             yield _file_diff(repo_root, path, old, new, content)
 
 
-def diff_commits(
+class DiffArgsError(DiffError):
+    """The arguments name no diff pygit can compute."""
+    pass
+
+
+@dataclass(frozen=True)
+class DiffRequest:
+    """A diff to run: 0, 1 or 2 trees (from revisions), --cached, and repository-relative
+    pathspecs ('' = the whole repository; none = everything)."""
+    trees: Tuple[str, ...] = ()
+    cached: bool = False
+    pathspecs: Tuple[str, ...] = ()
+
+
+def _tree_of(repo_root: Path, sha: str) -> Optional[str]:
+    """The tree a commit or tree object stands for; None for any other object."""
+    obj_type, payload = read_object(repo_root, sha)
+    if obj_type == "commit":
+        return parse_commit(payload).tree_sha
+    return sha if obj_type == "tree" else None
+
+
+def parse_diff_args(
     repo_root: Path,
-    rev1: str,
-    rev2: str,
-    pathspecs: Optional[List[str]] = None,
-) -> Iterator[FileDiff]:
+    args: List[str],
+    cached: bool = False,
+    cwd: Optional[Path] = None,
+) -> DiffRequest:
     """
-    Compute differences between two commit revisions.
+    Split diff's arguments into revisions and paths, as git does:
+
+    - With '--', the arguments before it are revisions and those after it are paths,
+      which need not exist.
+    - Without '--', arguments are revisions while they resolve as one, and the rest
+      are paths. Each path must exist on disk, so that a mistyped revision is an error
+      instead of a filter that matches nothing.
+    - Paths are relative to the current directory and must be inside the repository.
     """
-    old_files = _commit_files(repo_root, resolve_commit(repo_root, rev1))
-    new_files = _commit_files(repo_root, resolve_commit(repo_root, rev2))
-    yield from diff_trees(repo_root, old_files, new_files, pathspecs)
+    cwd = Path(os.path.abspath(cwd or Path.cwd()))
+    if "--" in args:
+        split = args.index("--")
+        revs, paths = args[:split], args[split + 1:]
+    else:
+        n = 0
+        while n < len(args) and resolve_ref(repo_root, args[n]) is not None:
+            n += 1
+        revs, paths = args[:n], args[n:]
+        for path in paths:
+            if not os.path.lexists(cwd / path):  # lexists: a dangling symlink is a path
+                raise DiffArgsError(
+                    f"fatal: ambiguous argument '{path}': not a revision or a path in the "
+                    "working tree (use '--' to separate them)"
+                )
+
+    if len(revs) > 2:
+        raise DiffArgsError("fatal: more than two revisions are not supported")
+    if cached and len(revs) == 2:
+        raise DiffArgsError("fatal: --cached takes at most one revision")
+    trees = []
+    for rev in revs:
+        sha = resolve_ref(repo_root, rev)
+        if sha is None:
+            raise DiffArgsError(f"fatal: bad revision '{rev}'")
+        tree = _tree_of(repo_root, sha)
+        if tree is None:
+            raise DiffArgsError(f"fatal: '{rev}' is not a commit or a tree")
+        trees.append(tree)
+    pathspecs = tuple(to_repo_path(repo_root, path, cwd) for path in paths)
+    return DiffRequest(trees=tuple(trees), cached=cached, pathspecs=pathspecs)
+
+
+def run_diff(repo_root: Path, request: DiffRequest) -> Iterator[FileDiff]:
+    """The FileDiffs a DiffRequest asks for."""
+    pathspecs = list(request.pathspecs)
+    match request.trees:
+        case ():
+            if request.cached:
+                return diff_staged(repo_root, pathspecs=pathspecs)
+            return diff_unstaged(repo_root, pathspecs)
+        case (tree,):
+            if request.cached:
+                return diff_staged(repo_root, tree, pathspecs)
+            return diff_tree_worktree(repo_root, tree, pathspecs)
+        case (old_tree, new_tree):
+            return diff_trees(repo_root, old_tree, new_tree, pathspecs)
+    raise AssertionError(f"{len(request.trees)} trees")
 
 
 def _edits(old: bytes, new: bytes) -> List[Edit]:

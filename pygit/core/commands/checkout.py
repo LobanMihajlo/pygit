@@ -10,7 +10,7 @@ from typing import Optional
 from pygit.core.checkout import CheckoutConflictError, checkout
 from pygit.core.commands.base import BaseCommand
 from pygit.core.refs import RefError
-from pygit.core.worktree import WorktreeError, find_repo_root
+from pygit.core.worktree import find_repo_root
 
 
 @dataclass(frozen=True)
@@ -68,11 +68,7 @@ class CheckoutCommand(BaseCommand):
     @classmethod
     def run(cls, args: argparse.Namespace | CheckoutOptions) -> int:
         options = cls.parse_options(args)
-        try:
-            repo_root = find_repo_root()
-        except WorktreeError as e:
-            print(str(e), file=sys.stderr)
-            return 128
+        repo_root = find_repo_root()
 
         try:
             result = checkout(

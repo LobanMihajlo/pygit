@@ -16,7 +16,7 @@ from pygit.core.branch import (
 )
 from pygit.core.commit import parse_commit
 from pygit.core.refs import BrokenRefError, RefError, read_ref
-from pygit.core.worktree import WorktreeError, find_repo_root
+from pygit.core.worktree import find_repo_root
 from pygit.storage.lockfile import LockError
 from pygit.storage.objects import read_object
 
@@ -99,11 +99,7 @@ class BranchCommand(BaseCommand):
     @classmethod
     def run(cls, args: argparse.Namespace | BranchOptions) -> int:
         options = cls.parse_options(args)
-        try:
-            repo_root = find_repo_root()
-        except WorktreeError as e:
-            print(f"fatal: {e}", file=sys.stderr)
-            return 1
+        repo_root = find_repo_root()
 
         is_delete = options.delete
         is_force_delete = options.force

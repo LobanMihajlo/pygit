@@ -283,3 +283,21 @@ def test_programmatic_typed_options_execution(tmp_path: Path):
         assert LogCommand.run(LogOptions(oneline=True)) == 0
     finally:
         os.chdir(orig_cwd)
+
+
+@pytest.mark.parametrize("argv", [
+    pytest.param(["add", "f.txt"], id="add"),
+    pytest.param(["commit", "-m", "x"], id="commit"),
+    pytest.param(["checkout", "main"], id="checkout"),
+    pytest.param(["branch"], id="branch"),
+    pytest.param(["log"], id="log"),
+    pytest.param(["merge", "feature"], id="merge"),
+    pytest.param(["diff"], id="diff"),
+])
+def test_command_outside_a_repository_fails_with_exit_128(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, argv: list[str]):
+    """One message and git's exit code (128) for every command that needs a repository."""
+    monkeypatch.chdir(tmp_path)
+
+    assert (main(argv), capsys.readouterr().err) == (
+        128, "fatal: not a pygit repository (or any of the parent directories): .pygit\n")

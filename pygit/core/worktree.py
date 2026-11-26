@@ -17,6 +17,29 @@ class WorktreeError(Exception):
     pass
 
 
+class OutsideRepositoryError(WorktreeError):
+    """A path given by the user is not inside the repository (git's wording)."""
+
+    def __init__(self, user_path: str, repo_root: Path):
+        super().__init__(f"fatal: {user_path}: '{user_path}' is outside repository at '{repo_root}'")
+
+
+def to_repo_path(repo_root: Path, user_path: str, cwd: Optional[Path] = None) -> str:
+    """
+    The repository-relative POSIX path ('' for the root itself) that a path given by
+    the user names. A relative path is taken from the current directory, as git does.
+    Lexical (os.path.normpath): '..' is resolved and symlinks are not followed, so a
+    symlink inside the repository is a path inside it.
+    """
+    base = Path(os.path.abspath(cwd or Path.cwd()))
+    abs_path = Path(os.path.normpath(base / user_path))  # an absolute user_path replaces base
+    try:
+        rel = abs_path.relative_to(os.path.abspath(repo_root))
+    except ValueError:
+        raise OutsideRepositoryError(user_path, repo_root) from None
+    return "" if rel == Path(".") else rel.as_posix()
+
+
 def find_repo_root(start_dir: Optional[Path] = None) -> Path:
     """
     Locate the root directory containing '.pygit' by searching upwards
@@ -57,34 +80,19 @@ def scan_worktree_paths(
     tracked = tracked_paths or set()
     files_to_stage: List[Path] = []
     paths_to_remove: List[str] = []
-    cwd = Path(os.path.abspath(Path.cwd()))
 
     for target_str in target_paths:
-        target = Path(target_str)
-        # Use normpath to resolve '.' and '..' without following symlinks
-        if not target.is_absolute():
-            abs_target = Path(os.path.normpath(cwd / target))
-        else:
-            abs_target = Path(os.path.normpath(target))
-
-        # Check if target is inside the repository
-        try:
-            rel_target = abs_target.relative_to(repo_root)
-        except ValueError:
-            raise WorktreeError(f"fatal: '{target_str}' is outside repository at '{repo_root}'")
-
-        rel_posix = rel_target.as_posix()
+        rel_posix = to_repo_path(repo_root, target_str)
+        abs_target = repo_root / rel_posix
+        prefix = rel_posix + "/" if rel_posix else ""
 
         # Do not allow staging internal .pygit or .git files
-        parts = rel_target.parts
-        if any(is_ignored_directory(p) for p in parts):
+        if any(is_ignored_directory(p) for p in rel_posix.split("/")):
             continue
 
         if abs_target.is_symlink() or abs_target.is_file():
             files_to_stage.append(abs_target)
         elif abs_target.is_dir():
-            prefix = "" if rel_posix == "." else rel_posix + "/"
-
             # If a tracked file was replaced by a directory with the same name,
             # stage the deletion of that tracked file
             if rel_posix in tracked:
@@ -114,13 +122,12 @@ def scan_worktree_paths(
 
             # Check for deleted tracked files under this directory
             for tracked_path in tracked:
-                if rel_posix == "." or tracked_path.startswith(prefix):
+                if tracked_path.startswith(prefix):
                     target_file = repo_root / tracked_path
                     if not (target_file.is_file() or target_file.is_symlink()):
                         paths_to_remove.append(tracked_path)
         else:
             # Target does not exist on disk
-            prefix = "" if rel_posix == "." else rel_posix + "/"
             matched = False
             if rel_posix in tracked:
                 paths_to_remove.append(rel_posix)

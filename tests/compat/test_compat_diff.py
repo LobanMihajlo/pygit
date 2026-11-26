@@ -397,3 +397,66 @@ def test_diff_of_a_worktree_state_matches_git(compat_repo: Path, capsysbinary, p
     finally:
         if restore:
             restore()
+
+
+# ---------------------------------------------------------------------------
+# Argument forms: which comparison an argument list selects
+# ---------------------------------------------------------------------------
+
+def _args_repo(repo: Path) -> dict[str, str]:
+    """c1 -> c2 on main, then a.txt and sub/f.txt edited and deleted.txt removed in the
+    worktree. Returns the names the argument lists use."""
+    (repo / "sub").mkdir()
+    (repo / "a.txt").write_text("1\n")
+    (repo / "sub" / "f.txt").write_text("f\n")
+    (repo / "deleted.txt").write_text("d\n")
+    assert main(["add", "."]) == 0
+    c1 = _commit(repo, "c1")
+    (repo / "a.txt").write_text("2\n")
+    assert main(["add", "a.txt"]) == 0
+    c2 = _commit(repo, "c2")
+    (repo / "a.txt").write_text("3\n")
+    (repo / "sub" / "f.txt").write_text("g\n")
+    (repo / "deleted.txt").unlink()
+    tree = subprocess.run(["git", "rev-parse", f"{c1}^{{tree}}"], cwd=repo, env=GIT_ENV,
+                          capture_output=True, text=True, check=True).stdout.strip()
+    return {"c1": c1, "c2": c2, "t1": tree}
+
+
+ARG_FORMS = [
+    # (directory, arguments)
+    pytest.param(".", [], id="worktree"),
+    pytest.param(".", ["--cached"], id="cached"),
+    pytest.param(".", ["HEAD"], id="revision"),
+    pytest.param(".", ["--cached", "{c1}"], id="cached_against_revision"),
+    pytest.param(".", ["{c1}", "{c2}"], id="two_revisions"),
+    pytest.param(".", ["{t1}"], id="tree"),
+    pytest.param(".", ["a.txt"], id="path"),
+    pytest.param(".", ["sub"], id="directory"),
+    pytest.param(".", ["."], id="dot"),
+    pytest.param(".", ["HEAD", "a.txt"], id="revision_then_path"),
+    pytest.param(".", ["--", "HEAD"], id="revision_name_as_path"),
+    pytest.param(".", ["--", "deleted.txt"], id="missing_path_after_dashdash"),
+    pytest.param(".", ["{c1}", "--", "deleted.txt"], id="revision_dashdash_path"),
+    pytest.param("sub", ["f.txt"], id="subdir-path"),
+    pytest.param("sub", ["."], id="subdir-dot"),
+    pytest.param("sub", ["../a.txt"], id="subdir-parent_path"),
+    pytest.param("sub", ["--numstat", "HEAD", "--", "."], id="subdir-numstat"),
+]
+
+
+@pytest.mark.parametrize(("where", "args"), ARG_FORMS)
+def test_diff_arguments_select_the_same_comparison_as_git(
+        compat_repo: Path, capsysbinary, monkeypatch: pytest.MonkeyPatch, where: str, args: list[str]):
+    """Argument paths are relative to the current directory; output paths stay relative
+    to the repository root."""
+    names = _args_repo(compat_repo)
+    args = [a.format(**names) for a in args]
+    cwd = compat_repo / where
+    monkeypatch.chdir(cwd)
+    capsysbinary.readouterr()
+
+    code = main(["diff", *args])
+
+    git = subprocess.run(["git", "diff", *args], cwd=cwd, env=GIT_ENV, capture_output=True)
+    assert (code, capsysbinary.readouterr().out) == (git.returncode, git.stdout)

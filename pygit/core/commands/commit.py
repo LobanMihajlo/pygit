@@ -17,7 +17,7 @@ from pygit.core.commit import (
 )
 from pygit.core.identity import IdentityError, InvalidDateError
 from pygit.core.refs import BrokenRefError, RefError
-from pygit.core.worktree import WorktreeError, find_repo_root
+from pygit.core.worktree import find_repo_root
 from pygit.storage.lockfile import LockError
 
 
@@ -70,11 +70,7 @@ class CommitCommand(BaseCommand):
     @classmethod
     def run(cls, args: argparse.Namespace | CommitOptions) -> int:
         options = cls.parse_options(args)
-        try:
-            repo_root = find_repo_root()
-        except WorktreeError as e:
-            sys.stderr.write(f"fatal: {e}\n")
-            return 1
+        repo_root = find_repo_root()
 
         try:
             result = commit(

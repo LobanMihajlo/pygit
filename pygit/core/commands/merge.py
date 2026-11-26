@@ -23,7 +23,7 @@ from pygit.core.merge import (
 )
 from pygit.core.identity import IdentityError
 from pygit.core.refs import ConcurrencyError, RefError
-from pygit.core.worktree import WorktreeError, find_repo_root
+from pygit.core.worktree import find_repo_root
 from pygit.storage.lockfile import LockError
 from pygit.storage.objects import ObjectError
 
@@ -77,11 +77,7 @@ class MergeCommand(BaseCommand):
     @classmethod
     def run(cls, args: argparse.Namespace | MergeOptions) -> int:
         options = cls.parse_options(args)
-        try:
-            repo_root = find_repo_root()
-        except WorktreeError as e:
-            print(str(e), file=sys.stderr)
-            return 128
+        repo_root = find_repo_root()
 
         # 1. Handle --abort
         if options.abort:

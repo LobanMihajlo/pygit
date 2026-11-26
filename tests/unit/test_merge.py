@@ -286,17 +286,6 @@ def _commit_all(repo: Path, message: str, date: str = "1700000000 +0000") -> str
     return sha
 
 
-def test_merge_not_in_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
-    """Running merge outside a git repository returns 128."""
-    non_repo = tmp_path / "empty"
-    non_repo.mkdir()
-    monkeypatch.chdir(non_repo)
-    code = MergeCommand.run(MergeOptions(branch="feature"))
-    assert code == 128
-    err = capsys.readouterr().err
-    assert "not a pygit repository" in err
-
-
 def test_merge_no_args(repo: Path, capsys):
     """Running merge without branch argument and without --abort fails with 128, like git."""
     code = MergeCommand.run(MergeOptions(branch=""))

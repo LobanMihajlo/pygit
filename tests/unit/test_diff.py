@@ -553,3 +553,32 @@ def test_diff_refuses_an_index_entry_that_names_a_non_blob(repo: Path):
             list(diff_unstaged(repo))
     finally:
         (repo / ".pygit" / "index").write_bytes(index_bytes)
+
+
+@pytest.mark.parametrize(("args", "error"), [
+    pytest.param(["nosuch"], "fatal: ambiguous argument 'nosuch': not a revision or a path in the "
+                 "working tree (use '--' to separate them)", id="unknown_name"),
+    pytest.param(["HEAD", "nosuch"], "fatal: ambiguous argument 'nosuch': not a revision or a path in the "
+                 "working tree (use '--' to separate them)", id="missing_path_without_dashdash"),
+    pytest.param(["nosuch", "--"], "fatal: bad revision 'nosuch'", id="bad_revision_before_dashdash"),
+    pytest.param(["HEAD", "HEAD", "HEAD"], "fatal: more than two revisions are not supported", id="three_revisions"),
+    pytest.param(["--cached", "HEAD", "HEAD"], "fatal: --cached takes at most one revision", id="cached_two_revisions"),
+    pytest.param(["{blob}"], "fatal: '{blob}' is not a commit or a tree", id="blob"),
+])
+def test_diff_refuses_arguments_that_name_no_comparison(repo: Path, capsys: pytest.CaptureFixture, args, error):
+    (repo / "f.txt").write_text("x\n")
+    assert main(["add", "f.txt"]) == 0
+    assert main(["commit", "-m", "c", "--author", "A <a@x>", "--date", "1700000000 +0000"]) == 0
+    blob = Index.read_from(repo).entries["f.txt"].sha1
+    capsys.readouterr()
+
+    code = main(["diff", *[a.format(blob=blob) for a in args]])
+
+    assert (code, *capsys.readouterr()) == (128, "", error.format(blob=blob) + "\n")
+
+
+def test_diff_path_outside_the_repository_is_refused(repo: Path, capsys: pytest.CaptureFixture):
+    outside = str(repo.parent)
+
+    assert main(["diff", "--", outside]) == 128
+    assert capsys.readouterr().err == f"fatal: {outside}: '{outside}' is outside repository at '{repo}'\n"

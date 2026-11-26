@@ -8,6 +8,7 @@ import sys
 from typing import List, Optional
 
 from pygit.core.commands import COMMANDS
+from pygit.core.worktree import WorktreeError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -49,6 +50,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         res = args.cmd_cls.run(args)
         return int(res) if isinstance(res, int) else 0
+    except WorktreeError as exc:  # not in a repository, or a path outside it: git exits 128
+        sys.stderr.write(f"{exc}\n")
+        return 128
     except KeyboardInterrupt:
         sys.stderr.write("\nOperation aborted by user\n")
         return 130

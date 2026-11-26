@@ -105,3 +105,21 @@ def test_native_git_ls_files_stage_matches_pygit_add(repo: Path):
         text=True,
     )
     assert fsck_res.returncode == 0, f"git fsck failed: {fsck_res.stderr}\n{fsck_res.stdout}"
+
+
+@pytest.mark.parametrize("where", [".", "sub"])
+def test_add_of_a_path_outside_the_repository_fails_like_git(
+        repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, where: str):
+    """Same message and exit code (128) as git, whichever directory the path is given from."""
+    (repo / "sub").mkdir()
+    outside = "../.." if where == "sub" else str(repo.parent)
+    monkeypatch.chdir(repo / where)
+
+    code = main(["add", outside])
+
+    git = subprocess.run(
+        ["git", f"--git-dir={repo / '.pygit'}", f"--work-tree={repo}", "add", outside],
+        cwd=repo / where, capture_output=True, text=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+    )
+    assert (code, capsys.readouterr().err) == (git.returncode, git.stderr)

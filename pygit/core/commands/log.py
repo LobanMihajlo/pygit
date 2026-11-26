@@ -8,7 +8,7 @@ from pygit.core.commands.base import BaseCommand
 from pygit.core.commit import Commit
 from pygit.core.log import HistoryError, UnreadableParentError, traverse_commits
 from pygit.core.refs import BrokenRefError, RefError, get_head, resolve_ref
-from pygit.core.worktree import WorktreeError, find_repo_root
+from pygit.core.worktree import find_repo_root
 from pygit.storage.objects import ObjectError
 
 
@@ -118,11 +118,7 @@ class LogCommand(BaseCommand):
     @classmethod
     def run(cls, args: argparse.Namespace | LogOptions) -> int:
         options = cls.parse_options(args)
-        try:
-            repo_root = find_repo_root()
-        except WorktreeError as e:
-            sys.stderr.write(f"fatal: {e}\n")
-            return 1
+        repo_root = find_repo_root()
 
         # 1. Resolve the starting revision (git's messages; all exit 128)
         try:
