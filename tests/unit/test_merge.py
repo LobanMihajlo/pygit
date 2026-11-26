@@ -462,11 +462,16 @@ def test_merge_3way_clean(repo: Path, capsys):
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
 
 
-def test_clean_merge_without_an_identity_changes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+@pytest.mark.parametrize(("config", "error"), [
+    pytest.param("", "fatal: Author identity unknown", id="no_user_section"),
+    pytest.param("[user\nname = A\n", "fatal: bad config file '{config}': ", id="bad_config"),
+])
+def test_clean_merge_without_an_identity_changes_nothing(
+        repo: Path, monkeypatch: pytest.MonkeyPatch, capsys, config: str, error: str):
     """
     A clean merge commits at once, so a missing author identity must stop it before
     anything is written: no MERGE_HEAD, index, worktree and HEAD as before (git checks
-    the identity first too). Checked late, it would leave a half-finished merge.
+    the identity first too, and exits 128). Checked late, it would leave a half-finished merge.
     """
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
     _commit_all(repo, "Base commit")
@@ -476,19 +481,22 @@ def test_clean_merge_without_an_identity_changes_nothing(repo: Path, monkeypatch
     checkout(repo, "main")
     (repo / "main.txt").write_text("main content\n", encoding="utf-8")
     _commit_all(repo, "Main commit", date="1700000200 +0000")
-    (repo / ".pygit" / "config").write_text("", encoding="utf-8")  # no [user] section
+    config_path = repo / ".pygit" / "config"
+    config_path.write_text(config, encoding="utf-8")
     monkeypatch.setattr(Path, "home", lambda: repo / "no_home")  # and no ~/.pygitconfig
     index_before = (repo / ".pygit" / "index").read_bytes()
     head_before = get_head(repo)
     capsys.readouterr()
+    try:
+        assert MergeCommand.run(MergeOptions(branch="feature")) == 128
 
-    assert MergeCommand.run(MergeOptions(branch="feature")) == 1
-
-    assert "Author identity unknown" in capsys.readouterr().err
-    assert get_head(repo) == head_before
-    assert (repo / ".pygit" / "index").read_bytes() == index_before
-    assert not (repo / "feat.txt").exists()
-    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+        assert capsys.readouterr().err.startswith(error.format(config=config_path))
+        assert get_head(repo) == head_before
+        assert (repo / ".pygit" / "index").read_bytes() == index_before
+        assert not (repo / "feat.txt").exists()
+        assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+    finally:
+        config_path.write_text("", encoding="utf-8")  # git fsck (run on every test repo) refuses a bad config
 
 
 def test_merge_3way_clean_with_custom_message(repo: Path, capsys):

@@ -1,0 +1,167 @@
+"""
+Unit tests for the commit identity and timestamp (DD Section 3.4): the --author flag,
+.pygit/config and ~/.pygitconfig, and the --date forms.
+"""
+
+import os
+from pathlib import Path
+import re
+import time
+
+import pytest
+
+from pygit.core.identity import IdentityError, InvalidDateError, resolve_identity, resolve_timestamp
+
+
+@pytest.mark.parametrize(("flag", "expected"), [
+    pytest.param("Alice Smith <alice@example.com>", ("Alice Smith", "alice@example.com"), id="plain"),
+    pytest.param("  A  <  a@x  >  ", ("A", "a@x"), id="spaces_trimmed"),
+])
+def test_author_flag_gives_name_and_email(repo: Path, flag: str, expected: tuple[str, str]):
+    assert resolve_identity(repo, author_override=flag) == expected
+
+
+@pytest.mark.parametrize("flag", [
+    pytest.param("Alice Without Email", id="no_email"),
+    pytest.param("   <a@x>", id="blank_name"),
+    pytest.param("A < >", id="blank_email"),
+    pytest.param("A <a@x> trailing", id="text_after_email"),
+])
+def test_author_flag_in_another_form_is_refused(repo: Path, flag: str):
+    with pytest.raises(IdentityError, match=f"^Invalid author format '{re.escape(flag)}'. Expected 'Name <email>'$"):
+        resolve_identity(repo, author_override=flag)
+
+
+def test_identity_from_local_config(repo: Path, tmp_path: Path):
+    (repo / ".pygit" / "config").write_text("[user]\nname = Local User\nemail = local@pygit.org\n")
+
+    assert resolve_identity(repo, global_config_path=tmp_path / "none") == ("Local User", "local@pygit.org")
+
+
+def test_identity_from_global_config(repo: Path, tmp_path: Path):
+    global_cfg = tmp_path / "global.config"
+    global_cfg.write_text("[user]\nname = Global User\nemail = global@pygit.org\n")
+
+    assert resolve_identity(repo, global_config_path=global_cfg) == ("Global User", "global@pygit.org")
+
+
+def test_local_config_overrides_global(repo: Path, tmp_path: Path):
+    global_cfg = tmp_path / "global.config"
+    global_cfg.write_text("[user]\nname = Global User\nemail = global@pygit.org\n")
+    (repo / ".pygit" / "config").write_text("[user]\nname = Local User\nemail = local@pygit.org\n")
+
+    assert resolve_identity(repo, global_config_path=global_cfg) == ("Local User", "local@pygit.org")
+
+
+@pytest.mark.parametrize(("content", "expected"), [
+    pytest.param("[core]\n\tbare = false\n[user]\n\tname = A\n\temail = a@x\n", ("A", "a@x"),
+                 id="indented_as_git_config_writes"),
+    pytest.param("[user]\nname = First\nemail = a@x\nname = Second\n", ("Second", "a@x"),
+                 id="repeated_key_last_wins"),  # git config --add writes this
+    pytest.param("[user]\nname = First\nemail = a@x\n[core]\nbare = false\n[user]\nname = Second\n",
+                 ("Second", "a@x"), id="repeated_section_last_wins"),
+])
+def test_config_shapes_git_accepts_are_read(repo: Path, tmp_path: Path, content: str, expected: tuple[str, str]):
+    """Not an error: a repeated key or section is valid, and the last value wins."""
+    (repo / ".pygit" / "config").write_text(content)
+
+    assert resolve_identity(repo, global_config_path=tmp_path / "none") == expected
+
+
+def test_no_identity_anywhere_is_an_error(repo: Path, tmp_path: Path):
+    with pytest.raises(IdentityError, match="^Author identity unknown"):
+        resolve_identity(repo, global_config_path=tmp_path / "nonexistent.config")
+
+
+@pytest.mark.parametrize("content", [
+    pytest.param(b"name = A\nemail = a@x\n", id="no_section_header"),
+    pytest.param(b"[user\nname = A\nemail = a@x\n", id="unclosed_section"),
+    pytest.param(b"[user]\nname = \xff\nemail = a@x\n", id="not_utf8"),
+])
+def test_bad_global_config_is_an_error_not_a_missing_identity(repo: Path, tmp_path: Path, content: bytes):
+    """A file that holds an identity pygit cannot read must not turn into 'identity
+    unknown' (or, with a valid local file, into silently using another identity)."""
+    global_cfg = tmp_path / "global.config"
+    global_cfg.write_bytes(content)
+
+    with pytest.raises(IdentityError, match=f"^bad config file '{re.escape(str(global_cfg))}': "):
+        resolve_identity(repo, global_config_path=global_cfg)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_unreadable_global_config_is_an_error(repo: Path, tmp_path: Path):
+    global_cfg = tmp_path / "global.config"
+    global_cfg.write_text("[user]\nname = A\nemail = a@x\n")
+    global_cfg.chmod(0)
+    try:
+        with pytest.raises(IdentityError, match=f"^bad config file '{re.escape(str(global_cfg))}': "):
+            resolve_identity(repo, global_config_path=global_cfg)
+    finally:
+        global_cfg.chmod(0o644)
+
+
+def test_bad_local_config_is_an_error_even_with_a_good_global_one(repo: Path, tmp_path: Path):
+    global_cfg = tmp_path / "global.config"
+    global_cfg.write_text("[user]\nname = Global User\nemail = global@pygit.org\n")
+    local_cfg = repo / ".pygit" / "config"
+    local_cfg.write_text("[user\nname = Local User\n")
+    try:
+        with pytest.raises(IdentityError, match=f"^bad config file '{re.escape(str(local_cfg))}': "):
+            resolve_identity(repo, global_config_path=global_cfg)
+    finally:
+        local_cfg.unlink()  # git fsck (run on every test repo) refuses a bad config
+
+
+@pytest.mark.parametrize(("date", "expected"), [
+    pytest.param("1700000000 +0200", (1700000000, "+0200"), id="epoch_and_offset"),
+    pytest.param(" 1700000000   -0130 ", (1700000000, "-0130"), id="extra_spaces"),
+    pytest.param("0 +0000", (0, "+0000"), id="epoch_zero"),
+])
+def test_date_flag_gives_epoch_and_offset(date: str, expected: tuple[int, str]):
+    assert resolve_timestamp(date) == expected
+
+
+@pytest.mark.parametrize("date", [
+    pytest.param("invalid-date-string", id="not_a_number"),
+    pytest.param("1700000000 +2", id="short_offset"),
+    pytest.param("1700000000 EET", id="zone_name"),
+    pytest.param("1700000000 +02:00", id="offset_with_colon"),
+    pytest.param("1700000000 +12345", id="long_offset"),
+    pytest.param("1700000000 +0200 extra", id="text_after_offset"),
+    pytest.param("-5 +0000", id="negative_epoch"),  # git fsck: bad date
+    pytest.param("+5 +0000", id="signed_epoch"),
+    pytest.param("1_700_000_000 +0000", id="underscores_in_epoch"),
+    pytest.param("١٧٠٠٠٠٠٠٠٠ +0000", id="non_ascii_digits_in_epoch"),
+    pytest.param("1700000000 +٠٢٠٠", id="non_ascii_digits_in_offset"),  # git fsck: bad time zone
+])
+def test_date_flag_in_another_form_is_refused(date: str):
+    with pytest.raises(InvalidDateError, match=f"^Invalid date format '{re.escape(date)}'. Expected "):
+        resolve_timestamp(date)
+
+
+@pytest.fixture
+def kyiv_time(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TZ", "Europe/Kyiv")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()  # back to the real local zone for later tests
+
+
+@pytest.mark.parametrize(("epoch", "offset"), [
+    pytest.param(1690000000, "+0300", id="summer_time"),  # 2023-07-22
+    pytest.param(1700000000, "+0200", id="winter_time"),  # 2023-11-14
+])
+def test_date_without_offset_takes_the_local_offset_of_that_moment(kyiv_time, epoch: int, offset: str):
+    """The offset belongs to the date given, not to the moment the command runs (git
+    does the same), so the commit SHA does not depend on the season it was made in."""
+    assert resolve_timestamp(str(epoch)) == (epoch, offset)
+
+
+def test_no_date_flag_uses_the_clock():
+    before = int(time.time())
+    epoch, tz = resolve_timestamp()
+    after = int(time.time())
+
+    assert before <= epoch <= after
+    assert re.fullmatch(r"[+-][0-9]{4}", tz)

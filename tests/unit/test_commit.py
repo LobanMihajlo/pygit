@@ -189,18 +189,28 @@ def test_commit_command_empty_index_initial(repo: Path, capsys: pytest.CaptureFi
     assert "nothing to commit" in captured.out
 
 
-def test_commit_command_identity_missing_fails(repo: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize(("config", "error"), [
+    pytest.param(None, "fatal: Author identity unknown", id="no_config"),
+    pytest.param("[user\nname = A\nemail = a@x\n", "fatal: bad config file '{config}': ", id="bad_config"),
+])
+def test_commit_command_identity_missing_fails(
+        repo: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch, config, error: str):
+    """Exit 128, as git does ("fatal: unable to auto-detect email address", or a bad config line)."""
     (repo / "file.txt").write_bytes(b"content\n")
     main(["add", "file.txt"])
+    monkeypatch.setattr(Path, "home", lambda: repo / "fake_home")  # no global config
+    config_path = repo / ".pygit" / "config"
+    if config is not None:
+        config_path.write_text(config)
+    capsys.readouterr()
+    try:
+        res = main(["commit", "-m", "should fail without author"])
 
-    # Ensure no global config interferes
-    monkeypatch.setattr(Path, "home", lambda: repo / "fake_home")
-
-    res = main(["commit", "-m", "should fail without author"])
-    assert res == 1
-
-    captured = capsys.readouterr()
-    assert "Author identity unknown" in captured.err
+        assert res == 128
+        assert capsys.readouterr().err.startswith(error.format(config=config_path))
+        assert get_head(repo) == ("main", None)
+    finally:
+        config_path.unlink(missing_ok=True)  # git fsck (run on every test repo) refuses a bad config
 
 
 def test_commit_command_reads_local_config(repo: Path, capsys: pytest.CaptureFixture):
@@ -218,17 +228,30 @@ def test_commit_command_reads_local_config(repo: Path, capsys: pytest.CaptureFix
     assert commit.author_email == "config@pygit.org"
 
 
-@pytest.mark.parametrize("bad_tz", ["+2", "EET", "+02:00", "-5", "UTC", "+12345"])
-def test_commit_rejects_malformed_timezone(repo: Path, bad_tz: str):
+@pytest.mark.parametrize("date", [
+    pytest.param("1700000000 +2", id="short_offset"),
+    pytest.param("1700000000 EET", id="zone_name"),
+    pytest.param("1700000000 +02:00", id="offset_with_colon"),
+    pytest.param("1700000000 +12345", id="long_offset"),
+    pytest.param("1700000000 +\u0660\u0662\u0660\u0660", id="non_ascii_offset"),
+    pytest.param("-5 +0000", id="negative_epoch"),
+    pytest.param("yesterday", id="not_an_epoch"),
+])
+def test_commit_rejects_malformed_date(repo: Path, capsys: pytest.CaptureFixture, date: str):
     """
-    --date '<epoch> <tz>' with a malformed timezone must be rejected at the boundary;
-    otherwise the commit object is invalid (badTimezone) and cannot be parsed.
+    --date must be rejected at the boundary; otherwise the commit header holds a date or
+    timezone git fsck rejects (badDate, badTimezone) and the commit cannot be parsed.
     """
     (repo / "f.txt").write_bytes(b"x\n")
     main(["add", "f.txt"])
-    ret = main(["commit", "-m", "m", "--author", "A <a@example.com>", "--date", f"1700000000 {bad_tz}"])
-    assert ret == 1
-    assert get_head(repo)[1] is None
+    capsys.readouterr()
+
+    ret = main(["commit", "-m", "m", "--author", "A <a@example.com>", "--date", date])
+
+    assert (ret, capsys.readouterr().err) == (128, (
+        f"fatal: Invalid date format '{date}'. "
+        "Expected '<epoch> <tz_offset>' with timezone '[+-]HHMM' or '<epoch>'\n"))
+    assert get_head(repo) == ("main", None)
 
 
 def test_commit_unmerged_conflicts_rejected(repo: Path, capsys: pytest.CaptureFixture):

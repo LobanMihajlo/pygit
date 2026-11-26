@@ -1,28 +1,19 @@
 """
-Reference and identity management for PyGit (DD Section 2.4, 3.2, 3.4).
-Handles HEAD resolution, atomic ref updates via LockFile, and independent user identity resolution.
+Reference management for PyGit (DD Section 2.4, 3.2).
+Handles HEAD resolution, name lookup and atomic ref updates via LockFile.
 """
 
-import configparser
 import os
 from pathlib import Path
 import re
-import time
 from typing import Callable, Optional, Tuple
 
 from pygit.storage.fs import atomic_write, fsync_dir
 from pygit.storage.lockfile import LockFile
 
-_AUTHOR_REGEX = re.compile(r"^\s*([^<]+?)\s*<\s*([^>]+?)\s*>\s*$")
-
 
 class RefError(Exception):
     """Base error for reference operations."""
-    pass
-
-
-class IdentityError(RefError):
-    """Raised when author identity cannot be resolved from flags or config."""
     pass
 
 
@@ -138,99 +129,6 @@ def _read_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
     if sha is None:
         raise RefError("fatal: HEAD is corrupt: neither a symbolic ref nor a SHA")
     return None, sha
-
-
-def resolve_identity(
-    repo_root: Path,
-    author_override: Optional[str] = None,
-    global_config_path: Optional[Path] = None,
-) -> Tuple[str, str]:
-    """
-    Resolve (name, email) for commit metadata strictly according to:
-    1. author_override argument ('Name <email>')
-    2. .pygit/config in repository root ([user] section)
-    3. ~/.pygitconfig in user home directory ([user] section)
-    4. Raises IdentityError if unresolved.
-
-    Zero dependency on environment variables or external Git configuration.
-    """
-    # 1. CLI Override
-    if author_override:
-        match = _AUTHOR_REGEX.match(author_override)
-        if match:
-            name = match.group(1).strip()
-            email = match.group(2).strip()
-            if name and email:
-                return name, email
-        raise IdentityError(
-            f"Invalid author format '{author_override}'. Expected 'Name <email>'"
-        )
-
-    # 2. Local repository config & 3. Global user config
-    local_cfg = repo_root / ".pygit" / "config"
-    global_cfg = global_config_path or (Path.home() / ".pygitconfig")
-
-    cp = configparser.ConfigParser(interpolation=None)
-    config_paths = [p for p in [global_cfg, local_cfg] if p.is_file()]
-    if config_paths:
-        try:
-            cp.read(config_paths, encoding="utf-8")
-            name = cp.get("user", "name", fallback=None)
-            email = cp.get("user", "email", fallback=None)
-            if name and email:
-                name_clean = name.strip()
-                email_clean = email.strip()
-                if name_clean and email_clean:
-                    return name_clean, email_clean
-        except Exception:
-            # Corrupted config file falls through to IdentityError
-            pass
-
-    # 4. Fail fast if identity is unknown
-    raise IdentityError(
-        "Author identity unknown.\n"
-        "Please configure your name and email in .pygit/config or ~/.pygitconfig:\n"
-        "  [user]\n"
-        "  name = Your Name\n"
-        "  email = your@email.com\n"
-        "Or pass --author \"Your Name <your@email.com>\""
-    )
-
-
-def resolve_timestamp(date_override: Optional[str] = None) -> Tuple[int, str]:
-    """
-    Resolve (epoch_seconds, timezone_offset) for commit metadata.
-    1. date_override: e.g. "1700000000 +0000" or raw epoch integer "1700000000"
-    2. System clock fallback: int(time.time()) and local timezone offset (e.g. "+0200").
-    """
-    if date_override:
-        parts = date_override.strip().split()
-        if len(parts) == 2:
-            try:
-                epoch = int(parts[0])
-                tz = parts[1]
-                if re.match(r"^[+-]\d{4}$", tz):
-                    return epoch, tz
-            except ValueError:
-                pass
-        elif len(parts) == 1:
-            try:
-                epoch = int(parts[0])
-                tz = time.strftime("%z") or "+0000"
-                if not re.match(r"^[+-]\d{4}$", tz):
-                    tz = "+0000"
-                return epoch, tz
-            except ValueError:
-                pass
-        raise ValueError(
-            f"Invalid date format '{date_override}'. Expected '<epoch> <tz_offset>' with timezone '[+-]HHMM' or '<epoch>'"
-        )
-
-    epoch = int(time.time())
-    tz = time.strftime("%z") or "+0000"
-    if not re.match(r"^[+-]\d{4}$", tz):
-        tz = "+0000"
-    return epoch, tz
 
 
 def get_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:

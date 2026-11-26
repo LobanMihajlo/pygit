@@ -1,22 +1,18 @@
 """
-Unit tests for reference management, identity, and timestamp resolution (DD Section 2.4 & 3.4).
+Unit tests for reference management (DD Section 2.4).
 """
 
 from pathlib import Path
-import time
 import pytest
 
 from pygit.cli import main
 from pygit.core.refs import (
     BrokenRefError,
     ConcurrencyError,
-    IdentityError,
     RefError,
     clear_merge_state,
     get_head,
-    resolve_identity,
     resolve_ref,
-    resolve_timestamp,
     update_head,
 )
 
@@ -260,72 +256,6 @@ def test_get_head_reports_a_broken_current_branch(repo: Path):
         ref.unlink()
 
 
-def test_resolve_identity_cli_flag(repo: Path):
-    name, email = resolve_identity(repo, author_override="Alice Smith <alice@example.com>")
-    assert name == "Alice Smith"
-    assert email == "alice@example.com"
-
-
-def test_resolve_identity_invalid_cli_flag(repo: Path):
-    with pytest.raises(IdentityError, match="Invalid author format"):
-        resolve_identity(repo, author_override="Alice Without Email")
-
-
-def test_resolve_identity_local_config(repo: Path):
-    config_file = repo / ".pygit" / "config"
-    config_file.write_text("[user]\nname = Local User\nemail = local@pygit.org\n")
-
-    name, email = resolve_identity(repo)
-    assert name == "Local User"
-    assert email == "local@pygit.org"
-
-
-def test_resolve_identity_global_config(repo: Path, tmp_path: Path):
-    global_cfg = tmp_path / "global.config"
-    global_cfg.write_text("[user]\nname = Global User\nemail = global@pygit.org\n")
-
-    name, email = resolve_identity(repo, global_config_path=global_cfg)
-    assert name == "Global User"
-    assert email == "global@pygit.org"
-
-
-def test_resolve_identity_local_overrides_global(repo: Path, tmp_path: Path):
-    global_cfg = tmp_path / "global.config"
-    global_cfg.write_text("[user]\nname = Global User\nemail = global@pygit.org\n")
-
-    local_cfg = repo / ".pygit" / "config"
-    local_cfg.write_text("[user]\nname = Local User\nemail = local@pygit.org\n")
-
-    name, email = resolve_identity(repo, global_config_path=global_cfg)
-    assert name == "Local User"
-    assert email == "local@pygit.org"
-
-
-def test_resolve_identity_missing_fails(repo: Path, tmp_path: Path):
-    nonexistent_global = tmp_path / "nonexistent.config"
-    with pytest.raises(IdentityError, match="Author identity unknown"):
-        resolve_identity(repo, global_config_path=nonexistent_global)
-
-
-def test_resolve_timestamp_date_override():
-    epoch, tz = resolve_timestamp("1700000000 +0200")
-    assert epoch == 1700000000
-    assert tz == "+0200"
-
-    epoch2, tz2 = resolve_timestamp("1700000000")
-    assert epoch2 == 1700000000
-    assert tz2.startswith(("+", "-"))
-
-
-def test_resolve_timestamp_invalid():
-    with pytest.raises(ValueError, match="Invalid date format"):
-        resolve_timestamp("invalid-date-string")
-
-    for bad_tz in ["+2", "EET", "+02:00", "-5", "UTC", "+12345"]:
-        with pytest.raises(ValueError, match="Invalid date format"):
-            resolve_timestamp(f"1700000000 {bad_tz}")
-
-
 def test_resolve_commit(repo_with_commit: tuple[Path, str]):
     from pygit.core.refs import resolve_commit
     from pygit.storage.objects import write_object
@@ -352,16 +282,6 @@ def test_resolve_commit(repo_with_commit: tuple[Path, str]):
     blob_sha = write_object(repo, "blob", b"hello")
     with pytest.raises(RefError, match="not a valid branch point"):
         resolve_commit(repo, blob_sha)
-
-
-def test_resolve_timestamp_default():
-    before = int(time.time())
-    epoch, tz = resolve_timestamp()
-    after = int(time.time())
-
-    assert before <= epoch <= after
-    assert len(tz) == 5
-    assert tz[0] in "+-"
 
 
 def test_clear_merge_state_removes_merge_head_and_msg_and_accepts_missing_files(repo: Path):

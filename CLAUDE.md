@@ -30,7 +30,7 @@ reads it via `git --git-dir=.pygit`.
 pygit/cli.py              argparse dispatch → core/commands/*
 pygit/core/commands/      thin CLI adapters (typed *Options dataclasses); no domain logic here
 pygit/core/               domain: init, add, index, tree, commit, refs, branch, checkout, diff, merge, worktree,
-                          log (reads commits: merge-base graph, log walk)
+                          log (reads commits: merge-base graph, log walk), identity (author, --date)
 pygit/algo/               diff (Myers), merge (merge3), graph (merge base, pure)
 pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all, atomic_write, fsync)
 ```

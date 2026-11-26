@@ -21,7 +21,8 @@ from pygit.core.merge import (
     abort_merge,
     merge,
 )
-from pygit.core.refs import ConcurrencyError, IdentityError, RefError
+from pygit.core.identity import IdentityError
+from pygit.core.refs import ConcurrencyError, RefError
 from pygit.core.worktree import WorktreeError, find_repo_root
 from pygit.storage.lockfile import LockError
 from pygit.storage.objects import ObjectError
@@ -123,7 +124,10 @@ class MergeCommand(BaseCommand):
         except (HistoryError, ObjectError) as e:  # history cannot be read: no merge base to trust
             print(f"fatal: {e}", file=sys.stderr)
             return 128
-        except (RefError, IdentityError) as e:
+        except IdentityError as e:
+            print(f"fatal: {e}", file=sys.stderr)
+            return 128
+        except RefError as e:
             print(str(e), file=sys.stderr)
             return 1
         except (LockError, ConcurrencyError) as e:

@@ -7,14 +7,9 @@ from pathlib import Path
 import re
 from typing import List, Optional
 
+from pygit.core.identity import TZ_OFFSET, resolve_identity, resolve_timestamp
 from pygit.core.index import Index
-from pygit.core.refs import (
-    clear_merge_state,
-    get_head,
-    resolve_identity,
-    resolve_timestamp,
-    update_head,
-)
+from pygit.core.refs import clear_merge_state, get_head, update_head
 from pygit.core.tree import build_tree_from_index
 from pygit.storage.objects import read_object, write_object
 
@@ -55,7 +50,7 @@ class CommitResult:
 
 
 _AUTHOR_LINE_REGEX = re.compile(
-    r"^(author|committer)\s+(.+?)\s+<([^>]+)>\s+(-?\d+)\s+([+-]\d{4})$"
+    rf"^(author|committer)\s+(.+?)\s+<([^>]+)>\s+(-?[0-9]+)\s+({TZ_OFFSET})$"
 )
 
 

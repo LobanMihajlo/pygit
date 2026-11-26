@@ -28,6 +28,7 @@ from pygit.core.commit import (
     create_commit,
     parse_commit,
 )
+from pygit.core.identity import resolve_identity
 from pygit.core.index import MODE_SYMLINK, Index, IndexEntry, update_index
 from pygit.core.log import load_commit_graph
 from pygit.core.refs import (
@@ -35,7 +36,6 @@ from pygit.core.refs import (
     clear_merge_state,
     get_head,
     resolve_commit,
-    resolve_identity,
     update_head,
     write_merge_state,
 )
