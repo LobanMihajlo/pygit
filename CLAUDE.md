@@ -26,17 +26,9 @@ reads it via `git --git-dir=.pygit`.
 
 ## Architecture
 
-```
-pygit/cli.py              argparse dispatch → core/commands/*
-pygit/core/commands/      thin CLI adapters (typed *Options dataclasses); no domain logic here
-pygit/core/               domain: init, add, index, tree, commit, refs, branch, checkout, diff, merge, worktree,
-                          log (reads commits: merge-base graph, log walk), identity (author, --date)
-pygit/algo/               diff (Myers), merge (merge3), graph (merge base, pure)
-pygit/storage/            objects (loose, zlib, SHA-1), lockfile, fs (write_all, atomic_write, fsync)
-```
-
 - Dependency rule (DD 2.3): `cli → core → (algo, storage)`. `algo` must stay pure: no I/O, no
-  imports from `core`/`storage`. `storage` knows nothing about commands.
+  imports from `core`/`storage`. `storage` knows nothing about commands. `core/commands/` are
+  thin CLI adapters (typed `*Options` dataclasses) with no domain logic.
 - Every state-file mutation (HEAD, refs, index) goes through `storage.lockfile.LockFile`;
   read-check-write must happen while the lock is held. Write-once merge state (MERGE_HEAD,
   MERGE_MSG) uses `storage.fs.atomic_write`, written while index.lock is held (DD 4.4). Objects are written tmp → fsync → `os.replace`

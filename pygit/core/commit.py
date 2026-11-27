@@ -11,7 +11,7 @@ from pygit.core.identity import TZ_OFFSET, resolve_identity, resolve_timestamp
 from pygit.core.index import Index
 from pygit.core.refs import clear_merge_state, get_head, update_head
 from pygit.core.tree import build_tree_from_index
-from pygit.storage.objects import read_object, write_object
+from pygit.storage.objects import ObjectError, read_object, write_object
 
 
 class CommitCorruptError(Exception):
@@ -32,6 +32,13 @@ class NothingToCommitError(Exception):
         super().__init__(f"nothing to commit on {branch_display}")
         self.branch_display = branch_display
         self.is_unborn = is_unborn
+
+
+class CorruptMergeHeadError(Exception):
+    """MERGE_HEAD does not name a commit, so the merge cannot be recorded (git's wording)."""
+
+    def __init__(self, content: str):
+        super().__init__(f"Corrupt MERGE_HEAD file ({content})")
 
 
 class EmptyCommitMessageError(Exception):
@@ -187,10 +194,6 @@ def create_commit(
     author_name, author_email = resolve_identity(repo_path, author)
     epoch, tz = resolve_timestamp(date)
 
-    msg = message
-    if not msg.endswith("\n"):
-        msg += "\n"
-
     commit = Commit(
         tree_sha=tree_sha,
         author_name=author_name,
@@ -201,11 +204,35 @@ def create_commit(
         committer_email=author_email,
         committer_time=epoch,
         committer_tz=tz,
-        message=msg,
+        message=message,  # serialize_commit adds the final newline
         parent_shas=list(parent_shas),
     )
     payload = serialize_commit(commit)
     return write_object(repo_path, "commit", payload)
+
+
+_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def _read_merge_head(repo_path: Path) -> Optional[str]:
+    """
+    The commit MERGE_HEAD names, or None when no merge is in progress. Anything else
+    (empty, not a SHA, a missing object, a blob) is refused, as git does: it would
+    become a parent that does not exist, or no second parent at all.
+    """
+    path = repo_path / ".pygit" / "MERGE_HEAD"
+    if not path.is_file():
+        return None
+    content = path.read_bytes().decode("utf-8", errors="replace").strip()
+    if not _SHA.fullmatch(content):
+        raise CorruptMergeHeadError(content)
+    try:
+        obj_type, _ = read_object(repo_path, content)
+    except ObjectError as e:
+        raise CorruptMergeHeadError(content) from e
+    if obj_type != "commit":
+        raise CorruptMergeHeadError(content)
+    return content
 
 
 def commit(
@@ -236,15 +263,9 @@ def commit(
         raise UnmergedConflictsError(unmerged_files)
 
     # 2. Check for merge state (MERGE_HEAD and MERGE_MSG)
-    merge_head_file = repo_path / ".pygit" / "MERGE_HEAD"
     merge_msg_file = repo_path / ".pygit" / "MERGE_MSG"
-    is_merge = merge_head_file.is_file()
-
-    merge_head_sha: Optional[str] = None
-    if is_merge:
-        merge_head_content = merge_head_file.read_text(encoding="utf-8").strip()
-        if merge_head_content:
-            merge_head_sha = merge_head_content
+    merge_head_sha = _read_merge_head(repo_path)
+    is_merge = merge_head_sha is not None
 
     # 3. Resolve commit message: message -> MERGE_MSG -> error
     commit_msg = message
@@ -273,7 +294,7 @@ def commit(
 
     # 6. Assemble parent list (2 parents if merge)
     parents = [parent_sha] if parent_sha else []
-    if is_merge and merge_head_sha and merge_head_sha not in parents:
+    if merge_head_sha is not None and merge_head_sha not in parents:
         parents.append(merge_head_sha)
 
     # 7. Create commit object

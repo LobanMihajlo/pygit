@@ -11,7 +11,7 @@ import pytest
 from pygit.cli import main
 from pygit.core.branch import create_branch
 import pygit.core.checkout as checkout_module
-from pygit.core.checkout import CheckoutConflictError, checkout
+from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, checkout
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
 from pygit.core.index import Index
@@ -46,7 +46,7 @@ def test_checkout_switch_branch_success(repo: Path):
     # Create and checkout feature branch
     res = checkout(repo, "feature", create_branch_flag=True)
     assert res.branch_name == "feature"
-    assert res.is_new_branch is True
+    assert res.status == CheckoutStatus.NEW_BRANCH
     branch, head_sha = get_head(repo)
     assert branch == "feature"
     assert head_sha == c1
@@ -81,7 +81,7 @@ def test_checkout_new_branch_flag_b(repo: Path):
 
     res = checkout(repo, "topic", create_branch_flag=True)
     assert res.branch_name == "topic"
-    assert res.is_new_branch is True
+    assert res.status == CheckoutStatus.NEW_BRANCH
 
     branch, head_sha = get_head(repo)
     assert branch == "topic"
@@ -112,6 +112,7 @@ def test_checkout_new_branch_already_exists_fails_without_force(repo: Path):
 
     # With force=True, it succeeds
     res = checkout(repo, "existing-branch", create_branch_flag=True, force=True)
+    assert res.status == CheckoutStatus.NEW_BRANCH
     assert res.branch_name == "existing-branch"
 
 
@@ -124,7 +125,7 @@ def test_checkout_detached_head(repo: Path):
     _commit(repo, "commit 2")
 
     res = checkout(repo, c1)
-    assert res.is_detached is True
+    assert res.status == CheckoutStatus.DETACHED
     assert res.branch_name is None
     assert res.target_commit_sha == c1
 
@@ -140,7 +141,7 @@ def test_checkout_already_on_branch(repo: Path):
     _commit(repo, "c1")
 
     res = checkout(repo, "main")
-    assert res.already_on_branch is True
+    assert res.status == CheckoutStatus.ALREADY_ON
     assert res.files_updated == 0
     assert res.files_removed == 0
 
@@ -641,3 +642,27 @@ def test_checkout_refuses_when_a_staged_file_missing_on_disk_clashes_with_feat(r
         checkout(repo, "feat")
     assert exc.value.dirty == ["n"]
     assert Index.read_from(repo).get("n") is not None
+
+
+def _detached_message(sha: str) -> str:
+    return f"Note: switching to '{sha}'.\n\nYou are in 'detached HEAD' state.\n\nHEAD is now at {sha[:7]}\n"
+
+
+@pytest.mark.parametrize(("before", "argv", "expected"), [
+    pytest.param([], ["checkout", "main"], lambda sha: "Already on 'main'\n", id="already_on"),
+    pytest.param([], ["checkout", "other"], lambda sha: "Switched to branch 'other'\n", id="switched"),
+    pytest.param([], ["checkout", "-b", "new"], lambda sha: "Switched to a new branch 'new'\n", id="new_branch"),
+    pytest.param([], ["checkout", "{sha}"], _detached_message, id="detached"),
+    pytest.param([["checkout", "{sha}"]], ["checkout", "{sha}"], _detached_message,
+                 id="detached_at_the_same_commit"),  # was "Already on 'None'"
+])
+def test_checkout_reports_what_it_did(repo: Path, capsys: pytest.CaptureFixture, before, argv, expected):
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    sha = _commit(repo, "c1")
+    assert main(["branch", "other"]) == 0
+    for step in before:
+        assert main([a.format(sha=sha) for a in step]) == 0
+    capsys.readouterr()
+
+    assert main([a.format(sha=sha) for a in argv]) == 0
+    assert capsys.readouterr().err == expected(sha)

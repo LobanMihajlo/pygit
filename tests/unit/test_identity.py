@@ -32,6 +32,31 @@ def test_author_flag_in_another_form_is_refused(repo: Path, flag: str):
         resolve_identity(repo, author_override=flag)
 
 
+_UNSAFE = "a name or email cannot contain '<', '>' or a line break"
+
+
+@pytest.mark.parametrize(("flag", "name", "email"), [
+    pytest.param("A\nB <a@x>", "A\nB", "a@x", id="line_break_in_name"),
+    pytest.param("A <a\n@x>", "A", "a\n@x", id="line_break_in_email"),
+])
+def test_author_flag_with_a_line_break_is_refused(repo: Path, flag: str, name: str, email: str):
+    """It would start a new line in the commit header (git fsck rejects the commit)."""
+    with pytest.raises(IdentityError, match=f"^{re.escape(f'Invalid identity {name!r} <{email!r}>: {_UNSAFE}')}$"):
+        resolve_identity(repo, author_override=flag)
+
+
+@pytest.mark.parametrize(("content", "name", "email"), [
+    pytest.param("[user]\nname = A\n  B\nemail = a@x\n", "A\nB", "a@x", id="name_continued_on_next_line"),
+    pytest.param("[user]\nname = A <x>\nemail = a@x\n", "A <x>", "a@x", id="angle_brackets_in_name"),
+])
+def test_config_identity_that_cannot_go_in_a_header_is_refused(
+        repo: Path, tmp_path: Path, content: str, name: str, email: str):
+    (repo / ".pygit" / "config").write_text(content)
+
+    with pytest.raises(IdentityError, match=f"^{re.escape(f'Invalid identity {name!r} <{email!r}>: {_UNSAFE}')}$"):
+        resolve_identity(repo, global_config_path=tmp_path / "none")
+
+
 def test_identity_from_local_config(repo: Path, tmp_path: Path):
     (repo / ".pygit" / "config").write_text("[user]\nname = Local User\nemail = local@pygit.org\n")
 

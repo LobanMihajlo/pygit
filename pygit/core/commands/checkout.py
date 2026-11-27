@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import sys
 from typing import Optional
 
-from pygit.core.checkout import CheckoutConflictError, checkout
+from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, checkout
 from pygit.core.commands.base import BaseCommand
 from pygit.core.refs import RefError
 from pygit.core.worktree import find_repo_root
@@ -89,14 +89,13 @@ class CheckoutCommand(BaseCommand):
             print(f"fatal: {e}", file=sys.stderr)
             return 1
 
-        if result.already_on_branch:
+        if result.status == CheckoutStatus.ALREADY_ON:
             print(f"Already on '{result.branch_name}'", file=sys.stderr)
-        elif result.is_new_branch:
+        elif result.status == CheckoutStatus.NEW_BRANCH:
             print(f"Switched to a new branch '{result.branch_name}'", file=sys.stderr)
-        elif result.branch_name is not None:
+        elif result.status == CheckoutStatus.SWITCHED:
             print(f"Switched to branch '{result.branch_name}'", file=sys.stderr)
         else:
-            # Detached HEAD
             short_sha = result.target_commit_sha[:7]
             print(f"Note: switching to '{result.target_commit_sha}'.\n", file=sys.stderr)
             print("You are in 'detached HEAD' state.\n", file=sys.stderr)

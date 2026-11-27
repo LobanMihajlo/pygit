@@ -417,3 +417,43 @@ def test_commit_domain_function_direct(repo: Path):
         commit(repo, message="", author="Dev <dev@pygit.org>")
 
 
+
+
+@pytest.mark.parametrize("content", [
+    pytest.param("garbage", id="not_a_sha"),
+    pytest.param("", id="empty"),
+    pytest.param("0123456789" * 4, id="no_such_object"),
+    pytest.param("{blob}", id="a_blob"),
+])
+def test_commit_with_a_corrupt_merge_head_fails_like_git(repo: Path, capsys: pytest.CaptureFixture, content: str):
+    """git's wording and exit code; nothing is committed. Used as a parent, the content
+    would make a commit git fsck rejects (or silently drop the second parent)."""
+    (repo / "f.txt").write_text("x\n")
+    assert main(["add", "f.txt"]) == 0
+    assert main(["commit", "-m", "c1", "--author", "A <a@x>", "--date", "1700000000 +0000"]) == 0
+    content = content.format(blob=Index.read_from(repo).entries["f.txt"].sha1)
+    head_before = get_head(repo)
+    (repo / "f.txt").write_text("y\n")
+    assert main(["add", "f.txt"]) == 0
+    merge_head = repo / ".pygit" / "MERGE_HEAD"
+    merge_head.write_text(content + "\n")
+    capsys.readouterr()
+    try:
+        code = main(["commit", "-m", "m", "--author", "A <a@x>", "--date", "1700000100 +0000"])
+
+        assert (code, capsys.readouterr().err) == (128, f"fatal: Corrupt MERGE_HEAD file ({content})\n")
+        assert get_head(repo) == head_before
+    finally:
+        merge_head.unlink()
+
+
+def test_commit_with_a_line_break_in_the_author_commits_nothing(repo: Path, capsys: pytest.CaptureFixture):
+    (repo / "f.txt").write_text("x\n")
+    assert main(["add", "f.txt"]) == 0
+    capsys.readouterr()
+
+    code = main(["commit", "-m", "c1", "--author", "A\nB <a@x>", "--date", "1700000000 +0000"])
+
+    assert (code, capsys.readouterr().err) == (128, (
+        "fatal: Invalid identity 'A\\nB' <'a@x'>: a name or email cannot contain '<', '>' or a line break\n"))
+    assert get_head(repo) == ("main", None)

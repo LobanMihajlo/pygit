@@ -14,6 +14,9 @@ from typing import Optional, Tuple
 TZ_OFFSET = r"[+-][0-9]{4}"
 
 _AUTHOR = re.compile(r"\s*([^<]+?)\s*<\s*([^>]+?)\s*>\s*")
+# Written into the commit header as "name <email>": '<' or '>' would end a field early
+# and a line break would start a new header line; git fsck rejects such a commit.
+_UNSAFE_IN_IDENTITY = re.compile(r"[<>\n]")
 # '<epoch>' or '<epoch> <tz>'. No sign on the epoch: git fsck rejects a negative date.
 _DATE = re.compile(rf"([0-9]+)(?:\s+({TZ_OFFSET}))?")
 
@@ -48,7 +51,7 @@ def resolve_identity(
     if author_override:
         match = _AUTHOR.fullmatch(author_override)
         if match and match.group(1).strip() and match.group(2).strip():
-            return match.group(1).strip(), match.group(2).strip()
+            return _checked(match.group(1).strip(), match.group(2).strip())
         raise IdentityError(f"Invalid author format '{author_override}'. Expected 'Name <email>'")
 
     local_cfg = repo_root / ".pygit" / "config"
@@ -68,7 +71,7 @@ def resolve_identity(
     name = cp.get("user", "name", fallback="").strip()
     email = cp.get("user", "email", fallback="").strip()
     if name and email:
-        return name, email
+        return _checked(name, email)
     raise IdentityError(
         "Author identity unknown.\n"
         "Please configure your name and email in .pygit/config or ~/.pygitconfig:\n"
@@ -77,6 +80,16 @@ def resolve_identity(
         "  email = your@email.com\n"
         "Or pass --author \"Your Name <your@email.com>\""
     )
+
+
+def _checked(name: str, email: str) -> Tuple[str, str]:
+    """The identity, if it can be written into a commit header (from the flag or a
+    config file: a config value can span lines)."""
+    if _UNSAFE_IN_IDENTITY.search(name) or _UNSAFE_IN_IDENTITY.search(email):
+        raise IdentityError(
+            f"Invalid identity {name!r} <{email!r}>: a name or email cannot contain '<', '>' or a line break"
+        )
+    return name, email
 
 
 def _local_offset(epoch: int) -> str:

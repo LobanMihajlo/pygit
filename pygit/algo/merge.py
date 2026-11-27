@@ -20,7 +20,7 @@ class Change:
 
 
 @dataclass(frozen=True)
-class MergeResult:
+class Merge3Result:
     """Result of a 3-way merge operation."""
     content: bytes
     is_conflict: bool
@@ -186,7 +186,7 @@ def merge3(
     theirs: bytes,
     ours_label: str = "HEAD",
     theirs_label: str = "branch",
-) -> MergeResult:
+) -> Merge3Result:
     """
     Perform 3-way merge on raw byte buffers.
     Handles binary detection, newline normalization, and conflict marker emission.
@@ -194,13 +194,13 @@ def merge3(
     # 1. Binary file detection (first 8000 bytes contain NUL byte)
     if is_binary(base) or is_binary(ours) or is_binary(theirs):
         if ours == theirs:
-            return MergeResult(content=ours, is_conflict=False, conflict_count=0, is_binary=True)
+            return Merge3Result(content=ours, is_conflict=False, conflict_count=0, is_binary=True)
         if ours == base:
-            return MergeResult(content=theirs, is_conflict=False, conflict_count=0, is_binary=True)
+            return Merge3Result(content=theirs, is_conflict=False, conflict_count=0, is_binary=True)
         if theirs == base:
-            return MergeResult(content=ours, is_conflict=False, conflict_count=0, is_binary=True)
+            return Merge3Result(content=ours, is_conflict=False, conflict_count=0, is_binary=True)
         # Differing binary changes: file-level conflict
-        return MergeResult(content=ours, is_conflict=True, conflict_count=1, is_binary=True)
+        return Merge3Result(content=ours, is_conflict=True, conflict_count=1, is_binary=True)
 
     # 2. Text line merge
     base_lines = split_lines(base)
@@ -215,7 +215,7 @@ def merge3(
         theirs_label=theirs_label,
     )
 
-    return MergeResult(
+    return Merge3Result(
         content=b"".join(merged_lines),
         is_conflict=is_conflict,
         conflict_count=conflict_count,

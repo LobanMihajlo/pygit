@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from pygit.cli import main
+from pygit.storage.objects import get_object_path
 from pygit.core.branch import (
     create_branch,
     delete_branch,
@@ -310,3 +311,30 @@ def test_delete_branch_cli_rejects_traversal(repo_with_commit: tuple[Path, str])
     ret = main(["branch", "-d", "../../HEAD"])
     assert ret == 1
     assert (repo / ".pygit" / "HEAD").is_file()
+
+
+def test_branch_verbose_lists_a_branch_whose_commit_cannot_be_read(
+        repo_with_commit: tuple[Path, str], capsys: pytest.CaptureFixture):
+    """The tip commit is missing: the branch is still listed, without a subject."""
+    repo, sha = repo_with_commit
+    assert main(["branch", "-v"]) == 0
+    listed = capsys.readouterr().out
+    obj = get_object_path(repo, sha)
+    saved = obj.read_bytes()
+    obj.unlink()
+    try:
+        assert main(["branch", "-v"]) == 0
+        assert capsys.readouterr().out == listed.replace(" Initial commit", "")
+    finally:
+        obj.write_bytes(saved)  # git fsck (run on every test repo) needs it back
+
+
+def test_branch_verbose_does_not_hide_other_errors(
+        repo_with_commit: tuple[Path, str], capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch):
+    """Only an unreadable commit is expected there; a bug must not turn into an empty subject."""
+    def broken(data):
+        raise RuntimeError("bug in parse_commit")
+    monkeypatch.setattr("pygit.core.commands.branch.parse_commit", broken)
+
+    assert main(["branch", "-v"]) == 1
+    assert capsys.readouterr().err == "pygit error: bug in parse_commit\n"

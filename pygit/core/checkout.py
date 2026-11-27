@@ -5,6 +5,7 @@ conflict detection pre-flight invariants, index rebuilding, and atomic ref updat
 """
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 import os
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -37,14 +38,20 @@ class CheckoutConflictError(RefError):
         self.dirty = dirty or []
 
 
+class CheckoutStatus(StrEnum):
+    """What a checkout did to HEAD; each has its own message."""
+    ALREADY_ON = "already_on"  # HEAD already on the target branch
+    NEW_BRANCH = "new_branch"  # -b: created the branch and switched to it
+    SWITCHED = "switched"      # switched to an existing branch
+    DETACHED = "detached"      # HEAD now points at a commit, not a branch
+
+
 @dataclass
 class CheckoutResult:
     """Summary of checkout operation."""
+    status: CheckoutStatus
     target_commit_sha: str
-    branch_name: Optional[str]
-    is_new_branch: bool
-    is_detached: bool
-    already_on_branch: bool
+    branch_name: Optional[str]  # None when DETACHED
     files_updated: int
     files_removed: int
 
@@ -372,11 +379,14 @@ def checkout(
         target_branch = target if branch_sha else None
     _verify_commit(repo_root, target_commit_sha, rev)
 
-    is_new_branch = create_branch_flag
-    if target_branch is not None:
-        already_there = not is_new_branch and target_branch == current_branch
+    if target_branch is None:
+        status = CheckoutStatus.DETACHED
+    elif create_branch_flag:
+        status = CheckoutStatus.NEW_BRANCH
+    elif target_branch == current_branch:
+        status = CheckoutStatus.ALREADY_ON
     else:
-        already_there = current_branch is None and current_commit == target_commit_sha
+        status = CheckoutStatus.SWITCHED
 
     # 2. Flatten the trees of HEAD (empty on an unborn branch) and of the target
     _, commit_data = read_object(repo_root, target_commit_sha)
@@ -399,18 +409,16 @@ def checkout(
     # would turn the next commit on the new branch into a bogus merge commit.
     clear_merge_state(repo_root)
     if target_branch is not None:
-        if is_new_branch:
+        if status == CheckoutStatus.NEW_BRANCH:
             create_branch(repo_root, target_branch, start_point=target_commit_sha, force=force)
         set_head_to_branch(repo_root, target_branch)
     else:
         set_head_detached(repo_root, target_commit_sha)
 
     return CheckoutResult(
+        status=status,
         target_commit_sha=target_commit_sha,
         branch_name=target_branch,
-        is_new_branch=is_new_branch,
-        is_detached=target_branch is None,
-        already_on_branch=already_there,
         files_updated=files_updated,
         files_removed=files_removed,
     )

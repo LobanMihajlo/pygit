@@ -10,6 +10,7 @@ from typing import Optional
 
 from pygit.core.commands.base import BaseCommand
 from pygit.core.commit import (
+    CorruptMergeHeadError,
     EmptyCommitMessageError,
     NothingToCommitError,
     UnmergedConflictsError,
@@ -105,7 +106,7 @@ class CommitCommand(BaseCommand):
                     "nothing to commit, working tree clean\n"
                 )
             return 1
-        except (IdentityError, InvalidDateError) as e:
+        except (IdentityError, InvalidDateError, CorruptMergeHeadError) as e:
             sys.stderr.write(f"fatal: {e}\n")
             return 128
         except BrokenRefError as e:  # git's wording; the broken ref is left as it is

@@ -14,11 +14,11 @@ from pygit.core.branch import (
     delete_branch,
     list_branches,
 )
-from pygit.core.commit import parse_commit
+from pygit.core.commit import CommitCorruptError, parse_commit
 from pygit.core.refs import BrokenRefError, RefError, read_ref
 from pygit.core.worktree import find_repo_root
 from pygit.storage.lockfile import LockError
-from pygit.storage.objects import read_object
+from pygit.storage.objects import ObjectError, read_object
 
 
 @dataclass(frozen=True)
@@ -163,7 +163,7 @@ class BranchCommand(BaseCommand):
                             _, data = read_object(repo_root, sha)
                             commit_obj = parse_commit(data)
                             subject = commit_obj.message.split("\n", 1)[0].strip()
-                        except Exception:
+                        except (ObjectError, CommitCorruptError):  # listed without a subject
                             pass
                     # Align column output
                     padding = max(1, 20 - label_width)
