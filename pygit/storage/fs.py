@@ -78,10 +78,11 @@ def fsync_dir(dir_path: Path) -> None:
         os.close(dir_fd)
 
 
-def atomic_write(target_path: Path, data: bytes) -> None:
+def atomic_write(target_path: Path, data: bytes, tmp_prefix: str = "tmp_") -> None:
     """
-    Atomically write data to target_path:
-    1. Write data to a temporary file in the same directory (guaranteeing same filesystem).
+    Atomically write data to target_path (DD 4.1):
+    1. Write data to a temporary file `<tmp_prefix><random>` in the same directory
+       (guaranteeing same filesystem), creating the directory if needed.
     2. fsync and close the temporary file.
     3. Atomically replace the target file via os.replace.
     4. fsync the parent directory to guarantee the new directory entry persists.
@@ -90,8 +91,7 @@ def atomic_write(target_path: Path, data: bytes) -> None:
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True)
 
-    # Prefix with tmp_ and place in parent directory
-    fd, tmp_file_path = tempfile.mkstemp(prefix="tmp_", dir=parent)
+    fd, tmp_file_path = tempfile.mkstemp(prefix=tmp_prefix, dir=parent)
     try:
         try:
             write_all(fd, data)

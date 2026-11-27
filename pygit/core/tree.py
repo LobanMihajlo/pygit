@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-from pygit.core.index import Index
-from pygit.storage.objects import read_object, write_object
+from pygit.core.index import Index, is_unsafe_name
+from pygit.storage.objects import ObjectError, read_object, write_object
 
 
 @dataclass
@@ -19,7 +19,7 @@ class TreeEntry:
     @property
     def is_dir(self) -> bool:
         """Check if entry represents a subdirectory tree."""
-        return (self.mode & 0o170000) == 0o040000 or self.mode == 0o040000
+        return (self.mode & 0o170000) == 0o040000
 
     def sort_key(self) -> bytes:
         """
@@ -50,9 +50,15 @@ def serialize_tree(entries: List[TreeEntry]) -> bytes:
     return bytes(payload)
 
 
+class TreeCorruptError(ObjectError):
+    """A tree object cannot be parsed, or holds an entry pygit must not write to disk."""
+    pass
+
+
 def parse_tree(data: bytes) -> List[TreeEntry]:
     """
     Parse raw tree object payload into a list of TreeEntry objects.
+    Names must be UTF-8 (pygit's paths are text) and safe to check out.
     """
     entries: List[TreeEntry] = []
     curr = 0
@@ -61,21 +67,27 @@ def parse_tree(data: bytes) -> List[TreeEntry]:
     while curr < total:
         space_idx = data.find(b" ", curr)
         if space_idx == -1:
-            raise ValueError(f"Corrupt tree payload: missing space at offset {curr}")
-        mode_str = data[curr:space_idx].decode("ascii")
-        mode = int(mode_str, 8)
+            raise TreeCorruptError(f"Corrupt tree payload: missing space at offset {curr}")
+        try:
+            mode = int(data[curr:space_idx].decode("ascii"), 8)
+        except ValueError as exc:  # UnicodeDecodeError is a ValueError too
+            raise TreeCorruptError(f"Corrupt tree payload: bad mode at offset {curr}") from exc
 
         null_idx = data.find(b"\x00", space_idx)
         if null_idx == -1:
-            raise ValueError(f"Corrupt tree payload: missing null byte at offset {space_idx}")
-        name = data[space_idx + 1 : null_idx].decode("utf-8", errors="replace")
+            raise TreeCorruptError(f"Corrupt tree payload: missing null byte at offset {space_idx}")
+        try:
+            name = data[space_idx + 1 : null_idx].decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise TreeCorruptError(f"Corrupt tree payload: entry name is not UTF-8 at offset {space_idx + 1}") from exc
+        if is_unsafe_name(name):
+            raise TreeCorruptError(f"Corrupt tree: unsafe entry name {name!r}")
 
         sha_start = null_idx + 1
         sha_end = sha_start + 20
         if sha_end > total:
-            raise ValueError(f"Corrupt tree payload: truncated SHA-1 at offset {sha_start}")
-        raw_sha = data[sha_start:sha_end]
-        sha1 = raw_sha.hex()
+            raise TreeCorruptError(f"Corrupt tree payload: truncated SHA-1 at offset {sha_start}")
+        sha1 = data[sha_start:sha_end].hex()
 
         entries.append(TreeEntry(mode=mode, name=name, sha1=sha1))
         curr = sha_end
@@ -153,7 +165,7 @@ def flatten_tree(
 
     obj_type, data = read_object(repo_root, tree_sha)
     if obj_type != "tree":
-        raise ValueError(f"Object {tree_sha} is a {obj_type}, expected tree")
+        raise TreeCorruptError(f"Object {tree_sha} is a {obj_type}, expected tree")
 
     entries = parse_tree(data)
     result: Dict[str, Tuple[int, str]] = {}

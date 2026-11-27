@@ -19,6 +19,7 @@ from pygit.storage.fs import atomic_write, remove_empty_parents, write_file
 from pygit.storage.objects import (
     CorruptObjectError,
     ObjectNotFoundError,
+    ObjectReadError,
     get_object_path,
     hash_object,
     read_object,
@@ -129,7 +130,7 @@ def test_read_corrupt_object_invalid_zlib(temp_repo):
     with open(obj_path, "wb") as f:
         f.write(b"garbage not zlib")
 
-    with pytest.raises(CorruptObjectError, match="Failed to read/decompress"):
+    with pytest.raises(CorruptObjectError, match=f"^Failed to decompress object {sha1}: "):
         read_object(temp_repo, sha1)
 
 
@@ -252,3 +253,50 @@ def test_remove_empty_parents_accepts_relative_paths(tmp_path: Path, monkeypatch
     remove_empty_parents(Path("a/b"), tmp_path)
     assert not (tmp_path / "a").exists()
     assert tmp_path.is_dir()
+
+
+def _store_raw(repo: Path, payload: bytes) -> str:
+    """Store `payload` (header included) as a loose object under its own SHA-1, so
+    the checksum passes and only the header is under test."""
+    sha1 = hashlib.sha1(payload).hexdigest()
+    path = get_object_path(repo, sha1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(zlib.compress(payload))
+    return sha1
+
+
+@pytest.mark.parametrize("payload", [
+    pytest.param(b"bogus 3\x00abc", id="unknown_type"),
+    pytest.param(b"blob +3\x00abc", id="signed_size"),
+    pytest.param(b"blob  3\x00abc", id="two_spaces"),
+    pytest.param(b"blob 3", id="no_null_byte"),
+    pytest.param(b"blob 4\x00abc", id="size_mismatch"),
+])
+def test_read_object_refuses_a_bad_header(temp_repo: Path, payload: bytes):
+    sha1 = _store_raw(temp_repo, payload)
+
+    with pytest.raises(CorruptObjectError):
+        read_object(temp_repo, sha1)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_unreadable_object_is_a_read_error_not_corruption(temp_repo: Path):
+    sha1 = write_object(temp_repo, "blob", b"fine\n")
+    path = get_object_path(temp_repo, sha1)
+    path.chmod(0)
+    try:
+        with pytest.raises(ObjectReadError, match=f"^Cannot read object {sha1}: "):
+            read_object(temp_repo, sha1)
+    finally:
+        path.chmod(0o444)
+
+
+@pytest.mark.parametrize("sha1", [
+    pytest.param("A" * 40, id="uppercase"),
+    pytest.param("g" * 40, id="not_hex"),
+    pytest.param("a" * 39, id="short"),
+    pytest.param("../" + "a" * 37, id="path_in_sha"),
+])
+def test_object_path_needs_40_lowercase_hex(temp_repo: Path, sha1: str):
+    with pytest.raises(ValueError, match="expected 40 lowercase hex characters"):
+        get_object_path(temp_repo, sha1)

@@ -9,6 +9,7 @@ import stat
 
 import pytest
 
+from pygit.cli import main
 from pygit.core.index import (
     MODE_EXECUTABLE,
     MODE_REGULAR,
@@ -442,13 +443,42 @@ def test_from_bytes_accepts_well_formed_conflict_entries():
         ([_entry_record("cafX").replace(b"cafX", b"caf\xe9")], "not valid UTF-8"),
         ([_with_flags(_entry_record("a.txt"), 4)], "name length"),
         ([_with_flags(_entry_record("a.txt"), 0x4000 | 5)], "extended flags"),
+        ([_entry_record("../x")], "unsafe path '../x'"),
+        ([_entry_record("a/../b")], "unsafe path 'a/../b'"),
+        ([_entry_record("/abs")], "unsafe path '/abs'"),
+        ([_entry_record("a//b")], "unsafe path 'a//b'"),
+        ([_entry_record(".pygit/config")], "unsafe path '.pygit/config'"),
+        ([_entry_record("sub/.Git/hooks")], "unsafe path 'sub/.Git/hooks'"),
     ],
     ids=["duplicate", "unsorted_paths", "unsorted_stages", "stage0_with_stage2",
-         "non_utf8_path", "wrong_name_length", "extended_flag"],
+         "non_utf8_path", "wrong_name_length", "extended_flag",
+         "dotdot", "dotdot_inside", "absolute", "empty_component", "pygit_dir", "git_dir_any_case"],
 )
 def test_from_bytes_rejects_malformed_entries_with_valid_checksum(records, message):
     with pytest.raises(IndexCorruptError, match=message):
         Index.from_bytes(_index_bytes(*records))
+
+
+def test_checkout_with_an_unsafe_index_path_deletes_nothing_outside(repo: Path, capsys: pytest.CaptureFixture):
+    """checkout -f resets every index path to the target, removing those the target
+    does not have: an index entry '../x' would unlink a file next to the repository.
+    A crafted index must stop it first."""
+    (repo / "base.txt").write_text("base\n")
+    assert main(["add", "base.txt"]) == 0
+    assert main(["commit", "-m", "base", "--author", "A <a@x>", "--date", "1700000000 +0000"]) == 0
+    assert main(["branch", "other"]) == 0
+    victim = repo.parent / "victim.txt"
+    victim.write_text("keep me\n")
+    index_path = repo / ".pygit" / "index"
+    saved = index_path.read_bytes()
+    index_path.write_bytes(_index_bytes(_entry_record("../victim.txt")))
+    capsys.readouterr()
+    try:
+        assert main(["checkout", "-f", "other"]) == 1
+        assert capsys.readouterr().err == "fatal: Index entry has an unsafe path '../victim.txt'\n"
+        assert victim.read_text() == "keep me\n"
+    finally:
+        index_path.write_bytes(saved)  # git fsck (run on every test repo) checks the index
 
 
 # ---------------------------------------------------------------------------

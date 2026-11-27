@@ -27,7 +27,7 @@ from pygit.core.commands.init import InitCommand
 from pygit.core.index import Index
 from pygit.core.refs import RefError, get_head
 from pygit.storage.lockfile import LockFile
-from pygit.storage.objects import ObjectError, read_object, write_object
+from pygit.storage.objects import ObjectReadError, read_object, write_object
 import argparse
 
 
@@ -429,10 +429,9 @@ def test_read_fault_injection_object(tmp_path: Path):
         error_to_raise=OSError(errno.EIO, "Simulated bad disk sector read"),
         track_reads=True,
     ):
-        with pytest.raises(ObjectError) as exc_info:
+        # An I/O error is not corruption: the object itself may be fine.
+        with pytest.raises(ObjectReadError, match=f"^Cannot read object {sha}: "):
             read_object(repo, sha)
-
-    assert "Failed to read/decompress object" in str(exc_info.value)
 
     # State of repo remains fully intact
     fsck = run_git_fsck(repo)

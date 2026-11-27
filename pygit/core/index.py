@@ -45,6 +45,16 @@ def git_mode_from_stat(st_mode: int) -> int:
     return MODE_REGULAR
 
 
+def is_unsafe_name(name: str) -> bool:
+    """
+    A path component pygit must never write to disk, as git refuses it (fsck: hasDot,
+    hasDotdot, hasDotgit): '..' would leave its directory, so checkout would write
+    outside the repository, and '.pygit'/'.git' (any case) would overwrite repository
+    metadata. Checked when trees and the index are read.
+    """
+    return name in ("", ".", "..") or "/" in name or name.lower() in (".git", ".pygit")
+
+
 class IndexCorruptError(ValueError):
     """Raised when the index binary format or checksum is invalid."""
     pass
@@ -360,6 +370,8 @@ class Index:
                 path = path_bytes.decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise IndexCorruptError(f"Index entry path at offset {curr} is not valid UTF-8: {path_bytes!r}") from exc
+            if any(is_unsafe_name(part) for part in path.split("/")):
+                raise IndexCorruptError(f"Index entry has an unsafe path {path!r}")
 
             # flags: 1 bit assume-valid | 1 bit extended | 2 bits stage | 12 bits name length
             if flags & FLAG_EXTENDED:

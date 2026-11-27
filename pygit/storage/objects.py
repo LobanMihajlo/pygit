@@ -5,14 +5,16 @@ Supports blob, tree, and commit object types.
 
 import hashlib
 import os
-import tempfile
-import zlib
 from pathlib import Path
+import re
 from typing import Tuple
+import zlib
 
-from pygit.storage.fs import fsync_dir, fsync_file, write_all
+from pygit.storage.fs import atomic_write
 
-VALID_OBJECT_TYPES = {"blob", "tree", "commit"}
+VALID_OBJECT_TYPES = {"blob", "tree", "commit"}  # git's tag objects are out of scope
+_SHA = re.compile(r"[0-9a-f]{40}")
+_HEADER = re.compile(rb"(blob|tree|commit) ([0-9]+)")
 
 
 class ObjectError(Exception):
@@ -27,6 +29,11 @@ class ObjectNotFoundError(ObjectError, FileNotFoundError):
 
 class CorruptObjectError(ObjectError, ValueError):
     """Raised when an object fails SHA-1 checksum or header validation."""
+    pass
+
+
+class ObjectReadError(ObjectError):
+    """The object file exists but cannot be read: an I/O error, not corruption."""
     pass
 
 
@@ -51,8 +58,8 @@ def hash_object(obj_type: str, data: bytes) -> Tuple[str, bytes]:
 
 def get_object_path(repo_dir: Path, sha1: str) -> Path:
     """Resolve the path of an object in .pygit/objects/<2-chars>/<38-chars>."""
-    if len(sha1) != 40:
-        raise ValueError(f"Invalid SHA-1 length: {len(sha1)}. Expected 40 hex characters.")
+    if not _SHA.fullmatch(sha1):
+        raise ValueError(f"Invalid SHA-1 '{sha1}': expected 40 lowercase hex characters")
     return Path(repo_dir) / ".pygit" / "objects" / sha1[:2] / sha1[2:]
 
 
@@ -62,80 +69,51 @@ def write_object(repo_dir: Path, obj_type: str, data: bytes) -> str:
     1. Compute SHA-1 and destination path.
     2. If object already exists, return immediately (content-addressing idempotency).
     3. Compress the payload with zlib.
-    4. Write compressed data to a temporary file in the object's subdirectory (same filesystem).
-    5. fsync the temporary file.
-    6. Atomically replace the temporary file to the final destination path via os.replace.
-    7. fsync the subdirectory to persist the directory entry.
-    
+    4. atomic_write: tmp_obj_<random> in the object's subdirectory, fsync, os.replace
+       to the final path, fsync the subdirectory.
+
     Returns:
         str: 40-character SHA-1 hex string.
     """
     sha1, payload = hash_object(obj_type, data)
     final_path = get_object_path(repo_dir, sha1)
-    
-    # 2. Content-addressing idempotency
     if final_path.is_file():
         return sha1
-
-    subdir = final_path.parent
-    subdir.mkdir(parents=True, exist_ok=True)
-
-    compressed_data = zlib.compress(payload)
-
-    # 3. Write into tmp_obj_<random> in the same subdir
-    fd, tmp_file_path = tempfile.mkstemp(prefix="tmp_obj_", dir=subdir)
-    try:
-        try:
-            write_all(fd, compressed_data)
-            # 4. fsync file
-            fsync_file(fd)
-        finally:
-            os.close(fd)
-
-        # 5. Atomic rename to final path
-        os.replace(tmp_file_path, final_path)
-        # 6. fsync directory
-        fsync_dir(subdir)
-    except Exception:
-        if os.path.exists(tmp_file_path):
-            try:
-                os.unlink(tmp_file_path)
-            except OSError:
-                pass
-        raise
-
+    atomic_write(final_path, zlib.compress(payload), tmp_prefix="tmp_obj_")
     return sha1
 
 
 def read_object(repo_dir: Path, sha1: str) -> Tuple[str, bytes]:
     """
     Read and decompress an object by its SHA-1 hash, verifying data integrity.
-    
+
     Returns:
         tuple[str, bytes]: (object_type, object_content)
     Raises:
         ObjectNotFoundError: If the object file does not exist.
+        ObjectReadError: If the file exists but cannot be read.
         CorruptObjectError: If checksum or formatting is invalid.
     """
     obj_path = get_object_path(repo_dir, sha1)
-    if not obj_path.is_file():
-        raise ObjectNotFoundError(f"Object {sha1} not found at {obj_path}")
-
     try:
         fd = os.open(str(obj_path), os.O_RDONLY)
-        try:
-            chunks = []
-            while True:
-                chunk = os.read(fd, 65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-            compressed = b"".join(chunks)
-        finally:
-            os.close(fd)
-        payload = zlib.decompress(compressed)
-    except Exception as exc:
-        raise CorruptObjectError(f"Failed to read/decompress object {sha1}: {exc}") from exc
+    except FileNotFoundError:
+        raise ObjectNotFoundError(f"Object {sha1} not found at {obj_path}") from None
+    except OSError as exc:
+        raise ObjectReadError(f"Cannot read object {sha1}: {exc}") from exc
+    try:
+        chunks = []
+        while chunk := os.read(fd, 65536):
+            chunks.append(chunk)
+    except OSError as exc:
+        raise ObjectReadError(f"Cannot read object {sha1}: {exc}") from exc
+    finally:
+        os.close(fd)
+
+    try:
+        payload = zlib.decompress(b"".join(chunks))
+    except zlib.error as exc:
+        raise CorruptObjectError(f"Failed to decompress object {sha1}: {exc}") from exc
 
     # Verify SHA-1 integrity
     computed_sha = hashlib.sha1(payload).hexdigest()
@@ -144,24 +122,15 @@ def read_object(repo_dir: Path, sha1: str) -> Tuple[str, bytes]:
             f"Object SHA-1 mismatch for {sha1}: computed {computed_sha}"
         )
 
-    # Parse header: "<type> <size>\0<content>"
+    # Header: "<type> <size>\0", a known type and a decimal size
     null_idx = payload.find(b"\x00")
-    if null_idx == -1:
-        raise CorruptObjectError(f"Corrupt object {sha1}: missing null-byte delimiter")
-
-    header_bytes = payload[:null_idx]
+    header = _HEADER.fullmatch(payload[:max(null_idx, 0)])
+    if null_idx == -1 or header is None:
+        raise CorruptObjectError(f"Corrupt header in object {sha1}: {payload[:32]!r}")
+    obj_type, expected_size = header.group(1).decode("ascii"), int(header.group(2))
     content = payload[null_idx + 1:]
-
-    try:
-        header_str = header_bytes.decode("ascii")
-        obj_type, size_str = header_str.split(" ", 1)
-        expected_size = int(size_str)
-    except Exception as exc:
-        raise CorruptObjectError(f"Corrupt header '{header_bytes!r}' in object {sha1}: {exc}") from exc
-
     if len(content) != expected_size:
         raise CorruptObjectError(
             f"Object {sha1} size mismatch: header specifies {expected_size} bytes, got {len(content)}"
         )
-
     return obj_type, content

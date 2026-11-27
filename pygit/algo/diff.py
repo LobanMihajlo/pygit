@@ -229,7 +229,8 @@ def _myers_core(
             if x >= n and y >= m:
                 return _backtrack(a, b, trace, d, k, a_offset, b_offset)
 
-    return []
+    # d = n + m edits (delete all of a, insert all of b) always reach (n, m).
+    raise AssertionError("unreachable: the search ends by d = n + m")
 
 
 def _backtrack(

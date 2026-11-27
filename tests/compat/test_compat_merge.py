@@ -4,6 +4,7 @@ Implements Design Document Section 5.2, 6.2, and Section 7 (M5).
 """
 
 import os
+import posixpath
 import shutil
 import subprocess
 import tempfile
@@ -702,15 +703,20 @@ def _git_sees_a_rename(base: dict, ours: dict, theirs: dict) -> bool:
     git's merge detects renames (-X no-renames does not turn that off for merge-ort):
     a side that deletes p and adds a similar q has "moved" p, and the other side's change
     to p follows it to q. pygit has no rename detection (not in the DD). True if such a
-    pair exists and the outcome depends on it: the other side changed p or also has q.
+    pair exists and the outcome depends on it: the other side changed p or also has q,
+    or added a file in p's directory (git then sees the directory renamed and moves that
+    file along: "CONFLICT (file location)").
     """
     for side, other in ((ours, theirs), (theirs, ours)):
         for p in [p for p in base if p not in side]:
+            directory = posixpath.dirname(p)
+            added_in_directory = bool(directory) and any(
+                r.startswith(directory + "/") and r not in base for r in other)
             for q in [q for q in side if q not in base]:
                 similar = (base[p] in SIMILAR_TEXT and side[q] in SIMILAR_TEXT) or (
                     MERGE_VERSIONS[base[p]][1] == MERGE_VERSIONS[side[q]][1]
                 )
-                if similar and (other.get(p) != base[p] or q in other):
+                if similar and (other.get(p) != base[p] or q in other or added_in_directory):
                     return True
     return False
 
