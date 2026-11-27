@@ -226,6 +226,29 @@ def test_merge_3way_clean(repo: Path, capsys):
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
 
 
+def test_merge_refusal_lists_every_staged_path(repo: Path, capsys):
+    """git's message: sorted paths on one line, separated by spaces."""
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    _commit_all(repo, "Base commit")
+    checkout(repo, "feature", create_branch_flag=True)
+    (repo / "b.txt").write_text("b\n", encoding="utf-8")
+    _commit_all(repo, "Feat commit", date="1700000100 +0000")
+    checkout(repo, "main")
+    (repo / "c.txt").write_text("c\n", encoding="utf-8")
+    _commit_all(repo, "Main commit", date="1700000200 +0000")
+    (repo / "n.txt").write_text("new\n", encoding="utf-8")
+    (repo / "a.txt").write_text("a staged\n", encoding="utf-8")
+    AddCommand.run(argparse.Namespace(paths=["n.txt", "a.txt"]))
+    capsys.readouterr()
+
+    assert MergeCommand.run(MergeOptions(branch="feature")) == 2
+
+    assert capsys.readouterr().err == (
+        "error: Your local changes to the following files would be overwritten by merge:\n"
+        "  a.txt n.txt\n"
+    )
+
+
 @pytest.mark.parametrize(("config", "error"), [
     pytest.param("", "fatal: Author identity unknown", id="no_user_section"),
     pytest.param("[user\nname = A\n", "fatal: bad config file '{config}': ", id="bad_config"),
