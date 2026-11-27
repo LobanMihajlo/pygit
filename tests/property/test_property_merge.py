@@ -1,131 +1,99 @@
 """
-Property-based testing with Hypothesis for commit DAG and Lowest Common Ancestor (LCA) algorithms.
-Implements formal verification specified in Design Document Section 6.3.
+Property-based tests (DD Section 6.3) for the merge base (LCA) of two commits and for
+the 3-way line merge.
+
+The LCA oracle is the definition, computed naively and independently of pygit.algo.graph:
+the ancestors of a commit are the commit itself plus its parents' ancestors; the merge
+bases of u and v are the common ancestors no other common ancestor descends from.
 """
 
-from typing import Dict, List, Tuple
-from hypothesis import given, settings, strategies as st
+from typing import Dict, List, Set, Tuple
 
-from pygit.algo.graph import (
-    find_merge_bases,
-    get_ancestors,
-    is_ancestor,
-)
+from hypothesis import given, settings, strategies as st
+import pytest
+
+from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError, find_merge_base, find_merge_bases, is_ancestor
 from pygit.algo.merge import merge3
+
+Graph = Dict[str, List[str]]
 
 
 @st.composite
-def random_dag_and_pair(draw) -> Tuple[Dict[str, List[str]], str, str]:
+def dags(draw) -> Graph:
     """
-    Generate an acyclic commit graph by construction (DD Section 6.3).
-    For node i, parents are chosen strictly from {0 ... i-1}.
+    100+ commits (DD 6.3). The parents of commit i are among the 8 commits before it, so
+    the graph is acyclic by construction and its branches stay close enough to merge
+    into each other often (criss-cross: several merge bases). Now and then a commit has
+    no parent: a separate history with no common ancestor.
     """
-    num_nodes = draw(st.integers(min_value=5, max_value=60))
-    nodes = [f"c_{i:02d}" for i in range(num_nodes)]
-    graph: Dict[str, List[str]] = {nodes[0]: []}
-
-    for i in range(1, num_nodes):
-        # Pick 1 to min(3, i) parents from preceding nodes
-        max_parents = min(3, i)
-        k = draw(st.integers(min_value=1, max_value=max_parents))
-        possible_parents = nodes[:i]
-        parents = draw(st.lists(st.sampled_from(possible_parents), min_size=k, max_size=k, unique=True))
-        graph[nodes[i]] = sorted(parents)
-
-    u = draw(st.sampled_from(nodes))
-    v = draw(st.sampled_from(nodes))
-    return graph, u, v
-
-
-@settings(max_examples=100)
-@given(dag_and_pair=random_dag_and_pair())
-def test_property_lca_mathematical_invariants(dag_and_pair):
-    """
-    Formally verify mathematical LCA invariants on fuzzed DAG topologies:
-    1. Every LCA is a common ancestor: lca in anc(u) and lca in anc(v).
-    2. Minimality/Maximality: No common ancestor c is a strict descendant of lca.
-    3. Mutual Incomparability: No two LCAs are ancestors of each other.
-    4. Symmetry: find_merge_bases(u, v) == find_merge_bases(v, u).
-    """
-    graph, u, v = dag_and_pair
-
-    anc_u = get_ancestors(graph, u)
-    anc_v = get_ancestors(graph, v)
-    common_ancestors = anc_u & anc_v
-
-    lcas_uv = find_merge_bases(graph, u, v)
-    lcas_vu = find_merge_bases(graph, v, u)
-
-    # Invariant 4: Symmetry / Commutativity
-    assert lcas_uv == lcas_vu, f"Asymmetric LCAs for {u} and {v}: {lcas_uv} vs {lcas_vu}"
-
-    if not common_ancestors:
-        # If no common ancestor exists, LCA list must be empty
-        assert lcas_uv == []
-        return
-
-    # Invariant 2: At least one LCA must exist if common ancestors exist
-    assert len(lcas_uv) >= 1, f"Common ancestors exist {common_ancestors} but no LCA found for {u}, {v}"
-
-    # Invariant 1: Every LCA must be in common_ancestors
-    for lca in lcas_uv:
-        assert lca in common_ancestors, f"LCA {lca} is not in common_ancestors {common_ancestors}"
-
-    # Invariant 2: No common ancestor is a strict descendant of an LCA
-    # (i.e. if c is in common_ancestors and lca in anc(c), then c == lca)
-    for lca in lcas_uv:
-        for c in common_ancestors:
-            if is_ancestor(graph, lca, c) and c != lca:
-                assert False, (
-                    f"Candidate {lca} is not a lowest common ancestor: "
-                    f"common ancestor {c} is a descendant of {lca}"
-                )
-
-    # Invariant 3: Mutual Incomparability between multiple LCAs
-    for i, l1 in enumerate(lcas_uv):
-        for j, l2 in enumerate(lcas_uv):
-            if i != j:
-                assert not is_ancestor(graph, l1, l2), f"LCA {l1} is an ancestor of LCA {l2}"
-                assert not is_ancestor(graph, l2, l1), f"LCA {l2} is an ancestor of LCA {l1}"
-
-
-@settings(max_examples=20)
-@given(dag_and_pair=random_dag_and_pair())
-def test_property_lca_reflexivity(dag_and_pair):
-    """Verify reflexive invariant: LCA(u, u) == [u]."""
-    graph, u, _ = dag_and_pair
-    assert find_merge_bases(graph, u, u) == [u]
-
-
-def test_property_lca_large_dag_100_nodes():
-    """
-    Verify LCA correctness on a generated DAG with 120 nodes as specified in DD Section 6.3.
-    """
-    n = 120
-    nodes = [f"node_{i:03d}" for i in range(n)]
-    graph: Dict[str, List[str]] = {nodes[0]: []}
-
-    # Deterministic multi-branch generator
+    n = draw(st.integers(min_value=100, max_value=150))
+    names = [f"c{i:03d}" for i in range(n)]
+    graph: Graph = {names[0]: []}
     for i in range(1, n):
-        # Connect to up to 2 prior nodes
-        parents = [nodes[i - 1]]
-        if i >= 4 and i % 3 == 0:
-            parents.append(nodes[i - 4])
-        graph[nodes[i]] = parents
+        k = min(draw(st.sampled_from([0] + [1] * 9 + [2] * 10)), i)
+        offsets = draw(st.lists(st.integers(min_value=1, max_value=min(i, 8)), min_size=k, max_size=k, unique=True))
+        graph[names[i]] = sorted(names[i - o] for o in offsets)
+    return graph
 
-    # Test arbitrary pairs
-    u = nodes[115]
-    v = nodes[118]
-    lcas = find_merge_bases(graph, u, v)
-    assert len(lcas) >= 1
 
-    common = get_ancestors(graph, u) & get_ancestors(graph, v)
-    for l in lcas:
-        assert l in common
-        # Minimality check
-        for c in common:
-            if c != l:
-                assert not is_ancestor(graph, l, c)
+def _all_ancestors(graph: Graph) -> Dict[str, Set[str]]:
+    """Every commit's ancestors, itself included. dags() lists parents before children."""
+    ancestors: Dict[str, Set[str]] = {}
+    for commit, parents in graph.items():
+        ancestors[commit] = {commit}.union(*(ancestors[p] for p in parents))
+    return ancestors
+
+
+def _lowest_common_ancestors(ancestors: Dict[str, Set[str]], u: str, v: str) -> Set[str]:
+    common = ancestors[u] & ancestors[v]
+    return {c for c in common if not any(d != c and c in ancestors[d] for d in common)}
+
+
+@st.composite
+def dag_and_pair(draw) -> Tuple[Graph, str, str]:
+    """A DAG and two commits among its last ten (where long histories meet); one time
+    in ten the same commit twice."""
+    graph = draw(dags())
+    tips = list(graph)[-10:]
+    u = draw(st.sampled_from(tips))
+    if draw(st.sampled_from([False] * 9 + [True])):
+        return graph, u, u
+    return graph, u, draw(st.sampled_from([t for t in tips if t != u]))
+
+
+@settings(max_examples=200, deadline=None)
+@given(case=dag_and_pair())
+def test_merge_bases_are_the_lowest_common_ancestors(case):
+    graph, u, v = case
+    expected = _lowest_common_ancestors(_all_ancestors(graph), u, v)
+
+    assert find_merge_bases(graph, u, v) == sorted(expected)
+
+
+@settings(max_examples=100, deadline=None)
+@given(case=dag_and_pair())
+def test_find_merge_base_returns_the_only_merge_base_or_raises(case):
+    graph, u, v = case
+    expected = _lowest_common_ancestors(_all_ancestors(graph), u, v)
+
+    if not expected:
+        with pytest.raises(NoMergeBaseError):
+            find_merge_base(graph, u, v)
+    elif len(expected) > 1:
+        with pytest.raises(MultipleMergeBasesError) as e:
+            find_merge_base(graph, u, v)
+        assert e.value.candidates == sorted(expected)
+    else:
+        assert find_merge_base(graph, u, v) == expected.pop()
+
+
+@settings(max_examples=100, deadline=None)
+@given(case=dag_and_pair())
+def test_is_ancestor_follows_the_definition(case):
+    graph, u, v = case
+    ancestors = _all_ancestors(graph)
+
+    assert (is_ancestor(graph, u, v), is_ancestor(graph, v, u)) == (u in ancestors[v], v in ancestors[u])
 
 
 # Strategy for generating arbitrary text lines with valid newlines
@@ -192,3 +160,37 @@ def test_property_merge3_idempotence(x: bytes):
     assert res.conflict_count == 0
     assert res.content == x
 
+
+@st.composite
+def disjoint_edits(draw) -> Tuple[bytes, bytes, bytes, bytes]:
+    """
+    (base, ours, theirs, expected): one side replaces base[a1:a2] and the other
+    base[b1:b2] with new lines, with at least one unchanged line between the two
+    regions (an empty region is an insertion, no new lines a deletion). Lines are all
+    different, so each side's change can only be read one way.
+    """
+    n = draw(st.integers(min_value=1, max_value=12))
+    base = [f"base {i}\n".encode() for i in range(n)]
+    a1 = draw(st.integers(min_value=0, max_value=n - 1))
+    a2 = draw(st.integers(min_value=a1, max_value=n - 1))
+    b1 = draw(st.integers(min_value=a2 + 1, max_value=n))
+    b2 = draw(st.integers(min_value=b1, max_value=n))
+    first = [f"first {i}\n".encode() for i in range(draw(st.integers(min_value=0, max_value=3)))]
+    second = [f"second {i}\n".encode() for i in range(draw(st.integers(min_value=0, max_value=3)))]
+
+    edit_first = base[:a1] + first + base[a2:]
+    edit_second = base[:b1] + second + base[b2:]
+    expected = base[:a1] + first + base[a2:b1] + second + base[b2:]
+    ours, theirs = (edit_first, edit_second) if draw(st.booleans()) else (edit_second, edit_first)
+    return tuple(b"".join(lines) for lines in (base, ours, theirs, expected))
+
+
+@settings(max_examples=200)
+@given(case=disjoint_edits())
+def test_property_merge3_keeps_both_sides_disjoint_edits(case):
+    """Edits to different parts of the file, apart by at least one line, merge cleanly
+    and the result has both (the general algorithm, not the identical-side shortcuts)."""
+    base, ours, theirs, expected = case
+    res = merge3(base, ours, theirs)
+
+    assert (res.content, res.conflict_count) == (expected, 0)

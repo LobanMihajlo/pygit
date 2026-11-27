@@ -83,10 +83,10 @@ reads it via `git --git-dir=.pygit`.
 
 ## Known open issues (remove entries as they are fixed)
 
+- myers_diff does not slide a change past equal lines as git's xdiff does: for `0 x z` -> `x z z`
+  git adds the second `z` after the first, pygit before it (an equally short, different patch).
+  `pygit diff` then differs from `git diff`, and merge3 from git where a file repeats lines; the
+  merge-file differential test generates files without repeated lines for this reason.
 - pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
-- merge3 property tests only hit the early-return fast paths.
-- merge3 does not shape conflict hunks like git's xdiff (moving lines both sides share out of the
-  markers, re-joining conflicts <= 3 lines apart): add/add of similar files differs
-  (excluded from the merge differential test until fixed).
 - The syscall fault injector does not hook os.symlink/os.unlink/os.rmdir, so symlink creation and
   deletions are never failure points (covered by targeted crash tests where it matters).

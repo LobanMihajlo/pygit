@@ -10,239 +10,193 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import HealthCheck, assume, example, given, settings
 import hypothesis.strategies as st
 import pytest
 
-from pygit.algo.graph import (
-    find_merge_base,
-    find_merge_bases,
-    is_ancestor,
-)
+from pygit.algo.graph import find_merge_bases, is_ancestor
 from pygit.algo.merge import merge3
 from pygit.cli import main
 from pygit.core.log import load_commit_graph
 from pygit.core.index import Index
-from pygit.core.refs import get_head, resolve_ref
+from pygit.core.refs import get_head
 
 
-def _run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    """Run native git command in the test repository."""
-    return subprocess.run(
-        ["git", *args],
-        cwd=repo,
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+# ---------------------------------------------------------------------------
+# Merge base: pygit's graph algorithms against `git merge-base` on commit graphs
+# written as git commits. Two branches grow side by side; a step commits on one of them,
+# merges one of the other branch's latest commits into it (merging an older one is how
+# criss-cross histories with several merge bases arise), or starts an unrelated root.
+# ---------------------------------------------------------------------------
+
+@st.composite
+def two_branch_histories(draw) -> tuple[list[list[int]], list[list[int]]]:
+    """(parents of each commit, commits of each branch oldest first); commit 0 is the root."""
+    parents: list[list[int]] = [[]]
+    branches: list[list[int]] = [[0], [0]]
+    for _ in range(draw(st.integers(min_value=1, max_value=18))):
+        this = draw(st.sampled_from([0, 1]))
+        step = draw(st.sampled_from(["commit"] * 5 + ["merge"] * 4 + ["root"]))
+        if step == "merge":
+            merged = draw(st.sampled_from(branches[1 - this][-3:]))
+            new = sorted({branches[this][-1], merged})
+        elif step == "root":
+            new = []
+        else:
+            new = [branches[this][-1]]
+        parents.append(new)
+        branches[this].append(len(parents) - 1)
+    return parents, branches
 
 
-def test_compat_merge_base_linear(compat_repo: Path):
-    """Verify merge-base on linear history matches native git merge-base."""
-    (compat_repo / "file.txt").write_text("v1\n", encoding="utf-8")
-    _run_git(compat_repo, "add", "file.txt")
-    _run_git(compat_repo, "commit", "-m", "Commit 1")
-    sha1 = resolve_ref(compat_repo, "HEAD")
-
-    (compat_repo / "file.txt").write_text("v2\n", encoding="utf-8")
-    _run_git(compat_repo, "commit", "-am", "Commit 2")
-    sha2 = resolve_ref(compat_repo, "HEAD")
-
-    (compat_repo / "file.txt").write_text("v3\n", encoding="utf-8")
-    _run_git(compat_repo, "commit", "-am", "Commit 3")
-    sha3 = resolve_ref(compat_repo, "HEAD")
-
-    graph = load_commit_graph(compat_repo, [sha1, sha2, sha3])
-
-    # Oracle 1: git merge-base sha1 sha3
-    git_mb = _run_git(compat_repo, "merge-base", sha1, sha3).stdout.strip()
-    pygit_mb = find_merge_base(graph, sha1, sha3)
-    assert pygit_mb == git_mb == sha1
-
-    # Oracle 2: git merge-base sha2 sha3
-    git_mb2 = _run_git(compat_repo, "merge-base", sha2, sha3).stdout.strip()
-    pygit_mb2 = find_merge_base(graph, sha2, sha3)
-    assert pygit_mb2 == git_mb2 == sha2
+def _git_commits(repo: Path, parents: list[list[int]]) -> list[str]:
+    """Write the graph as git commits (all with the empty tree); return their SHAs."""
+    tree = subprocess.run(["git", "hash-object", "-t", "tree", "-w", "--stdin"], cwd=repo, input=b"",
+                          capture_output=True, check=True).stdout.decode().strip()
+    shas: list[str] = []
+    for i, ps in enumerate(parents):
+        args = [arg for p in ps for arg in ("-p", shas[p])]
+        shas.append(subprocess.run(["git", "commit-tree", tree, *args, "-m", f"c{i}"], cwd=repo, env=MERGE_ENV,
+                                   capture_output=True, text=True, check=True).stdout.strip())
+    return shas
 
 
-def test_compat_merge_base_diverged_branches(compat_repo: Path):
-    """Verify merge-base on diverged feature branch matches native git merge-base."""
-    # Root commit
-    (compat_repo / "common.txt").write_text("base\n", encoding="utf-8")
-    _run_git(compat_repo, "add", "common.txt")
-    _run_git(compat_repo, "commit", "-m", "Root commit")
-    sha_base = resolve_ref(compat_repo, "HEAD")
+@settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(history=two_branch_histories(), data=st.data())
+def test_merge_bases_match_git_merge_base(compat_repo: Path, history, data):
+    parents, branches = history
+    shas = _git_commits(compat_repo, parents)
+    a = shas[data.draw(st.sampled_from(branches[0][-2:]))]
+    b = shas[data.draw(st.sampled_from(branches[1][-2:]))]
+    graph = load_commit_graph(compat_repo, [a, b])
 
-    # Create feature branch
-    _run_git(compat_repo, "checkout", "-b", "feature")
-    (compat_repo / "feature.txt").write_text("feature\n", encoding="utf-8")
-    _run_git(compat_repo, "add", "feature.txt")
-    _run_git(compat_repo, "commit", "-m", "Feature commit")
-    sha_feature = resolve_ref(compat_repo, "HEAD")
-
-    # Main branch diverged
-    _run_git(compat_repo, "checkout", "main")
-    (compat_repo / "main.txt").write_text("main\n", encoding="utf-8")
-    _run_git(compat_repo, "add", "main.txt")
-    _run_git(compat_repo, "commit", "-m", "Main commit")
-    sha_main = resolve_ref(compat_repo, "HEAD")
-
-    graph = load_commit_graph(compat_repo, [sha_main, sha_feature])
-
-    git_mb = _run_git(compat_repo, "merge-base", "main", "feature").stdout.strip()
-    pygit_mb = find_merge_base(graph, sha_main, sha_feature)
-    assert pygit_mb == git_mb == sha_base
+    git = subprocess.run(["git", "merge-base", "--all", a, b], cwd=compat_repo, capture_output=True, text=True)
+    assert find_merge_bases(graph, a, b) == sorted(git.stdout.split())
+    for x, y in ((a, b), (b, a)):
+        git_is_ancestor = subprocess.run(["git", "merge-base", "--is-ancestor", x, y], cwd=compat_repo).returncode
+        assert is_ancestor(graph, x, y) == (git_is_ancestor == 0)
 
 
-def test_compat_merge_base_criss_cross(compat_repo: Path):
+# ---------------------------------------------------------------------------
+# merge3 against `git merge-file -p` (DD 3.5.2: merge results identical to git's):
+# merged bytes and the number of conflicts (git's exit code).
+# ---------------------------------------------------------------------------
+
+def _git_merge_file(base: bytes, ours: bytes, theirs: bytes) -> tuple[bytes, int]:
+    """git merge-file -p with pygit's labels: (output, number of conflicts)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        for name, content in (("ours", ours), ("base", base), ("theirs", theirs)):
+            path = Path(tmp) / name
+            path.write_bytes(content)
+            paths.append(str(path))
+        res = subprocess.run(["git", "merge-file", "-p", "-L", "HEAD", "-L", "base", "-L", "feature", *paths],
+                             capture_output=True)
+    return res.stdout, res.returncode
+
+
+def _assert_merge3_matches_git(base: bytes, ours: bytes, theirs: bytes) -> None:
+    res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
+    assert (res.content, res.conflict_count) == _git_merge_file(base, ours, theirs)
+
+
+MERGE_FILE_CASES = [
+    pytest.param(b"a\nb\nc\nd\n", b"A\nb\nc\nd\n", b"a\nb\nC\nd\n", id="edits_one_line_apart_merge_cleanly"),
+    pytest.param(b"a\nb\n", b"top\na\nb\n", b"a\nb\nbottom\n", id="insertions_at_both_ends"),
+    pytest.param(b"1\n2\n3\n", b"1\nboth\n3\n", b"1\nboth\n3\n", id="same_edit_on_both_sides"),
+    pytest.param(b"s\nx\ne\n", b"s\nours\ne\n", b"s\ntheirs\ne\n", id="different_edits_of_a_line_conflict"),
+    pytest.param(b"f\ns\nt\n", b"f\nt\n", b"f\nchanged\nt\n", id="delete_against_edit_conflicts"),
+    pytest.param(b"", b"hello\nworld\n", b"hello\nthere\n", id="add_add_shared_first_line_is_outside"),
+    pytest.param(b"x\n", b"o\nsame\n", b"t\nsame\n", id="shared_last_line_is_outside"),
+    pytest.param(b"A\nB\nC\nD\nE\n", b"A1\nB\nC\nD1\nE\n", b"A2\nB\nC\nD2\nE\n", id="conflicts_2_lines_apart_join"),
+    pytest.param(b"A\nB\nC\nD\nE\n", b"A1\nB\nC\nD\nE1\n", b"A2\nB\nC\nD\nE2\n", id="conflicts_3_lines_apart_join"),
+    pytest.param(b"A\nB\nC\nD\nE\nF\n", b"A1\nB\nC\nD\nE\nF1\n", b"A2\nB\nC\nD\nE\nF2\n",
+                 id="conflicts_4_lines_apart_stay_apart"),
+    pytest.param(b"A\nB\nC\nD\nE\n", b"A1\nB\nC\nD\nE1\n", b"A2\nB\nC2\nD\nE2\n",
+                 id="a_change_only_theirs_made_keeps_conflicts_apart"),
+    pytest.param(b"A\nB\nC\nD\nE\n", b"A1\nB\nC1\nD\nE1\n", b"A2\nB\nC\nD\nE2\n",
+                 id="a_change_only_ours_made_keeps_conflicts_apart"),
+    pytest.param(b"0\n1\n2\n", b"x\n0\nz\n1\n", b"y\n0\nz\n1\nx\n",
+                 id="a_change_both_sides_made_is_common_text_between_conflicts"),
+    pytest.param(b"base", b"ours", b"theirs", id="no_final_newline"),
+    pytest.param(b"x\n", b"o\nx", b"t\nx", id="no_final_newline_after_a_conflict"),
+]
+
+
+@pytest.mark.parametrize(("base", "ours", "theirs"), MERGE_FILE_CASES)
+def test_merge3_matches_git_merge_file(base: bytes, ours: bytes, theirs: bytes):
+    _assert_merge3_matches_git(base, ours, theirs)
+
+
+def test_merge3_keeps_conflicts_apart_by_lines_without_letters_like_git_merge(tmp_path: Path):
     """
-    Verify multi-base detection on real criss-cross merge against git merge-base --all.
+    The one rule `git merge-file` has and `git merge` does not: it also joins conflicts
+    apart by more than 3 lines when none of those lines holds a letter or digit.
+    merge3 is the line merge of `pygit merge`, so it follows `git merge` here.
     """
-    # 1. Base commit
-    (compat_repo / "file.txt").write_text("base\n", encoding="utf-8")
-    _run_git(compat_repo, "add", "file.txt")
-    _run_git(compat_repo, "commit", "-m", "Base commit")
+    base, ours, theirs = b"A\n\n}\n\n{\nF\n", b"A1\n\n}\n\n{\nF1\n", b"A2\n\n}\n\n{\nF2\n"
+    repo = tmp_path / "git"
+    repo.mkdir()
 
-    # 2. Branch A from base
-    _run_git(compat_repo, "checkout", "-b", "branch_a")
-    (compat_repo / "a.txt").write_text("a\n", encoding="utf-8")
-    _run_git(compat_repo, "add", "a.txt")
-    _run_git(compat_repo, "commit", "-m", "Commit A")
-    sha_a = resolve_ref(compat_repo, "HEAD")
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=repo, env=MERGE_ENV, capture_output=True)
 
-    # 3. Branch B from base
-    _run_git(compat_repo, "checkout", "main")
-    _run_git(compat_repo, "checkout", "-b", "branch_b")
-    (compat_repo / "b.txt").write_text("b\n", encoding="utf-8")
-    _run_git(compat_repo, "add", "b.txt")
-    _run_git(compat_repo, "commit", "-m", "Commit B")
-    sha_b = resolve_ref(compat_repo, "HEAD")
+    git("init", "-q", "-b", "main")
+    for branch, content in (("main", base), ("feature", theirs), ("main", ours)):
+        if branch == "feature":
+            git("checkout", "-q", "-b", "feature")
+        elif git("rev-parse", "-q", "--verify", "HEAD").returncode == 0:
+            git("checkout", "-q", "main")
+        (repo / "f").write_bytes(content)
+        git("add", "f")
+        git("commit", "-q", "-m", branch).check_returncode()
+    assert git("merge", "feature").returncode == 1
 
-    # 4. Cross merge: merge B into branch A
-    _run_git(compat_repo, "checkout", "branch_a")
-    _run_git(compat_repo, "merge", "--no-ff", "-m", "Merge B into A", "branch_b")
-    sha_cross_a = resolve_ref(compat_repo, "HEAD")
-
-    # 5. Cross merge: merge A into branch B
-    _run_git(compat_repo, "checkout", "branch_b")
-    _run_git(compat_repo, "merge", "--no-ff", "-m", "Merge A into B", sha_a)
-    sha_cross_b = resolve_ref(compat_repo, "HEAD")
-
-    # Native Git oracle: git merge-base --all
-    git_bases = sorted(
-        _run_git(compat_repo, "merge-base", "--all", sha_cross_a, sha_cross_b).stdout.strip().split()
-    )
-    expected_bases = sorted([sha_a, sha_b])
-    assert git_bases == expected_bases
-
-    # PyGit graph algorithm
-    graph = load_commit_graph(compat_repo, [sha_cross_a, sha_cross_b])
-    pygit_bases = find_merge_bases(graph, sha_cross_a, sha_cross_b)
-
-    assert pygit_bases == git_bases == expected_bases
+    res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
+    assert (res.content, res.conflict_count) == ((repo / "f").read_bytes(), 2)
 
 
-def test_compat_is_ancestor(compat_repo: Path):
-    """Verify is_ancestor matches native git merge-base --is-ancestor exit codes."""
-    (compat_repo / "f.txt").write_text("1\n", encoding="utf-8")
-    _run_git(compat_repo, "add", "f.txt")
-    _run_git(compat_repo, "commit", "-m", "C1")
-    sha1 = resolve_ref(compat_repo, "HEAD")
-
-    (compat_repo / "f.txt").write_text("2\n", encoding="utf-8")
-    _run_git(compat_repo, "commit", "-am", "C2")
-    sha2 = resolve_ref(compat_repo, "HEAD")
-
-    graph = load_commit_graph(compat_repo, [sha1, sha2])
-
-    # Native git returns 0 if ancestor
-    res_git_1_2 = subprocess.run(["git", "merge-base", "--is-ancestor", sha1, sha2], cwd=compat_repo)
-    assert res_git_1_2.returncode == 0
-    assert is_ancestor(graph, sha1, sha2) is True
-
-    # Native git returns 1 if not ancestor
-    res_git_2_1 = subprocess.run(["git", "merge-base", "--is-ancestor", sha2, sha1], cwd=compat_repo)
-    assert res_git_2_1.returncode == 1
-    assert is_ancestor(graph, sha2, sha1) is False
+# No line repeats within a file: base lines are all different, and an edit only adds
+# one of NEW_LINES the side does not hold yet. Every diff merge3 takes (base against each
+# side, and ours against theirs inside a conflict) then has a single best alignment, so
+# git's diff heuristics, which only choose between equally good ones, never come in.
+# Both sides edit around the same spots: overlapping edits, conflicts and conflicts
+# close together are common.
+NEW_LINES = [b"x\n", b"y\n", b"z\n", b"w\n"]
 
 
-def _git_merge_file(base: bytes, ours: bytes, theirs: bytes, ours_label: str = "HEAD", theirs_label: str = "feature") -> tuple[bytes, bool]:
-    """Execute native git merge-file -p and return (stdout_bytes, is_conflict)."""
-    with tempfile.NamedTemporaryFile("wb", delete=False) as f_b, \
-         tempfile.NamedTemporaryFile("wb", delete=False) as f_o, \
-         tempfile.NamedTemporaryFile("wb", delete=False) as f_t:
-        f_b.write(base)
-        f_b.flush()
-        f_o.write(ours)
-        f_o.flush()
-        f_t.write(theirs)
-        f_t.flush()
+@st.composite
+def merge_file_inputs(draw) -> tuple[bytes, bytes, bytes]:
+    base = [f"{i}\n".encode() for i in range(draw(st.integers(min_value=0, max_value=16)))]
+    spots = draw(st.lists(st.integers(min_value=0, max_value=len(base)), min_size=1, max_size=3))
 
-        res = subprocess.run(
-            ["git", "merge-file", "-p", "-L", ours_label, "-L", "base", "-L", theirs_label, f_o.name, f_b.name, f_t.name],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        is_conflict = res.returncode != 0
-        return res.stdout, is_conflict
+    def edited() -> list[bytes]:
+        lines = list(base)
+        for _ in range(draw(st.integers(min_value=1, max_value=4))):
+            at = min(max(draw(st.sampled_from(spots)) + draw(st.integers(min_value=-1, max_value=1)), 0), len(lines))
+            op = draw(st.sampled_from(["replace", "insert", "delete"]))
+            unused = [line for line in NEW_LINES if line not in lines]
+            if op == "delete":
+                if at < len(lines):
+                    del lines[at]
+            elif unused:
+                new = draw(st.sampled_from(unused))
+                if op == "insert" or at == len(lines):
+                    lines.insert(at, new)
+                else:
+                    lines[at] = new
+        return lines
 
-
-def test_compat_merge_file_clean():
-    """Verify clean non-overlapping edits match git merge-file byte-for-byte."""
-    base = b"alpha\nbeta\ngamma\ndelta\n"
-    ours = b"alpha_ours\nbeta\ngamma\ndelta\n"
-    theirs = b"alpha\nbeta\ngamma_theirs\ndelta\n"
-
-    git_out, git_conflict = _git_merge_file(base, ours, theirs)
-    pygit_res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
-
-    assert not git_conflict
-    assert not pygit_res.is_conflict
-    assert pygit_res.content == git_out
+    ours, theirs = edited(), edited()
+    final = draw(st.sampled_from([b"", b"end"]))  # sometimes no line break at the end
+    return tuple(b"".join(lines) + final for lines in (base, ours, theirs))
 
 
-def test_compat_merge_file_identical_edits():
-    """Verify concurrent identical edits match git merge-file cleanly."""
-    base = b"1\n2\n3\n"
-    ours = b"1\n2_both\n3\n"
-    theirs = b"1\n2_both\n3\n"
-
-    git_out, git_conflict = _git_merge_file(base, ours, theirs)
-    pygit_res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
-
-    assert not git_conflict
-    assert not pygit_res.is_conflict
-    assert pygit_res.content == git_out
-
-
-def test_compat_merge_file_conflict():
-    """Verify conflicting overlapping edits match git merge-file markers byte-for-byte."""
-    base = b"start\nconflict_line\nend\n"
-    ours = b"start\nours_change\nend\n"
-    theirs = b"start\ntheirs_change\nend\n"
-
-    git_out, git_conflict = _git_merge_file(base, ours, theirs)
-    pygit_res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
-
-    assert git_conflict is True
-    assert pygit_res.is_conflict is True
-    assert pygit_res.conflict_count == 1
-    assert pygit_res.content == git_out
-
-
-def test_compat_merge_file_delete_modify():
-    """Verify delete vs modify conflict matches git merge-file byte-for-byte."""
-    base = b"first\nsecond\nthird\n"
-    ours = b"first\nthird\n"
-    theirs = b"first\nsecond_modified\nthird\n"
-
-    git_out, git_conflict = _git_merge_file(base, ours, theirs)
-    pygit_res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
-
-    assert git_conflict is True
-    assert pygit_res.is_conflict is True
-    assert pygit_res.content == git_out
+@settings(max_examples=300, deadline=None)
+@given(files=merge_file_inputs())
+@example(files=(b"0\n1\n2\n", b"x\n0\nz\n1\n", b"y\n0\nz\n1\nx\n"))  # the same insertion between two conflicts
+def test_merge3_matches_git_merge_file_on_generated_files(files):
+    _assert_merge3_matches_git(*files)
 
 
 # ---------------------------------------------------------------------------
@@ -737,6 +691,11 @@ MERGE_SCENARIOS = [
                  id="theirs_file_d_moves_to_d~f_x_slash_replaced"),
     pytest.param(({"d": 0}, {"d": 1, "d~HEAD": 0}, {"d/x": 10}, None), "feat",
                  id="taken_name_d~HEAD_gets_suffix_0"),
+    # line merge: the conflict markers hold only the lines the two sides disagree on
+    pytest.param(({"b": 0}, {"a": 3, "b": 0}, {"a": 4, "b": 0}, None), "feat",
+                 id="add_add_similar_files_conflict_only_on_the_line_that_differs"),
+    pytest.param(({"a": 10}, {"a": 1}, {"a": 2}, None), "feat",
+                 id="similar_rewrites_conflicts_3_lines_apart_join"),
     # modes
     pytest.param(({}, {"a": 0}, {"a": 5}, None), "feat",
                  id="add_add_same_content_different_modes_conflicts"),
@@ -783,15 +742,6 @@ def test_merge_matches_native_git_on_generated_states(state, branch):
     base, ours, theirs, _ = state
     if ours is not None:  # a fast-forward merges nothing
         assume(not _git_sees_a_rename(base, ours, theirs))
-        # git's line merge (xdiff) shapes a conflict whose two sides share lines
-        # differently: it moves the shared lines out of the markers and re-joins conflicts
-        # <= 3 lines apart; pygit's merge3 does not do that yet. With MERGE_VERSIONS this
-        # happens when both sides hold different similar text and the base does not.
-        assume(not any(
-            ours.get(p) in SIMILAR_TEXT and theirs.get(p) in SIMILAR_TEXT
-            and MERGE_VERSIONS[ours[p]][1] != MERGE_VERSIONS[theirs[p]][1] and base.get(p) not in SIMILAR_TEXT
-            for p in MERGE_PATHS
-        ))
     _assert_merge_matches_git(state, branch)
 
 

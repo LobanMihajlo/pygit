@@ -81,6 +81,105 @@ def _apply_changes_to_slice(base_slice: List[bytes], slice_start: int, changes: 
     return res
 
 
+@dataclass(frozen=True)
+class Unchanged:
+    """Lines ours and theirs have in common: base lines neither side changed, or a
+    change both sides made the same way."""
+    lines: List[bytes]
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """A region only one side changed: that side's version is taken."""
+    lines: List[bytes]
+
+
+@dataclass(frozen=True)
+class Conflict:
+    """A region both sides changed differently: ours and theirs versions of it."""
+    ours: List[bytes]
+    theirs: List[bytes]
+
+
+Chunk = Unchanged | Resolved | Conflict
+
+# Conflicts at most this many lines apart are shown as one, as git's merge does: a
+# short run of common lines between two conflicts is easier to resolve inside one.
+_JOIN_DISTANCE = 3
+
+
+def _refine_conflict(ours: List[bytes], theirs: List[bytes]) -> List[Chunk]:
+    """
+    Split a conflict into the parts where ours and theirs really differ: lines both
+    sides have in common (by a diff of ours against theirs) are taken as they are, so
+    the conflict markers enclose only the differing lines (git's "zealous" merge).
+    """
+    chunks: List[Chunk] = []
+    o_run: List[bytes] = []
+    t_run: List[bytes] = []
+    for edit in myers_diff(ours, theirs):
+        if edit.op == "equal":
+            if o_run or t_run:
+                chunks.append(Conflict(o_run, t_run))
+                o_run, t_run = [], []
+            chunks.append(Unchanged([edit.line]))
+        elif edit.op == "delete":
+            o_run.append(edit.line)
+        else:
+            t_run.append(edit.line)
+    if o_run or t_run:
+        chunks.append(Conflict(o_run, t_run))
+    return chunks
+
+
+def _join_close_conflicts(chunks: List[Chunk]) -> List[Chunk]:
+    """
+    Join two conflicts separated only by at most _JOIN_DISTANCE common lines, as git
+    does. A change taken from one side between them keeps them apart.
+    """
+    # Adjacent unchanged chunks are one gap.
+    merged: List[Chunk] = []
+    for chunk in chunks:
+        if isinstance(chunk, Unchanged) and merged and isinstance(merged[-1], Unchanged):
+            merged[-1] = Unchanged(merged[-1].lines + chunk.lines)
+        else:
+            merged.append(chunk)
+
+    out: List[Chunk] = []
+    for chunk in merged:
+        if (
+            isinstance(chunk, Conflict)
+            and len(out) >= 2
+            and isinstance(out[-1], Unchanged)
+            and isinstance(out[-2], Conflict)
+            and len(out[-1].lines) <= _JOIN_DISTANCE
+        ):
+            gap = out.pop().lines
+            first = out.pop()
+            chunk = Conflict(first.ours + gap + chunk.ours, first.theirs + gap + chunk.theirs)
+        out.append(chunk)
+    return out
+
+
+def _conflict_lines(conflict: Conflict, ours_label: str, theirs_label: str) -> List[bytes]:
+    """The conflict between git's markers."""
+    return [
+        f"<<<<<<< {ours_label}\n".encode("utf-8"),
+        *_ending_in_newline(conflict.ours),
+        b"=======\n",
+        *_ending_in_newline(conflict.theirs),
+        f">>>>>>> {theirs_label}\n".encode("utf-8"),
+    ]
+
+
+def _ending_in_newline(lines: List[bytes]) -> List[bytes]:
+    """A side whose last line has no line break gets one, so the marker after it
+    starts a line of its own (git does the same)."""
+    if lines and not lines[-1].endswith(b"\n"):
+        return [*lines, b"\n"]
+    return lines
+
+
 def merge3_lines(
     base: List[bytes],
     ours: List[bytes],
@@ -89,7 +188,15 @@ def merge3_lines(
     theirs_label: str = "branch",
 ) -> Tuple[List[bytes], bool, int]:
     """
-    Perform 3-way line merge across line sequences.
+    Perform 3-way line merge across line sequences (DD 5.3), shaped like the line merge
+    of `git merge` (xdiff's "zealous" level):
+    1. diff(base, ours) and diff(base, theirs); overlapping or touching changes form one
+       region. A region changed by one side, or the same way by both, is taken as is.
+    2. A region both changed differently is a conflict, refined by a diff of ours against
+       theirs: lines the two sides share stay outside the conflict markers.
+    3. Conflicts separated by at most 3 common lines are joined into one. (`git merge-file`
+       also joins conflicts apart by any number of lines without a letter or digit;
+       `git merge` does not.)
 
     Returns:
         (merged_lines, is_conflict, conflict_count)
@@ -131,53 +238,41 @@ def merge3_lines(
         else:
             merged_regions.append(r)
 
-    out_lines: List[bytes] = []
+    # 1. Each region becomes a chunk: taken cleanly from one side (or both), or a conflict.
+    chunks: List[Chunk] = []
     curr_base_idx = 0
-    is_conflict = False
-    conflict_count = 0
-
     for reg_s, reg_e in merged_regions:
-        # Emit untouched base lines before this region
         if reg_s > curr_base_idx:
-            out_lines.extend(base[curr_base_idx:reg_s])
+            chunks.append(Unchanged(base[curr_base_idx:reg_s]))
 
         base_slice = base[reg_s:reg_e]
         o_ch = [c for c in changes_o if not (c.base_end < reg_s or c.base_start > reg_e)]
         t_ch = [c for c in changes_t if not (c.base_end < reg_s or c.base_start > reg_e)]
-
         o_content = _apply_changes_to_slice(base_slice, reg_s, o_ch)
         t_content = _apply_changes_to_slice(base_slice, reg_s, t_ch)
 
         if o_content == t_content:
-            # Clean merge: both sides produced identical content for this region
-            out_lines.extend(o_content)
-        elif o_content == base_slice:
-            # Clean merge: only theirs modified this region
-            out_lines.extend(t_content)
+            chunks.append(Unchanged(o_content))  # the same change on both sides: common text now
         elif t_content == base_slice:
-            # Clean merge: only ours modified this region
-            out_lines.extend(o_content)
+            chunks.append(Resolved(o_content))  # only ours changed
+        elif o_content == base_slice:
+            chunks.append(Resolved(t_content))  # only theirs changed
         else:
-            # Conflict! Both sides modified this region differently
-            is_conflict = True
-            conflict_count += 1
-            out_lines.append(f"<<<<<<< {ours_label}\n".encode("utf-8"))
-            out_lines.extend(o_content)
-            if o_content and not o_content[-1].endswith(b"\n"):
-                out_lines.append(b"\n")
-            out_lines.append(b"=======\n")
-            out_lines.extend(t_content)
-            if t_content and not t_content[-1].endswith(b"\n"):
-                out_lines.append(b"\n")
-            out_lines.append(f">>>>>>> {theirs_label}\n".encode("utf-8"))
-
+            chunks.extend(_refine_conflict(o_content, t_content))
         curr_base_idx = reg_e
-
-    # Emit trailing untouched base lines
     if curr_base_idx < len(base):
-        out_lines.extend(base[curr_base_idx:])
+        chunks.append(Unchanged(base[curr_base_idx:]))
 
-    return out_lines, is_conflict, conflict_count
+    # 2. Conflicts close together become one, then everything is written out.
+    out_lines: List[bytes] = []
+    conflict_count = 0
+    for chunk in _join_close_conflicts(chunks):
+        if isinstance(chunk, Conflict):
+            conflict_count += 1
+            out_lines.extend(_conflict_lines(chunk, ours_label, theirs_label))
+        else:
+            out_lines.extend(chunk.lines)
+    return out_lines, conflict_count > 0, conflict_count
 
 
 def merge3(
