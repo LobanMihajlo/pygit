@@ -35,12 +35,20 @@ reads it via `git --git-dir=.pygit`.
   → fsync dir (DD 4.1).
 - Worktree ↔ index rules live in `core/worktree.py` (`entry_from_disk`, `is_modified`,
   `materialize_entry`). Reuse them; don't re-derive modes or stat checks elsewhere.
+- Where the other shared rules live:
+  - index read-modify-write: `update_index` (`core/index.py`), which holds index.lock from the
+    read to the write;
+  - two-tree switches, used by checkout and by fast-forward merges: `plan_checkout` /
+    `apply_checkout_plan` (`core/checkout.py`);
+  - 3-way tree merge: the pure `plan_tree_merge` in `core/merge.py`;
+  - reading history from storage: `load_commit_graph` / `traverse_commits` (`core/log.py`);
+    `algo/graph.py` only works on the in-memory graph.
 - Raise specific errors; don't swallow exceptions into default values or silent empty output.
 
 ## Commands
 
 ```bash
-.venv/bin/python -m pytest                    # full suite (~12 s)
+.venv/bin/python -m pytest                    # full suite (~1 min)
 .venv/bin/python -m pytest tests/unit         # also: tests/compat, tests/fault, tests/property
 .venv/bin/python -m pygit <cmd> ...           # run the CLI
 ```
