@@ -12,7 +12,14 @@ from pygit.cli import main
 from pygit.core import worktree
 from pygit.core.diff import diff_unstaged
 from pygit.core.index import MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, Index, IndexEntry
-from pygit.core.worktree import is_modified, materialize_entry, read_worktree_blob, remove_worktree_path
+from pygit.core.worktree import (
+    WorktreeError,
+    find_repo_root,
+    is_modified,
+    materialize_entry,
+    read_worktree_blob,
+    remove_worktree_path,
+)
 from pygit.storage.objects import hash_object, read_object
 
 NON_UTF8_TARGET = b"caf\xe9"  # Latin-1 'café': not valid UTF-8
@@ -331,3 +338,20 @@ def test_is_modified_symlink_unchanged_and_retargeted(tmp_path: Path):
     link.unlink()
     link.symlink_to("b.txt")
     assert is_modified(tmp_path, entry) is True
+
+
+def test_find_repo_root_from_nested_subdir(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    sub = repo / "deep" / "nested" / "dir"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+
+    assert find_repo_root().resolve() == repo.resolve()
+
+
+def test_find_repo_root_outside_repo_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    non_repo = tmp_path / "no_git_here"
+    non_repo.mkdir()
+    monkeypatch.chdir(non_repo)
+
+    with pytest.raises(WorktreeError, match="not a pygit repository"):
+        find_repo_root()

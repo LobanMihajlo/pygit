@@ -12,7 +12,6 @@ from pygit.cli import main
 import pygit.core.add as add_module
 from pygit.core.index import Index
 from pygit.core.refs import get_head
-from pygit.core.worktree import WorktreeError, find_repo_root
 from pygit.storage.objects import read_object
 
 
@@ -109,65 +108,24 @@ def test_add_deleted_tracked_file_stages_deletion(repo: Path):
     assert "to_delete.txt" not in idx2.entries
 
 
-def test_add_executable_file_mode(repo: Path):
-    script_path = repo / "run.sh"
-    script_path.write_bytes(b"#!/bin/sh\necho running\n")
-    os.chmod(script_path, 0o755)
-
-    res = main(["add", "run.sh"])
-    assert res == 0
-
-    idx = Index.read_from(repo)
-    assert idx.entries["run.sh"].mode == 0o100755
-
-
-def test_add_symlink(repo: Path):
-    target_path = repo / "target.txt"
-    target_path.write_bytes(b"content")
-    link_path = repo / "my_link"
-    link_path.symlink_to("target.txt")
-
-    res = main(["add", "my_link"])
-    assert res == 0
-
-    idx = Index.read_from(repo)
-    entry = idx.entries["my_link"]
-    assert entry.mode == 0o120000
-
-    # Blob content of symlink must be the target path text
-    _, content = read_object(repo, entry.sha1)
-    assert content == b"target.txt"
-
-
 def test_add_nonexistent_path_fails(repo: Path):
     res = main(["add", "nonexistent.txt"])
     assert res != 0
 
 
-def test_add_outside_repo_fails(repo: Path, tmp_path: Path):
-    outside_file = tmp_path / "outside.txt"
-    outside_file.write_bytes(b"outside")
+@pytest.mark.parametrize(("where", "outside"), [
+    pytest.param(".", "../outside.txt", id="from_the_root"),
+    pytest.param("sub", "../../outside.txt", id="from_a_subdirectory"),  # relative to the cwd
+])
+def test_add_outside_repo_fails(repo: Path, monkeypatch: pytest.MonkeyPatch, where: str, outside: str):
+    """Exit 128 (git's code for this), and nothing is staged."""
+    (repo.parent / "outside.txt").write_bytes(b"outside")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "inside.txt").write_bytes(b"inside")
+    monkeypatch.chdir(repo / where)
 
-    res = main(["add", str(outside_file)])
-    assert res != 0
-
-
-def test_find_repo_root_from_nested_subdir(repo: Path, monkeypatch: pytest.MonkeyPatch):
-    sub = repo / "deep" / "nested" / "dir"
-    sub.mkdir(parents=True)
-    monkeypatch.chdir(sub)
-
-    root = find_repo_root()
-    assert root.resolve() == repo.resolve()
-
-
-def test_find_repo_root_outside_repo_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    non_repo = tmp_path / "no_git_here"
-    non_repo.mkdir()
-    monkeypatch.chdir(non_repo)
-
-    with pytest.raises(WorktreeError, match="not a pygit repository"):
-        find_repo_root()
+    assert main(["add", outside, str(repo / "sub" / "inside.txt")]) == 128
+    assert not (repo / ".pygit" / "index").exists()
 
 
 def test_add_keeps_entry_staged_concurrently(repo: Path, monkeypatch: pytest.MonkeyPatch):

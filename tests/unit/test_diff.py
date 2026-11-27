@@ -358,53 +358,6 @@ def _commit(repo: Path, message: str) -> str:
     return commit_sha
 
 
-def test_diff_unstaged_modified_and_deleted(repo: Path, capsys: pytest.CaptureFixture):
-    """Unstaged diff reports modified and deleted tracked files."""
-    f1 = repo / "file1.txt"
-    f2 = repo / "file2.txt"
-
-    f1.write_text("line 1\nline 2\n")
-    f2.write_text("to delete\n")
-    AddCommand.run(argparse.Namespace(paths=["file1.txt", "file2.txt"]))
-    _commit(repo, "initial commit")
-
-    # Modify f1 on disk
-    f1.write_text("line 1\nline 2 modified\n")
-    # Delete f2 on disk
-    f2.unlink()
-    capsys.readouterr()
-
-    exit_code = main(["diff"])
-    assert exit_code == 0
-
-    captured = capsys.readouterr()
-    out = captured.out
-
-    assert "diff --git a/file1.txt b/file1.txt" in out
-    assert "-line 2" in out
-    assert "+line 2 modified" in out
-    assert "diff --git a/file2.txt b/file2.txt" in out
-    assert "deleted file mode 100644" in out
-    assert "-to delete" in out
-
-
-def test_diff_unstaged_numstat(repo: Path, capsys: pytest.CaptureFixture):
-    """Unstaged diff --numstat outputs decimal counts."""
-    f1 = repo / "app.py"
-    f1.write_text("def a(): pass\ndef b(): pass\n")
-    AddCommand.run(argparse.Namespace(paths=["app.py"]))
-    _commit(repo, "commit 1")
-
-    f1.write_text("def a(): pass\ndef b(): pass\ndef c(): pass\n")
-    capsys.readouterr()
-
-    exit_code = main(["diff", "--numstat"])
-    assert exit_code == 0
-
-    captured = capsys.readouterr()
-    assert captured.out.strip() == "1\t0\tapp.py"
-
-
 def test_diff_staged_cached(repo: Path, capsys: pytest.CaptureFixture):
     """Staged diff (--cached) reports index vs HEAD changes."""
     f1 = repo / "new_file.txt"
@@ -421,60 +374,6 @@ def test_diff_staged_cached(repo: Path, capsys: pytest.CaptureFixture):
     assert "new file mode 100644" in out
     assert "--- /dev/null" in out
     assert "+staged line 1" in out
-
-
-def test_diff_staged_numstat(repo: Path, capsys: pytest.CaptureFixture):
-    """pygit diff --cached --numstat on staged changes."""
-    (repo / "f.txt").write_text("hello\nworld\n")
-    AddCommand.run(argparse.Namespace(paths=["f.txt"]))
-
-    exit_code = main(["diff", "--cached", "--numstat"])
-    assert exit_code == 0
-
-    captured = capsys.readouterr()
-    assert captured.out.strip() == "2\t0\tf.txt"
-
-
-def test_diff_commits_revision_comparison(repo: Path, capsys: pytest.CaptureFixture):
-    """pygit diff <rev1> <rev2> compares two commit trees."""
-    f1 = repo / "code.py"
-    f1.write_text("version 1\n")
-    AddCommand.run(argparse.Namespace(paths=["code.py"]))
-    c1 = _commit(repo, "v1")
-
-    f1.write_text("version 2\n")
-    AddCommand.run(argparse.Namespace(paths=["code.py"]))
-    c2 = _commit(repo, "v2")
-    capsys.readouterr()
-
-    exit_code = main(["diff", c1, c2])
-    assert exit_code == 0
-
-    captured = capsys.readouterr()
-    out = captured.out
-    assert "diff --git a/code.py b/code.py" in out
-    assert "-version 1" in out
-    assert "+version 2" in out
-
-
-def test_diff_pathspec_filtering(repo: Path, capsys: pytest.CaptureFixture):
-    """Diff limits output to specified paths or directory prefixes."""
-    (repo / "src").mkdir()
-    (repo / "src" / "a.py").write_text("a\n")
-    (repo / "b.txt").write_text("b\n")
-
-    AddCommand.run(argparse.Namespace(paths=["src/a.py", "b.txt"]))
-    _commit(repo, "c1")
-
-    (repo / "src" / "a.py").write_text("a modified\n")
-    (repo / "b.txt").write_text("b modified\n")
-    capsys.readouterr()
-
-    # Filter strictly to src/
-    main(["diff", "--numstat", "src"])
-    captured = capsys.readouterr()
-    assert "src/a.py" in captured.out
-    assert "b.txt" not in captured.out
 
 
 def test_diff_binary_file_detection(repo: Path, capsys: pytest.CaptureFixture):

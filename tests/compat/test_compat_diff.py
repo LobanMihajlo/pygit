@@ -223,20 +223,6 @@ def test_unified_diff_new_and_deleted_file_headers(compat_repo: Path, capsysbina
     assert pygit_out == git_out
 
 
-def test_diff_single_revision_compares_with_worktree(compat_repo: Path, capsys):
-    """diff HEAD (one revision) compares HEAD with the working tree."""
-    f = compat_repo / "f.txt"
-    f.write_text("one\n")
-    assert main(["add", "f.txt"]) == 0
-    _commit(compat_repo, "c1")
-    f.write_text("two\n")
-    assert main(["add", "f.txt"]) == 0
-    capsys.readouterr()
-
-    assert main(["diff", "--numstat", "HEAD"]) == 0
-    assert capsys.readouterr().out == "1\t1\tf.txt\n"
-
-
 def test_diff_single_revision_full_output_matches_git(compat_repo: Path, capsysbinary):
     """diff HEAD matches native git byte for byte against the worktree."""
     f = compat_repo / "f.txt"
@@ -252,20 +238,6 @@ def test_diff_single_revision_full_output_matches_git(compat_repo: Path, capsysb
     pygit_out = capsysbinary.readouterr().out
     git = subprocess.run(["git", "diff", "HEAD"], cwd=compat_repo, env=GIT_ENV, capture_output=True, check=True)
     assert pygit_out == git.stdout
-
-
-def test_diff_rejects_ambiguous_or_bad_revision(compat_repo: Path, capsys):
-    """An unknown revision name must be rejected with fatal ambiguous argument error."""
-    f = compat_repo / "f.txt"
-    f.write_text("one\n")
-    assert main(["add", "f.txt"]) == 0
-    _commit(compat_repo, "c1")
-
-    assert main(["diff", "badrev", "HEAD"]) == 128
-    assert "fatal: ambiguous argument 'badrev'" in capsys.readouterr().err
-
-    assert main(["diff", "nonexistent_file"]) == 128
-    assert "fatal: ambiguous argument 'nonexistent_file'" in capsys.readouterr().err
 
 
 def test_compat_unified_diff_pure_insertion_and_deletion_hunk_headers(compat_repo: Path, capsysbinary):
@@ -291,7 +263,7 @@ def test_compat_unified_diff_pure_insertion_and_deletion_hunk_headers(compat_rep
 
 
 # ---------------------------------------------------------------------------
-# Worktree states x diff forms, compared with git in full (exit code, stdout, stderr)
+# Worktree states x diff forms, compared with git: exit code and output in full
 # ---------------------------------------------------------------------------
 
 def _base(repo: Path) -> None:
@@ -390,10 +362,10 @@ def test_diff_of_a_worktree_state_matches_git(compat_repo: Path, capsysbinary, p
     try:
         capsysbinary.readouterr()
         code = main(["diff", *args])
-        out, err = capsysbinary.readouterr()
+        out = capsysbinary.readouterr().out
 
         git = subprocess.run(["git", "diff", *args], cwd=compat_repo, env=GIT_ENV, capture_output=True)
-        assert (code, out, err) == (git.returncode, git.stdout, git.stderr)
+        assert (code, out) == (git.returncode, git.stdout)
     finally:
         if restore:
             restore()

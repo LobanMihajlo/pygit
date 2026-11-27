@@ -231,3 +231,11 @@ def test_a_tree_entry_named_dotdot_is_refused_everywhere(repo: Path, capsys: pyt
     finally:
         for path in crafted:
             path.unlink()
+
+
+def test_build_tree_raises_on_conflict(tmp_path: Path):
+    """An unmerged path has no single blob to put in a tree."""
+    idx = Index()
+    idx.set_conflict("conflict.txt", ours_sha="1" * 40, theirs_sha="2" * 40)
+    with pytest.raises(ValueError, match="unmerged index entries"):
+        build_tree_from_index(tmp_path, idx)

@@ -216,35 +216,6 @@ def test_truncated_index_data():
         Index.from_bytes(b"DIRC")
 
 
-def test_lockfile_atomic_write_and_read(tmp_path: Path):
-    idx = Index()
-    idx.add(
-        IndexEntry(
-            ctime_s=100,
-            ctime_ns=0,
-            mtime_s=100,
-            mtime_ns=0,
-            dev=1,
-            ino=1,
-            mode=0o100644,
-            uid=0,
-            gid=0,
-            file_size=5,
-            sha1="4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-            flags=len("a.txt"),
-            path="a.txt",
-        )
-    )
-
-    idx.write_to(tmp_path)
-    index_file = tmp_path / ".pygit" / "index"
-    assert index_file.is_file()
-
-    read_back = Index.read_from(tmp_path)
-    assert len(read_back.entries) == 1
-    assert "a.txt" in read_back.entries
-
-
 def _blob_sha(content: bytes) -> str:
     return hashlib.sha1(b"blob " + str(len(content)).encode() + b"\x00" + content).hexdigest()
 
@@ -365,17 +336,6 @@ def test_index_remove_resolves_conflict_for_deletion():
     assert not idx.has_conflicts()
     assert "del_conflict.txt" not in idx.all_paths()
     assert len(idx.all_entries()) == 0
-
-
-def test_build_tree_raises_on_conflict(tmp_path: Path):
-    from pygit.core.tree import build_tree_from_index
-
-    idx = Index()
-    sha_ours = _blob_sha(b"ours\n")
-    sha_theirs = _blob_sha(b"theirs\n")
-    idx.set_conflict("conflict.txt", ours_sha=sha_ours, theirs_sha=sha_theirs)
-    with pytest.raises(ValueError, match="unmerged index entries"):
-        build_tree_from_index(tmp_path, idx)
 
 
 # --- File/directory rule: the index must always describe a valid tree ----------

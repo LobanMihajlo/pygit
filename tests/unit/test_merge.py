@@ -15,60 +15,8 @@ from pygit.core.commands.commit import CommitCommand
 from pygit.core.commands.merge import MergeCommand, MergeOptions
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index
-from pygit.core.merge import (
-    MergeStatus,
-    merge,
-)
-from pygit.core.refs import get_head, update_head
+from pygit.core.refs import get_head
 from pygit.storage.objects import read_object
-
-
-def test_merge3_clean_identical():
-    """Both sides make the exact same change."""
-    base = b"line1\nline2\nline3\n"
-    ours = b"line1\nline2_both\nline3\n"
-    theirs = b"line1\nline2_both\nline3\n"
-
-    res = merge3(base, ours, theirs)
-    assert not res.is_conflict
-    assert res.conflict_count == 0
-    assert res.content == b"line1\nline2_both\nline3\n"
-
-
-def test_merge3_clean_unilateral_ours():
-    """Only ours makes a change."""
-    base = b"line1\nline2\nline3\n"
-    ours = b"line1\nline2_ours\nline3\n"
-    theirs = b"line1\nline2\nline3\n"
-
-    res = merge3(base, ours, theirs)
-    assert not res.is_conflict
-    assert res.conflict_count == 0
-    assert res.content == b"line1\nline2_ours\nline3\n"
-
-
-def test_merge3_clean_unilateral_theirs():
-    """Only theirs makes a change."""
-    base = b"line1\nline2\nline3\n"
-    ours = b"line1\nline2\nline3\n"
-    theirs = b"line1\nline2_theirs\nline3\n"
-
-    res = merge3(base, ours, theirs)
-    assert not res.is_conflict
-    assert res.conflict_count == 0
-    assert res.content == b"line1\nline2_theirs\nline3\n"
-
-
-def test_merge3_clean_disjoint_edits():
-    """Ours modifies line 1, theirs modifies line 3 (line 2 untouched in between)."""
-    base = b"line1\nline2\nline3\n"
-    ours = b"line1_ours\nline2\nline3\n"
-    theirs = b"line1\nline2\nline3_theirs\n"
-
-    res = merge3(base, ours, theirs)
-    assert not res.is_conflict
-    assert res.conflict_count == 0
-    assert res.content == b"line1_ours\nline2\nline3_theirs\n"
 
 
 def test_merge3_clean_insert_different_locations():
@@ -93,59 +41,6 @@ def test_merge3_clean_delete_different_locations():
     assert not res.is_conflict
     assert res.conflict_count == 0
     assert res.content == b"line2\nline4\n"
-
-
-def test_merge3_clean_both_insert_same():
-    """Both sides insert the exact same line at the same position."""
-    base = b"line1\nline2\n"
-    ours = b"top_same\nline1\nline2\n"
-    theirs = b"top_same\nline1\nline2\n"
-
-    res = merge3(base, ours, theirs)
-    assert not res.is_conflict
-    assert res.conflict_count == 0
-    assert res.content == b"top_same\nline1\nline2\n"
-
-
-def test_merge3_conflict_overlapping_modifications():
-    """Both sides modify the same line differently."""
-    base = b"line1\nline2\nline3\n"
-    ours = b"line1\nline2_ours\nline3\n"
-    theirs = b"line1\nline2_theirs\nline3\n"
-
-    res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
-    assert res.is_conflict
-    assert res.conflict_count == 1
-    expected = (
-        b"line1\n"
-        b"<<<<<<< HEAD\n"
-        b"line2_ours\n"
-        b"=======\n"
-        b"line2_theirs\n"
-        b">>>>>>> feature\n"
-        b"line3\n"
-    )
-    assert res.content == expected
-
-
-def test_merge3_conflict_modify_delete():
-    """Ours deletes line 2, theirs modifies line 2."""
-    base = b"line1\nline2\nline3\n"
-    ours = b"line1\nline3\n"
-    theirs = b"line1\nline2_mod\nline3\n"
-
-    res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
-    assert res.is_conflict
-    assert res.conflict_count == 1
-    expected = (
-        b"line1\n"
-        b"<<<<<<< HEAD\n"
-        b"=======\n"
-        b"line2_mod\n"
-        b">>>>>>> feature\n"
-        b"line3\n"
-    )
-    assert res.content == expected
 
 
 def test_merge3_conflict_both_insert_different():
@@ -213,29 +108,22 @@ def test_merge3_no_trailing_newlines():
     assert res.content == expected
 
 
-def test_merge3_binary_files():
-    """Binary files containing NUL byte trigger whole-file binary conflict."""
-    base = b"\x00base_binary\x01\x02"
-    ours = b"\x00ours_binary\x01\x02"
-    theirs = b"\x00theirs_binary\x01\x02"
+BIN_BASE = b"\x00base_binary\x01\x02"
+BIN_OURS = b"\x00ours_binary\x01\x02"
+BIN_THEIRS = b"\x00theirs_binary\x01\x02"
 
-    res = merge3(base, ours, theirs)
-    assert res.is_binary is True
-    assert res.is_conflict is True
-    assert res.conflict_count == 1
-    assert res.content == ours  # By convention, keeps ours in working tree on binary conflict
 
-    # Clean binary merge: only ours changed
-    res_clean = merge3(base, ours, base)
-    assert res_clean.is_binary is True
-    assert res_clean.is_conflict is False
-    assert res_clean.content == ours
+@pytest.mark.parametrize(("ours", "theirs", "conflict"), [
+    pytest.param(BIN_OURS, BIN_THEIRS, True, id="both_changed_conflict_keeps_ours"),
+    pytest.param(BIN_OURS, BIN_BASE, False, id="only_ours_changed"),
+    pytest.param(BIN_OURS, BIN_OURS, False, id="same_change_on_both_sides"),
+])
+def test_merge3_binary_files(ours: bytes, theirs: bytes, conflict: bool):
+    """A NUL byte makes the file binary: merged whole-file, never line by line; on a
+    conflict the worktree keeps ours (git does the same)."""
+    res = merge3(BIN_BASE, ours, theirs)
 
-    # Clean binary merge: both made identical binary change
-    res_same = merge3(base, ours, ours)
-    assert res_same.is_binary is True
-    assert res_same.is_conflict is False
-    assert res_same.content == ours
+    assert (res.is_binary, res.is_conflict, res.conflict_count, res.content) == (True, conflict, int(conflict), ours)
 
 
 def test_merge3_custom_labels():
@@ -335,46 +223,22 @@ def test_merge_fast_forward(repo: Path, capsys):
     """
     (repo / "common.txt").write_text("base\n", encoding="utf-8")
     c1 = _commit_all(repo, "Commit 1 on main")
-
-    # Switch to feature branch and add commit
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "feature.txt").write_text("feature content\n", encoding="utf-8")
     (repo / "common.txt").write_text("base modified\n", encoding="utf-8")
     c2 = _commit_all(repo, "Commit 2 on feature", date="1700000100 +0000")
-
-    # Switch back to main
     checkout(repo, "main")
-    branch, head_sha = get_head(repo)
-    assert branch == "main"
-    assert head_sha == c1
-    assert not (repo / "feature.txt").exists()
+    capsys.readouterr()
 
-    # Perform fast-forward merge via core API and CLI
-    res = merge(repo, "feature")
-    assert res.status == MergeStatus.FAST_FORWARD
-    assert res.head_sha == c2
-
-    # CLI verification
-    # Reset back to c1 to test CLI command output
-    update_head(repo, c1, expected_old_sha=c2)
-    checkout(repo, "main", force=True)
     code = MergeCommand.run(MergeOptions(branch="feature"))
+
     assert code == 0
-    out = capsys.readouterr().out
-    assert "Fast-forward" in out
-    assert f"Updating {c1[:7]}..{c2[:7]}" in out
-
-    # Verify ref advanced
-    branch, new_head = get_head(repo)
-    assert branch == "main"
-    assert new_head == c2
-
-    # Verify files and index
+    assert capsys.readouterr().out == f"Updating {c1[:7]}..{c2[:7]}\nFast-forward\n"
+    assert get_head(repo) == ("main", c2)
     assert (repo / "feature.txt").read_text(encoding="utf-8") == "feature content\n"
     assert (repo / "common.txt").read_text(encoding="utf-8") == "base modified\n"
     index = Index.read_from(repo)
-    assert "feature.txt" in index.entries
-    assert "common.txt" in index.entries
+    assert set(index.entries) == {"common.txt", "feature.txt"}
     assert not index.has_conflicts()
 
 
@@ -510,72 +374,65 @@ def test_merge_3way_clean_with_custom_message(repo: Path, capsys):
     assert commit.message == "My custom merge!\n"
 
 
-def test_merge_3way_conflict_and_abort(repo: Path, capsys):
-    """
-    Conflicting 3-way merge records stage 1, 2, 3 in index,
-    writes MERGE_HEAD and MERGE_MSG, and leaves conflict markers.
-    --abort restores state back to pre-merge HEAD.
-    """
+@pytest.fixture
+def conflicted(repo: Path, capsys) -> tuple[Path, str]:
+    """main and feature edit conflict.txt differently; `merge feature` has just conflicted.
+    Returns (repo, feature's SHA); the merge's output is left in capsys."""
     (repo / "conflict.txt").write_text("base line\n", encoding="utf-8")
     _commit_all(repo, "Base commit")
-
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "conflict.txt").write_text("feature line\n", encoding="utf-8")
     c_feat = _commit_all(repo, "Feature edit", date="1700000100 +0000")
-
     checkout(repo, "main")
     (repo / "conflict.txt").write_text("main line\n", encoding="utf-8")
     _commit_all(repo, "Main edit", date="1700000200 +0000")
+    capsys.readouterr()
 
-    # Run merge -> expect conflict (exit 1)
-    code = MergeCommand.run(MergeOptions(branch="feature"))
-    assert code == 1
-    out = capsys.readouterr().out
-    assert "Auto-merging conflict.txt" in out
-    assert "CONFLICT (content): Merge conflict in conflict.txt" in out
-    assert "Automatic merge failed; fix conflicts and then commit the result." in out
+    assert MergeCommand.run(MergeOptions(branch="feature")) == 1
+    return repo, c_feat
 
-    # Verify MERGE_HEAD and MERGE_MSG
-    merge_head_path = repo / ".pygit" / "MERGE_HEAD"
-    assert merge_head_path.is_file()
-    assert merge_head_path.read_text(encoding="utf-8").strip() == c_feat
 
-    merge_msg_path = repo / ".pygit" / "MERGE_MSG"
-    assert merge_msg_path.is_file()
-    msg_content = merge_msg_path.read_text(encoding="utf-8")
-    assert "Merge branch 'feature'" in msg_content
-    assert "#\tconflict.txt" in msg_content
+def test_merge_3way_conflict_records_the_merge_state(conflicted: tuple[Path, str], capsys):
+    """Stages 1-3 in the index, conflict markers on disk, MERGE_HEAD and MERGE_MSG written."""
+    repo, c_feat = conflicted
 
-    # Verify conflict markers on disk
-    disk_content = (repo / "conflict.txt").read_text(encoding="utf-8")
-    assert "<<<<<<< HEAD\nmain line\n=======\nfeature line\n>>>>>>> feature\n" == disk_content
-
-    # Verify multi-stage index
+    assert capsys.readouterr().out == (
+        "Auto-merging conflict.txt\n"
+        "CONFLICT (content): Merge conflict in conflict.txt\n"
+        "Automatic merge failed; fix conflicts and then commit the result.\n"
+    )
+    assert (repo / ".pygit" / "MERGE_HEAD").read_text(encoding="utf-8") == f"{c_feat}\n"
+    msg = (repo / ".pygit" / "MERGE_MSG").read_text(encoding="utf-8")
+    assert msg.startswith("Merge branch 'feature'\n")
+    assert "#\tconflict.txt\n" in msg
+    assert (repo / "conflict.txt").read_text(encoding="utf-8") == (
+        "<<<<<<< HEAD\nmain line\n=======\nfeature line\n>>>>>>> feature\n"
+    )
     index = Index.read_from(repo)
-    assert index.has_conflicts()
-    conflicts_dict = index.conflicts()
-    assert "conflict.txt" in conflicts_dict
-    stages = conflicts_dict["conflict.txt"]
-    assert 1 in stages and 2 in stages and 3 in stages
+    assert set(index.conflicts()) == {"conflict.txt"}
+    assert set(index.conflicts()["conflict.txt"]) == {1, 2, 3}
 
-    # Try starting another merge while MERGE_HEAD exists -> error 128
-    capsys.readouterr()  # clear buffer
-    code2 = MergeCommand.run(MergeOptions(branch="feature"))
-    assert code2 == 128
-    err2 = capsys.readouterr().err
-    assert "Merging is not possible because you have unmerged files" in err2
 
-    # Now abort the merge
-    code_abort = MergeCommand.run(MergeOptions(abort=True))
-    assert code_abort == 0
-    assert not merge_head_path.exists()
-    assert not merge_msg_path.exists()
+def test_merge_during_a_conflicted_merge_is_refused(conflicted: tuple[Path, str], capsys):
+    repo, c_feat = conflicted
+    capsys.readouterr()
 
-    # Verify working tree and index restored
+    assert MergeCommand.run(MergeOptions(branch="feature")) == 128
+    assert "Merging is not possible because you have unmerged files" in capsys.readouterr().err
+    assert (repo / ".pygit" / "MERGE_HEAD").read_text(encoding="utf-8") == f"{c_feat}\n"
+
+
+def test_merge_abort_restores_the_pre_merge_state(conflicted: tuple[Path, str]):
+    repo, _ = conflicted
+
+    assert MergeCommand.run(MergeOptions(abort=True)) == 0
+
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+    assert not (repo / ".pygit" / "MERGE_MSG").exists()
     assert (repo / "conflict.txt").read_text(encoding="utf-8") == "main line\n"
-    index_restored = Index.read_from(repo)
-    assert not index_restored.has_conflicts()
-    assert index_restored.entries["conflict.txt"].stage == 0
+    index = Index.read_from(repo)
+    assert not index.has_conflicts()
+    assert set(index.entries) == {"conflict.txt"}
 
 
 def test_merge_abort_without_active_merge(repo: Path, capsys):

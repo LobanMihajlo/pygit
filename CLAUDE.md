@@ -62,6 +62,9 @@ reads it via `git --git-dir=.pygit`.
   `git fsck --strict` on every test repo at teardown; tests must leave valid repos.
 - Prefer comparing **full** output/state with git (`git diff`, `ls-files --stage`, `status --porcelain`)
   over substrings or summaries. Exact expected text over `in` assertions. One behaviour per test.
+- Compat tests compare exit code, data output (diff, log, listings) and resulting state with git,
+  never messages (errors, refusals, progress lines): pygit's wording is its own and is pinned by
+  unit tests where it matters.
 - Commits in tests use explicit `--author` and `--date "<epoch> +0000"` for deterministic SHAs.
 - For each new rule, test it through every public entry point that relies on it, and add negative
   scenarios (invalid input, staged/dirty/untracked state, D/F swaps, symlinks, modes, detached HEAD).
@@ -77,10 +80,6 @@ reads it via `git --git-dir=.pygit`.
 - A merge that refuses touches nothing. When git's merge strategy refuses (exit 2), git then
   restores its pre-merge state with a hard reset plus auto-stash, which can rewrite the worktree
   (even delete untracked files); the differential test compares pygit with the pre-merge state.
-
-- pygit does not print git's "warning: ignoring broken ref <name>" when a name lookup skips a
-  ref file that holds no SHA (git prints it once per lookup, so the count is an accident of
-  its internals); the outcome is the same (tests in `tests/compat/test_compat_refs.py`).
 
 ## Known open issues (remove entries as they are fixed)
 

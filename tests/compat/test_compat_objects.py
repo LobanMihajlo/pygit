@@ -1,6 +1,6 @@
 """
 Compatibility cross-validation tests between PyGit and native Git.
-Verifies SHA-1 parity with git hash-object, cat-file, and git fsck --strict.
+Verifies SHA-1 parity with git hash-object and cat-file.
 """
 
 import subprocess
@@ -60,27 +60,3 @@ def test_native_git_cat_file_reads_pygit_objects(repo):
     assert content_res.stdout == data
 
 
-def test_git_fsck_strict_passes_on_pygit_repo(repo):
-    """Ensure git fsck --strict returns exit code 0 on a repository populated with PyGit objects."""
-    pygit_dir = str(repo / ".pygit")
-
-    # Write a blob object
-    blob_sha = write_object(repo, "blob", b"file in tree\n")
-
-    # Write a valid Git tree object containing that blob
-    # Format: "<mode> <name>\0<20-byte-raw-sha1>"
-    raw_sha = bytes.fromhex(blob_sha)
-    tree_entry = b"100644 file.txt\x00" + raw_sha
-    write_object(repo, "tree", tree_entry)
-
-    # Run git fsck --strict
-    fsck_res = subprocess.run(
-        ["git", f"--git-dir={pygit_dir}", "fsck", "--strict"],
-        capture_output=True,
-        text=True,
-    )
-
-    # Note: fsck will output 'notice: HEAD points to an unborn branch (main)'
-    # and 'dangling blob/tree' because no commit points to them yet, which is expected for M1,
-    # but the exit code must be 0 (no corrupt or malformed objects).
-    assert fsck_res.returncode == 0, f"git fsck failed: {fsck_res.stderr}\n{fsck_res.stdout}"

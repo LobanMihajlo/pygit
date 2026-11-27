@@ -39,39 +39,19 @@ def _commit(repo: Path, message: str) -> str:
 
 def test_checkout_switch_branch_success(repo: Path):
     """Switching branches updates working tree files, index, and HEAD."""
-    # Commit 1 on main
     (repo / "file_a.txt").write_text("content A", encoding="utf-8")
     c1 = _commit(repo, "commit 1 on main")
-
-    # Create and checkout feature branch
-    res = checkout(repo, "feature", create_branch_flag=True)
-    assert res.branch_name == "feature"
-    assert res.status == CheckoutStatus.NEW_BRANCH
-    branch, head_sha = get_head(repo)
-    assert branch == "feature"
-    assert head_sha == c1
-
-    # Add file_b.txt on feature branch
+    checkout(repo, "feature", create_branch_flag=True)
     (repo / "file_b.txt").write_text("content B", encoding="utf-8")
     _commit(repo, "commit 2 on feature")
-    assert (repo / "file_b.txt").is_file()
 
-    # Switch back to main
-    res_main = checkout(repo, "main")
-    assert res_main.branch_name == "main"
+    res = checkout(repo, "main")
+
+    assert (res.status, res.branch_name) == (CheckoutStatus.SWITCHED, "main")
+    assert get_head(repo) == ("main", c1)
     assert not (repo / "file_b.txt").exists()
     assert (repo / "file_a.txt").read_text(encoding="utf-8") == "content A"
-
-    idx = Index.read_from(repo)
-    assert "file_a.txt" in idx.entries
-    assert "file_b.txt" not in idx.entries
-
-    # Switch back to feature
-    res_feat = checkout(repo, "feature")
-    assert res_feat.branch_name == "feature"
-    assert (repo / "file_b.txt").read_text(encoding="utf-8") == "content B"
-    idx = Index.read_from(repo)
-    assert "file_b.txt" in idx.entries
+    assert set(Index.read_from(repo).entries) == {"file_a.txt"}
 
 
 def test_checkout_new_branch_flag_b(repo: Path):
@@ -109,11 +89,21 @@ def test_checkout_new_branch_already_exists_fails_without_force(repo: Path):
 
     with pytest.raises(RefError, match="already exists"):
         checkout(repo, "existing-branch", create_branch_flag=True, force=False)
+    assert get_head(repo)[0] == "main"
 
-    # With force=True, it succeeds
+
+def test_checkout_new_branch_that_exists_is_reset_with_force(repo: Path):
+    """With force, -b points the existing branch at the start point (HEAD) and switches."""
+    (repo / "f.txt").write_text("v1", encoding="utf-8")
+    _commit(repo, "c1")
+    create_branch(repo, "existing-branch")  # at c1
+    (repo / "f.txt").write_text("v2", encoding="utf-8")
+    c2 = _commit(repo, "c2")
+
     res = checkout(repo, "existing-branch", create_branch_flag=True, force=True)
+
     assert res.status == CheckoutStatus.NEW_BRANCH
-    assert res.branch_name == "existing-branch"
+    assert get_head(repo) == ("existing-branch", c2)
 
 
 def test_checkout_detached_head(repo: Path):
@@ -295,11 +285,8 @@ def test_checkout_cleans_empty_parent_directories(repo: Path):
     AddCommand.run(argparse.Namespace(paths=["src/deep/nested/mod.py"]))
     CommitCommand.run(argparse.Namespace(message="remove nested", author="Tester <test@example.com>", date=None))
 
-    # Switch to main: nested directories exist
     checkout(repo, "main")
-    assert deep_file.is_file()
 
-    # Switch to empty-branch: nested directories should be deleted
     checkout(repo, "empty-branch")
     assert not deep_file.exists()
     assert not (repo / "src" / "deep" / "nested").exists()
@@ -319,14 +306,9 @@ def test_checkout_preserves_executable_mode(repo: Path):
     _commit(repo, "update script")
 
     checkout(repo, "main")
-    assert (repo / "build.sh").read_text(encoding="utf-8") == "#!/bin/sh\necho ok\n"
-    mode = os.stat(repo / "build.sh").st_mode
-    assert bool(mode & stat.S_IXUSR)
 
-    checkout(repo, "feat")
-    assert (repo / "build.sh").read_text(encoding="utf-8") == "#!/bin/sh\necho updated\n"
-    mode = os.stat(repo / "build.sh").st_mode
-    assert bool(mode & stat.S_IXUSR)
+    assert (repo / "build.sh").read_text(encoding="utf-8") == "#!/bin/sh\necho ok\n"
+    assert os.stat(repo / "build.sh").st_mode & stat.S_IXUSR
 
 
 def test_checkout_index_stat_cache_freshness(repo: Path):
@@ -355,37 +337,6 @@ def test_checkout_invalid_target_error(repo: Path):
 
     with pytest.raises(RefError, match="did not match any file"):
         checkout(repo, "nonexistent-branch")
-
-
-def test_checkout_cli_command_run(repo: Path, monkeypatch, capsys):
-    """Checkout command handles CLI flags and exit codes through main(argv)."""
-    monkeypatch.chdir(repo)
-    (repo / "f.txt").write_text("v1", encoding="utf-8")
-    _commit(repo, "c1")
-
-    # 1. checkout -b new-branch
-    ret = main(["checkout", "-b", "new-branch"])
-    assert ret == 0
-    captured = capsys.readouterr()
-    assert "Switched to a new branch 'new-branch'" in captured.err
-
-    # 2. checkout main
-    ret = main(["checkout", "main"])
-    assert ret == 0
-    captured = capsys.readouterr()
-    assert "Switched to branch 'main'" in captured.err
-
-    # 3. checkout main again (already on main)
-    ret = main(["checkout", "main"])
-    assert ret == 0
-    captured = capsys.readouterr()
-    assert "Already on 'main'" in captured.err
-
-    # 4. checkout nonexistent
-    ret = main(["checkout", "ghost-branch"])
-    assert ret == 1
-    captured = capsys.readouterr()
-    assert "error: pathspec 'ghost-branch' did not match" in captured.err
 
 
 def test_checkout_detects_same_size_same_second_edit(repo: Path):

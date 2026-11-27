@@ -61,14 +61,6 @@ def test_tree_hash_matches_native_git_write_tree(repo: Path):
     # The SHA-1 digests must be 100% identical!
     assert pygit_tree_sha == git_tree_sha
 
-    # 5. Check integrity with native git fsck --strict
-    fsck_res = subprocess.run(
-        ["git", f"--git-dir={pygit_dir}", "fsck", "--strict"],
-        capture_output=True,
-        text=True,
-    )
-    assert fsck_res.returncode == 0, f"git fsck failed: {fsck_res.stderr}\n{fsck_res.stdout}"
-
 
 def test_empty_tree_matches_native_git_write_tree(repo: Path):
     """

@@ -1,14 +1,13 @@
 """
 Revision names resolved like git (gitrevisions(7)), checked through every command that
 takes one: log, branch <name> <start-point> and checkout <rev>. Each case runs pygit on
-the repository and git on a copy of it, and compares exit code, output and the state
-the command leaves.
+the repository and git on a copy of it, and compares the exit code, log's output and
+the state the command leaves (error messages are each tool's own).
 
 What a name means: a full SHA; 'HEAD'; a file in the git directory holding a SHA
 (ORIG_HEAD, MERGE_HEAD); or refs/<name>, refs/tags/<name>, refs/heads/<name>, ... in
 that order. A file that exists but holds no SHA (config, index) is not a ref, and a
-name breaking the ref name rules ('..') never reaches a file. pygit does not print git's
-"warning: ignoring broken ref" lines, so those are left out of git's stderr.
+name breaking the ref name rules ('..') never reaches a file.
 """
 
 from pathlib import Path
@@ -89,11 +88,6 @@ def _prepared(tmp_path: Path, repo: Path, prepare, rev: str) -> tuple[Path, str]
     return git_copy, rev.format(*shas)
 
 
-def _without_broken_ref_warnings(stderr: str) -> str:
-    return "".join(line for line in stderr.splitlines(keepends=True)
-                   if not line.startswith("warning: ignoring broken ref"))
-
-
 @pytest.fixture(autouse=True)
 def _remove_broken_refs(repo: Path):
     """git fsck (run on every test repo) rightly rejects a broken ref: remove it afterwards."""
@@ -109,36 +103,29 @@ def test_log_resolves_a_revision_like_git(tmp_path: Path, repo: Path, capsys: py
     code = main(["log", "--oneline", rev])
 
     git = _git(git_copy, "log", "--oneline", rev)
-    assert (code, *capsys.readouterr()) == (git.returncode, git.stdout, _without_broken_ref_warnings(git.stderr))
+    assert (code, capsys.readouterr().out) == (git.returncode, git.stdout)
 
 
 @pytest.mark.parametrize(("prepare", "rev"), NAMES)
-def test_branch_start_point_resolves_like_git(tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture, prepare, rev):
+def test_branch_start_point_resolves_like_git(tmp_path: Path, repo: Path, prepare, rev):
     git_copy, rev = _prepared(tmp_path, repo, prepare, rev)
-    capsys.readouterr()
 
     code = main(["branch", "new", rev])
 
     git = _git(git_copy, "branch", "new", rev)
-    assert (code, *capsys.readouterr()) == (git.returncode, git.stdout, _without_broken_ref_warnings(git.stderr))
+    assert code == git.returncode
     assert _git(repo, "rev-parse", "-q", "--verify", "refs/heads/new").stdout == \
         _git(git_copy, "rev-parse", "-q", "--verify", "refs/heads/new").stdout
 
 
 @pytest.mark.parametrize(("prepare", "rev"), NAMES)
-def test_checkout_target_resolves_like_git(tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture, prepare, rev):
-    """Failures are compared in full; on success the resulting HEAD and files are (the
-    detached-HEAD advice git prints is checkout's own wording, not name lookup)."""
+def test_checkout_target_resolves_like_git(tmp_path: Path, repo: Path, prepare, rev):
     git_copy, rev = _prepared(tmp_path, repo, prepare, rev)
-    capsys.readouterr()
 
     code = main(["checkout", rev])
 
     git = _git(git_copy, "checkout", rev)
-    out, err = capsys.readouterr()
     assert code == git.returncode
-    if code != 0:
-        assert (out, err) == (git.stdout, _without_broken_ref_warnings(git.stderr))
     for state in (["symbolic-ref", "-q", "HEAD"], ["rev-parse", "HEAD"], ["ls-files", "--stage"]):
         assert _git(repo, *state).stdout == _git(git_copy, *state).stdout, state
 

@@ -103,35 +103,6 @@ def test_native_git_ls_files_stage_reads_pygit_index(repo: Path):
     assert lines[2] == f"100644 {sha3} 0\tsrc/module.py"
 
 
-def test_native_git_ls_files_stage_reads_conflicted_index(repo: Path):
-    """
-    Verify that native Git reads multi-stage conflict entries (stages 1, 2, 3)
-    created by PyGit and verifies them without error.
-    """
-    pygit_dir = str(repo / ".pygit")
-
-    sha_base = write_object(repo, "blob", b"base content\n")
-    sha_ours = write_object(repo, "blob", b"ours content\n")
-    sha_theirs = write_object(repo, "blob", b"theirs content\n")
-
-    idx = Index()
-    idx.set_conflict("conflict.txt", base_sha=sha_base, ours_sha=sha_ours, theirs_sha=sha_theirs)
-    idx.write_to(repo)
-
-    res = subprocess.run(
-        ["git", f"--git-dir={pygit_dir}", "ls-files", "--stage"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-
-    lines = res.stdout.strip().splitlines()
-    assert len(lines) == 3
-    assert lines[0] == f"100644 {sha_base} 1\tconflict.txt"
-    assert lines[1] == f"100644 {sha_ours} 2\tconflict.txt"
-    assert lines[2] == f"100644 {sha_theirs} 3\tconflict.txt"
-
-
 def test_native_git_ls_files_stage_reads_mixed_clean_and_conflicted_index(repo: Path):
     """
     Verify that native Git reads an index containing both clean stage 0 entries
