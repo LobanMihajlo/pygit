@@ -1,19 +1,25 @@
 """
-Garbage collection (DD Section 4.3), mark phase: which objects are still reachable.
+Garbage collection (DD Section 4.3): mark, then sweep.
 
-An object is reachable if a root leads to it: a commit leads to its tree and its
+Mark: an object is reachable if a root leads to it: a commit leads to its tree and its
 parents, a tree to its entries, a blob to nothing. Every object that is not reachable
 can be removed without changing anything a ref, HEAD or the index can show.
+
+Sweep: unreachable loose objects, and temporary files of interrupted object writes, are
+removed only once they are older than the grace period, and only with --prune.
 """
 
+from dataclasses import dataclass
+import os
 from pathlib import Path
-from typing import Iterable, List, Set
+import re
+from typing import Iterable, Iterator, List, Set, Tuple
 
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index
 from pygit.core.refs import get_head, list_refs
 from pygit.core.tree import parse_tree
-from pygit.storage.objects import read_object
+from pygit.storage.objects import OBJECT_TMP_PREFIX, get_object_path, read_object
 
 
 def gc_roots(repo_root: Path) -> List[str]:
@@ -73,3 +79,75 @@ def find_reachable(repo_root: Path) -> Set[str]:
     reachable = mark_reachable(repo_root, gc_roots(repo_root))
     reachable.update(entry.sha1 for entry in Index.read_from(repo_root).all_entries())
     return reachable
+
+
+GRACE_PERIOD_SECONDS = 14 * 24 * 60 * 60  # two weeks, git's default gc.pruneExpire
+
+_FANOUT = re.compile(r"[0-9a-f]{2}")
+_REST = re.compile(r"[0-9a-f]{38}")
+
+
+@dataclass(frozen=True)
+class GcPlan:
+    """
+    What gc found, all lists sorted:
+      expired:   unreachable objects older than the grace period (removed by --prune)
+      recent:    unreachable objects inside the grace period (kept: a running command
+                 may be about to refer to them)
+      stale_tmp: temporary files of object writes older than the grace period (removed
+                 by --prune); a newer one may belong to a write in progress
+    """
+    expired: List[str]
+    recent: List[str]
+    stale_tmp: List[Path]
+
+
+def _object_dir_files(repo_root: Path) -> Iterator[Tuple[str, Path]]:
+    """(fan-out directory name, file) for every file in .pygit/objects/<2 hex>/. Other
+    directories and files are not gc's: it never looks at or removes them."""
+    objects = repo_root / ".pygit" / "objects"
+    for fanout in sorted(objects.iterdir()):
+        if fanout.is_dir() and _FANOUT.fullmatch(fanout.name):
+            for path in sorted(fanout.iterdir()):
+                yield fanout.name, path
+
+
+def plan_gc(repo_root: Path, now: float) -> GcPlan:
+    """
+    Mark first, then list the object files: an object written after marking began has
+    a fresh mtime and is kept by the grace period, so no order of events lets gc
+    remove an object a concurrent command has just written.
+    """
+    reachable = find_reachable(repo_root)
+    expire_before = now - GRACE_PERIOD_SECONDS
+    expired: List[str] = []
+    recent: List[str] = []
+    stale_tmp: List[Path] = []
+    for fanout, path in _object_dir_files(repo_root):
+        old = path.lstat().st_mtime < expire_before
+        if path.name.startswith(OBJECT_TMP_PREFIX):
+            if old:
+                stale_tmp.append(path)
+        elif _REST.fullmatch(path.name) and fanout + path.name not in reachable:
+            (expired if old else recent).append(fanout + path.name)
+    return GcPlan(expired, recent, stale_tmp)
+
+
+def prune(repo_root: Path, plan: GcPlan, now: float) -> List[Path]:
+    """
+    Remove the plan's expired objects and stale temporary files; returns the files
+    removed. Each file's mtime is checked again right before it is removed: a command
+    may have written (freshened) the object since the plan was made, and is about to
+    refer to it. A file already gone (another gc) is skipped.
+    """
+    expire_before = now - GRACE_PERIOD_SECONDS
+    removed: List[Path] = []
+    for path in [get_object_path(repo_root, sha) for sha in plan.expired] + plan.stale_tmp:
+        try:
+            if path.lstat().st_mtime >= expire_before:
+                continue
+            os.unlink(path)
+        except FileNotFoundError:
+            continue
+        removed.append(path)
+    return removed

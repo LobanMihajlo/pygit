@@ -5,6 +5,7 @@ Unit tests for storage utilities, object store, and repository initialization.
 import hashlib
 import shutil
 import tempfile
+import time
 import zlib
 from pathlib import Path
 
@@ -89,14 +90,27 @@ def test_write_object_idempotency(temp_repo):
     data = b"content to be written multiple times"
 
     sha1 = write_object(temp_repo, "blob", data)
-    mtime_1 = get_object_path(temp_repo, sha1).stat().st_mtime_ns
+    inode_1 = get_object_path(temp_repo, sha1).stat().st_ino
 
     sha2 = write_object(temp_repo, "blob", data)
-    mtime_2 = get_object_path(temp_repo, sha2).stat().st_mtime_ns
+    inode_2 = get_object_path(temp_repo, sha2).stat().st_ino
 
     assert sha1 == sha2
-    # Ensure second write did not rewrite the file
-    assert mtime_1 == mtime_2
+    # The second write did not replace the file (a rewrite would create a new inode)
+    assert inode_1 == inode_2
+
+
+def test_write_object_refreshes_the_mtime_of_an_existing_object(temp_repo):
+    """Freshen (DD 4.3): writing an object that exists restarts gc's grace period."""
+    (temp_repo / ".pygit" / "objects").mkdir(parents=True)
+    sha = write_object(temp_repo, "blob", b"old content\n")
+    path = get_object_path(temp_repo, sha)
+    month_ago = time.time() - 30 * 24 * 3600
+    os.utime(path, (month_ago, month_ago))
+
+    write_object(temp_repo, "blob", b"old content\n")
+
+    assert path.stat().st_mtime > time.time() - 60
 
 
 def test_read_object_not_found(temp_repo):

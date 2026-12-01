@@ -15,6 +15,7 @@ from pygit.storage.fs import atomic_write
 VALID_OBJECT_TYPES = {"blob", "tree", "commit"}  # git's tag objects are out of scope
 _SHA = re.compile(r"[0-9a-f]{40}")
 _HEADER = re.compile(rb"(blob|tree|commit) ([0-9]+)")
+OBJECT_TMP_PREFIX = "tmp_obj_"  # temporary files of object writes; gc removes stale ones
 
 
 class ObjectError(Exception):
@@ -67,7 +68,8 @@ def write_object(repo_dir: Path, obj_type: str, data: bytes) -> str:
     """
     Write a Git object to .pygit/objects using the append-only, crash-safe strategy (DD Section 4.1):
     1. Compute SHA-1 and destination path.
-    2. If object already exists, return immediately (content-addressing idempotency).
+    2. If object already exists, refresh its mtime and return (content-addressing
+       idempotency; the new mtime restarts gc's grace period).
     3. Compress the payload with zlib.
     4. atomic_write: tmp_obj_<random> in the object's subdirectory, fsync, os.replace
        to the final path, fsync the subdirectory.
@@ -78,8 +80,15 @@ def write_object(repo_dir: Path, obj_type: str, data: bytes) -> str:
     sha1, payload = hash_object(obj_type, data)
     final_path = get_object_path(repo_dir, sha1)
     if final_path.is_file():
-        return sha1
-    atomic_write(final_path, zlib.compress(payload), tmp_prefix="tmp_obj_")
+        # Freshen (DD 4.3): gc's grace period counts from the file's mtime, and the caller
+        # is about to refer to this object again. An old unreachable object reused by a
+        # new commit must not be pruned before the commit's ref is updated.
+        try:
+            os.utime(final_path)
+            return sha1
+        except OSError:
+            pass  # the mtime cannot be updated in place: a fresh copy has a new mtime
+    atomic_write(final_path, zlib.compress(payload), tmp_prefix=OBJECT_TMP_PREFIX)
     return sha1
 
 

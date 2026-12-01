@@ -10,6 +10,7 @@ neither counts MERGE_HEAD as a root.
 import os
 from pathlib import Path
 import subprocess
+import time
 
 import pytest
 
@@ -125,3 +126,20 @@ def test_unreachable_objects_are_exactly_what_git_leaves_out(repo: Path):
     unreachable = _all_objects(repo) - find_reachable(repo)
     assert len(unreachable) == 4  # replaced blob; tmp's commit, tree and blob
     assert unreachable == _all_objects(repo) - _git_reachable(repo)
+
+
+def test_prune_leaves_exactly_the_objects_git_needs(repo: Path):
+    """
+    With every object past the grace period, `gc --prune` removes all the garbage and
+    nothing else: what remains is exactly what git reaches (and conftest's
+    `git fsck --strict` then finds nothing missing).
+    """
+    _history_with_garbage(repo)
+    old = time.time() - 30 * 24 * 3600
+    for path in (repo / ".pygit" / "objects").rglob("*"):
+        if path.is_file():
+            os.utime(path, (old, old))
+
+    assert main(["gc", "--prune"]) == 0
+
+    assert _all_objects(repo) == _git_reachable(repo)
