@@ -1,0 +1,253 @@
+"""
+Performance tests (DD Section 6.5): the five scenarios, each against a time budget.
+
+These are deselected by default (pyproject.toml); run them with
+    .venv/bin/python -m pytest -m performance
+
+Each budget is several times the time measured on the development machine, so
+that slower hardware does not make the tests flaky. The tests catch an operation
+that has become asymptotically slower (quadratic instead of linear, say), not a
+few percent of regression. Only the operation itself is timed; building the
+inputs and checking the result are not.
+
+Every test also checks that the result is right, against an oracle that does not
+depend on the code under test: a fast wrong answer must fail too.
+"""
+
+import random
+import subprocess
+import time
+import tracemalloc
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+import pytest
+
+from pygit.algo.diff import apply_patch, compute_numstat, myers_diff
+from pygit.algo.graph import find_merge_base
+from pygit.algo.merge import merge3
+from pygit.cli import main
+from pygit.storage.objects import read_object, write_object
+
+pytestmark = pytest.mark.performance
+
+
+def _timed(fn, *args):
+    """(result, seconds) of one call."""
+    start = time.perf_counter()
+    result = fn(*args)
+    return result, time.perf_counter() - start
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+# ---------------------------------------------------------------------------
+# Bulk I/O: add and commit 2,000 small files
+# ---------------------------------------------------------------------------
+
+def test_add_and_commit_of_2000_small_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    Hashing, compressing and writing 2,000 blobs, building an index of 2,000 entries,
+    and building 41 trees (the root and 40 directories of 50 files). Oracle: git
+    builds the tree of the same files on its own, and the SHA-1s must match.
+    """
+    repo = tmp_path / "repo"
+    for d in range(40):
+        for f in range(50):
+            path = repo / f"dir{d:02}" / f"file{f:02}.txt"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(f"directory {d}, file {f}\n".encode() * (1 + f % 5))
+    monkeypatch.chdir(repo)
+    assert main(["init", "."]) == 0
+
+    add_status, add_seconds = _timed(main, ["add", "."])
+    commit_status, commit_seconds = _timed(
+        main, ["commit", "-m", "bulk", "--author", "A <a@example.com>", "--date", "1700000000 +0000"]
+    )
+
+    assert (add_status, commit_status) == (0, 0)
+    oracle = tmp_path / "oracle.git"
+    git_env = ["--git-dir", str(oracle), "--work-tree", str(repo)]
+    _git(tmp_path, "init", "-q", "--bare", str(oracle))
+    _git(tmp_path, *git_env, "add", "-A", "--", ".", ":!.pygit")
+    expected_tree = _git(tmp_path, *git_env, "write-tree").strip()
+    assert _git(repo, "--git-dir=.pygit", "rev-parse", "HEAD^{tree}").strip() == expected_tree
+    assert add_seconds < 30.0  # mostly fsync: two per new object (DD 4.1)
+    assert commit_seconds < 2.0
+
+
+# ---------------------------------------------------------------------------
+# Myers diff: 20,000 lines (about 1 MB) with 400 scattered changes
+# ---------------------------------------------------------------------------
+
+def _scattered_changes(lines: int, changes: int, seed: int) -> Tuple[List[bytes], List[bytes], int, int]:
+    """
+    Two versions of a file: every line is distinct, and b is a with `changes` edits
+    at random places: a line replaced, deleted, or inserted. Returns
+    (a, b, inserted, deleted), the line counts of the shortest edit script: as no
+    line repeats, the lines the two have in common are exactly the untouched lines
+    of a, in order.
+    """
+    rng = random.Random(seed)
+    a = [f"line {i:05} of the original file, padded {i * 7919 % 10007:05}\n".encode()
+         for i in range(lines)]
+    positions = set(rng.sample(range(lines), changes))
+    b: List[bytes] = []
+    inserted = deleted = 0
+    for i, line in enumerate(a):
+        if i not in positions:
+            b.append(line)
+            continue
+        kind = rng.choice(["replace", "delete", "insert"])
+        if kind == "replace":
+            b.append(f"replacement of line {i}\n".encode())
+            inserted += 1
+            deleted += 1
+        elif kind == "delete":
+            deleted += 1
+        else:
+            b.extend([f"inserted before line {i}\n".encode(), line])
+            inserted += 1
+    return a, b, inserted, deleted
+
+
+def test_myers_diff_of_a_1mb_file_with_400_changes():
+    """
+    Time and memory. Oracle: applying the edit script to a gives b, and its size is
+    the shortest one (known by construction).
+    """
+    a, b, inserted, deleted = _scattered_changes(lines=20_000, changes=400, seed=1)
+    assert 900_000 < sum(map(len, a)) < 1_100_000
+
+    edits, seconds = _timed(myers_diff, a, b)
+
+    assert apply_patch(a, edits) == b"".join(b)
+    assert compute_numstat(edits) == (inserted, deleted)
+    assert seconds < 2.0
+
+
+def test_myers_diff_of_a_1mb_file_stays_within_its_memory_budget():
+    """
+    The search keeps a copy of its frontier for every step d of the edit script
+    (to trace the path back), so memory grows with the square of the number of
+    changes (DD 5.1). With 400 scattered changes that must stay small. tracemalloc
+    slows Python down, so the time is measured in the test above, not here.
+    """
+    a, b, _, _ = _scattered_changes(lines=20_000, changes=400, seed=1)
+
+    tracemalloc.start()
+    try:
+        myers_diff(a, b)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 150 * 1024 * 1024
+
+
+# ---------------------------------------------------------------------------
+# merge3: 10,000 lines with scattered clean and conflicting changes
+# ---------------------------------------------------------------------------
+
+def test_merge3_of_10000_lines_with_scattered_changes(tmp_path: Path):
+    """
+    Each side edits 300 lines, and 60 of those spots are edited by both sides,
+    differently. Edits are at least 10 lines apart so none touch or join. Every line
+    is distinct and holds letters: the diffs have a single best alignment and
+    `git merge-file` merges exactly as `git merge` does (see the merge3 tests
+    against git). Oracle: git merge-file gives the same bytes and conflict count.
+    """
+    rng = random.Random(2)
+    base = [f"base line {i:05}\n".encode() for i in range(10_000)]
+    spots = rng.sample(range(0, 10_000, 10), 540)
+    both, ours_only, theirs_only = spots[:60], spots[60:300], spots[300:]
+    ours, theirs = list(base), list(base)
+    for i in both + ours_only:
+        ours[i] = f"ours changed line {i}\n".encode()
+    for i in both + theirs_only:
+        theirs[i] = f"theirs changed line {i}\n".encode()
+    base_b, ours_b, theirs_b = b"".join(base), b"".join(ours), b"".join(theirs)
+
+    result, seconds = _timed(merge3, base_b, ours_b, theirs_b, "HEAD", "feature")
+
+    for name, content in (("base", base_b), ("ours", ours_b), ("theirs", theirs_b)):
+        (tmp_path / name).write_bytes(content)
+    git = subprocess.run(
+        ["git", "merge-file", "-p", "-L", "HEAD", "-L", "base", "-L", "feature", "ours", "base", "theirs"],
+        cwd=tmp_path, capture_output=True,
+    )
+    assert (result.content, result.conflict_count) == (git.stdout, git.returncode) == (git.stdout, 60)
+    assert seconds < 2.0
+
+
+# ---------------------------------------------------------------------------
+# Merge base: a DAG of 5,000 commits with many merges
+# ---------------------------------------------------------------------------
+
+def _branchy_history(seed: int) -> Tuple[Dict[str, List[str]], str, str, str]:
+    """
+    A commit graph (commit -> parents) of 5,000 commits: 2,000 shared commits, then
+    two lines of 1,500 commits each. Every commit has the previous commit of its
+    line as first parent, and one in three is a merge whose second parent is a
+    random earlier commit of its own line or of the shared history.
+
+    Returns (graph, tip_a, tip_b, fork). The merge base of the tips is the fork,
+    the last shared commit: every shared commit is an ancestor of it (the shared
+    history is a chain), and no commit of one line is an ancestor of the other.
+    """
+    rng = random.Random(seed)
+    graph: Dict[str, List[str]] = {}
+    counter = iter(range(10**9))
+
+    def grow(first_parent: str | None, count: int, merge_from: List[str]) -> List[str]:
+        line: List[str] = []
+        for _ in range(count):
+            sha = f"{next(counter):040x}"
+            parents = [first_parent] if first_parent else []
+            if parents and rng.random() < 1 / 3:
+                second = rng.choice(merge_from + line)
+                if second != first_parent:
+                    parents.append(second)
+            graph[sha] = parents
+            line.append(sha)
+            first_parent = sha
+        return line
+
+    shared = grow(None, 2_000, [])
+    fork = shared[-1]
+    line_a = grow(fork, 1_500, shared)
+    line_b = grow(fork, 1_500, shared)
+    assert len(graph) == 5_000
+    return graph, line_a[-1], line_b[-1], fork
+
+
+def test_merge_base_in_a_5000_commit_dag():
+    """DD 6.5's example budget: under 2 s for 5,000 commits."""
+    graph, tip_a, tip_b, fork = _branchy_history(seed=3)
+
+    base, seconds = _timed(find_merge_base, graph, tip_a, tip_b)
+
+    assert base == fork
+    assert seconds < 2.0
+
+
+# ---------------------------------------------------------------------------
+# Reading: 1,000 objects one after another
+# ---------------------------------------------------------------------------
+
+def test_reading_1000_objects(tmp_path: Path):
+    """zlib decompression, SHA-1 check and header parsing of 1,000 blobs of 8-32 KB."""
+    rng = random.Random(4)
+    assert main(["init", str(tmp_path)]) == 0
+    contents = [rng.randbytes(rng.randint(4096, 16384)).hex().encode() for _ in range(1_000)]
+    shas = [write_object(tmp_path, "blob", content) for content in contents]
+
+    def read_all() -> List[Tuple[str, bytes]]:
+        return [read_object(tmp_path, sha) for sha in shas]
+
+    objects, seconds = _timed(read_all)
+
+    assert objects == [("blob", content) for content in contents]
+    assert seconds < 2.0
