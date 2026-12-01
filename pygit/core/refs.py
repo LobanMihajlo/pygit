@@ -6,7 +6,7 @@ Handles HEAD resolution, name lookup and atomic ref updates via LockFile.
 import os
 from pathlib import Path
 import re
-from typing import Callable, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 from pygit.storage.fs import atomic_write, fsync_dir
 from pygit.storage.lockfile import LockFile
@@ -87,6 +87,32 @@ def read_ref(repo_root: Path, refname: str) -> Optional[str]:
     if sha is None:
         raise BrokenRefError(refname)
     return sha
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def list_refs(repo_root: Path) -> Dict[str, str]:
+    """
+    Every ref under .pygit/refs, as refname -> SHA ('refs/heads/main' -> sha), sorted.
+
+    Lock files are skipped: 'main.lock' is an update in progress, not a ref, and its
+    content may be half-written. A ref holding no SHA raises BrokenRefError, and a
+    directory that cannot be read raises its OSError (os.walk would skip it silently):
+    a caller that must see every ref, like gc, cannot safely do without one.
+    """
+    git_dir = repo_root / ".pygit"
+    refs: Dict[str, str] = {}
+    for root, _, files in os.walk(git_dir / "refs", onerror=_raise):
+        for name in files:
+            if name.endswith(".lock"):
+                continue
+            refname = (Path(root) / name).relative_to(git_dir).as_posix()
+            sha = read_ref(repo_root, refname)
+            if sha is not None:  # None: deleted since the directory was listed
+                refs[refname] = sha
+    return dict(sorted(refs.items()))
 
 
 def delete_ref(repo_root: Path, refname: str, may_delete: Callable[[str], None]) -> Optional[str]:
