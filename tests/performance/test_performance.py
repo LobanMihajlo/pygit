@@ -1,5 +1,6 @@
 """
-Performance tests (DD Section 6.5): the five scenarios, each against a time budget.
+Performance tests (DD Section 6.5): the five scenarios, plus building a large index,
+each against a time budget.
 
 These are deselected by default (pyproject.toml); run them with
     .venv/bin/python -m pytest -m performance
@@ -27,6 +28,7 @@ from pygit.algo.diff import apply_patch, compute_numstat, myers_diff
 from pygit.algo.graph import find_merge_base
 from pygit.algo.merge import merge3
 from pygit.cli import main
+from pygit.core.index import MODE_REGULAR, Index, IndexEntry
 from pygit.storage.objects import read_object, write_object
 
 pytestmark = pytest.mark.performance
@@ -76,6 +78,28 @@ def test_add_and_commit_of_2000_small_files(tmp_path: Path, monkeypatch: pytest.
     assert _git(repo, "--git-dir=.pygit", "rev-parse", "HEAD^{tree}").strip() == expected_tree
     assert add_seconds < 30.0  # mostly fsync: two per new object (DD 4.1)
     assert commit_seconds < 2.0
+
+
+# ---------------------------------------------------------------------------
+# Index: 50,000 entries added one by one (in memory, no I/O)
+# ---------------------------------------------------------------------------
+
+def test_index_add_of_50000_entries():
+    """
+    Each add must not scan the whole index for a file/directory clash: one by one,
+    that made adding n files O(n^2) (50,000 entries took minutes). Oracle: the paths
+    are distinct and never clash, so all 50,000 must be there, each once.
+    """
+    entries = [
+        IndexEntry.for_conflict(f"dir{i % 100:02}/sub{i % 7}/file{i:05}.txt", "0" * 40, MODE_REGULAR, stage=0)
+        for i in range(50_000)
+    ]
+    index = Index()
+
+    _, seconds = _timed(lambda: [index.add(e) for e in entries])
+
+    assert sorted(index.entries) == sorted(e.path for e in entries)
+    assert seconds < 2.0  # linear: about 0.2 s here
 
 
 # ---------------------------------------------------------------------------

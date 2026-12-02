@@ -162,6 +162,27 @@ class Index:
     def __init__(self) -> None:
         # The single source of truth.
         self._entries: Dict[Tuple[str, int], IndexEntry] = {}
+        # For each directory, how many entries (any stage) lie below it: 'a' and 'a/b'
+        # both count the entry 'a/b/c'. add() uses it to find a directory in the way
+        # without scanning every path. Kept in step by _put and _drop, the only code
+        # that changes _entries.
+        self._below: Dict[str, int] = {}
+
+    def _put(self, entry: IndexEntry) -> None:
+        key = (entry.path, entry.stage)
+        if key not in self._entries:
+            for directory in _parents(entry.path):
+                self._below[directory] = self._below.get(directory, 0) + 1
+        self._entries[key] = entry
+
+    def _drop(self, path: str, stage: int) -> None:
+        if self._entries.pop((path, stage), None) is None:
+            return
+        for directory in _parents(path):
+            if self._below[directory] == 1:
+                del self._below[directory]
+            else:
+                self._below[directory] -= 1
 
     @property
     def entries(self) -> Mapping[str, IndexEntry]:
@@ -194,23 +215,20 @@ class Index:
         - a stage 0 entry resolves a conflict: stages 1-3 of that path are dropped;
         - a stage 1-3 entry marks a conflict: the stage 0 entry of that path is dropped.
         """
-        paths = self.all_paths()
-        parts = entry.path.split("/")
-        for i in range(1, len(parts)):
-            parent = "/".join(parts[:i])
-            if parent in paths:
-                self.remove(parent)
-
-        prefix = entry.path + "/"
-        for existing in [p for p in paths if p.startswith(prefix)]:
-            self.remove(existing)
+        # Each check costs one lookup per path component, not a scan of the index.
+        for parent in _parents(entry.path):
+            self.remove(parent)  # a file where a directory of the new path must be
+        if entry.path in self._below:  # a directory where the new file must be (rare)
+            prefix = entry.path + "/"
+            for path in {p for (p, _) in self._entries if p.startswith(prefix)}:
+                self.remove(path)
 
         if entry.stage == 0:
             for stage in (1, 2, 3):
-                self._entries.pop((entry.path, stage), None)
+                self._drop(entry.path, stage)
         else:
-            self._entries.pop((entry.path, 0), None)
-        self._entries[(entry.path, entry.stage)] = entry
+            self._drop(entry.path, 0)
+        self._put(entry)
 
     def set_conflict(
         self,
@@ -234,11 +252,12 @@ class Index:
     def remove(self, path: str) -> None:
         """Remove a path completely (all stages)."""
         for stage in (0, 1, 2, 3):
-            self._entries.pop((path, stage), None)
+            self._drop(path, stage)
 
     def replace_with(self, other: "Index") -> None:
         """Make this index a copy of other (used when a whole new index is computed, e.g. checkout)."""
         self._entries = dict(other._entries)
+        self._below = dict(other._below)
 
     def get(self, path: str) -> Optional[IndexEntry]:
         """The merged (stage 0) entry of path, or None (also None while path is in conflict)."""
@@ -408,7 +427,7 @@ class Index:
                 flags=flags,
                 path=path,
             )
-            idx._entries[(entry.path, entry.stage)] = entry
+            idx._put(entry)
 
         _check_extensions(data, curr, payload_end)
         return idx
@@ -433,6 +452,12 @@ class Index:
         with LockFile(index_file(repo_dir)) as lock:
             lock.write(self.to_bytes())
             lock.commit()
+
+
+def _parents(path: str) -> List[str]:
+    """The directories above path: 'a/b/c' -> ['a', 'a/b']."""
+    parts = path.split("/")
+    return ["/".join(parts[:i]) for i in range(1, len(parts))]
 
 
 def _check_extensions(data: bytes, curr: int, payload_end: int) -> None:
