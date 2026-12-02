@@ -3,7 +3,7 @@ Git Index format version 2 parser and serializer (DD Section 3.4 & 3.5.3).
 Provides binary I/O, integrity validation, and LockFile integration.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import os
 from pathlib import Path
@@ -449,11 +449,22 @@ def update_index(repo_dir: Path, mutate: Callable[[Index], T]) -> T:
     read and our write: a concurrent command fails with LockExistsError instead of one
     update silently overwriting the other. If mutate raises, nothing is written and the
     lock is removed. Returns whatever mutate returns.
+
+    Racy entries carried over from the old index are smudged before the write (see
+    smudge_racy_entries). Entries that mutate created were just built from a fresh stat
+    and hash, so they cannot hide an older edit and are not re-checked (as in git).
     """
+    # worktree imports this module, so it is imported here, when the function runs.
+    from pygit.core.worktree import smudge_racy_entries
+
     with LockFile(index_file(repo_dir)) as lock:
         raw = lock.read_existing()
         index = Index() if raw is None else Index.from_bytes(raw)
+        old = {(e.path, e.stage): replace(e) for e in index.all_entries()}  # copies: mutate may edit
         result = mutate(index)
+        if raw is not None:
+            unchanged = [e for e in index.all_entries() if old.get((e.path, e.stage)) == e]
+            smudge_racy_entries(repo_dir, unchanged, index_file(repo_dir).stat().st_mtime_ns)
         lock.write(index.to_bytes())
         lock.commit()
     return result

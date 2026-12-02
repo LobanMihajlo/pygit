@@ -321,6 +321,21 @@ def test_is_modified_same_stat_edit_is_detected_when_racy(tmp_path: Path):
     assert is_modified(tmp_path, entry, index_mtime_ns=index_mtime) is True
 
 
+def test_is_modified_never_trusts_the_stat_of_a_smudged_entry(tmp_path: Path):
+    """
+    A smudged entry (size 0, content not empty) is always re-hashed: here the file was
+    emptied, so its size now matches the 0 and its mtime the entry's, yet it changed.
+    """
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"staged\n")
+    entry = _stage(tmp_path, "f.txt")
+    entry.file_size = 0  # what smudge_racy_entries does
+    st = os.lstat(f)
+    f.write_bytes(b"")
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert is_modified(tmp_path, entry, index_mtime_ns=_index_written_after(f)) is True
+
+
 def test_is_modified_racy_but_unchanged_is_clean(tmp_path: Path):
     """Racy entries are re-hashed, not automatically reported as modified."""
     f = tmp_path / "f.txt"

@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import stat
+import subprocess
 
 import pytest
 
@@ -527,3 +528,78 @@ def test_update_index_reads_the_index_only_after_taking_the_lock(tmp_path: Path,
     monkeypatch.setattr(index_module, "LockFile", OtherUpdateLandsFirst)
     update_index(tmp_path, lambda index: index.add(_file_entry("c.txt")))
     assert sorted(Index.read_from(tmp_path).entries) == ["a.txt", "b.txt", "c.txt"]
+
+
+# ---------------------------------------------------------------------------
+# Racy git: an edit made in the same timestamp tick as the index write keeps the file's
+# size and mtime, so only the "entry mtime >= index mtime" rule reveals it. Rewriting the
+# index makes its mtime newer; the entry must then be smudged (size 0) or the edit is
+# hidden for good. Native git, reading pygit's index, is the oracle: it trusts the
+# stored stat exactly like pygit, so it sees the edit only if the index is honest.
+# ---------------------------------------------------------------------------
+
+_TICK_NS = 1_700_000_000 * 10**9  # one fixed timestamp stands for "the same tick"
+
+
+def _add_in_one_tick(repo: Path, content: bytes) -> None:
+    """add f.txt so that the file, its index entry and the index share one mtime."""
+    f = repo / "f.txt"
+    f.write_bytes(content)
+    os.utime(f, ns=(_TICK_NS, _TICK_NS))
+    assert main(["add", "f.txt"]) == 0
+    os.utime(repo / ".pygit" / "index", ns=(_TICK_NS, _TICK_NS))
+
+
+def _edit_in_the_same_tick(repo: Path, content: bytes) -> None:
+    f = repo / "f.txt"
+    assert len(content) == f.stat().st_size
+    f.write_bytes(content)
+    os.utime(f, ns=(_TICK_NS, _TICK_NS))
+
+
+def _git_unstaged(repo: Path) -> str:
+    git = ["git", "--git-dir", str(repo / ".pygit"), "--work-tree", str(repo)]
+    return subprocess.run(git + ["diff", "--name-only"], capture_output=True, text=True, check=True).stdout
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [["add", "g.txt"], ["checkout", "-b", "other"]],
+    ids=["add_of_another_file", "checkout_new_branch"],
+)
+def test_racy_edit_stays_visible_after_the_index_is_rewritten(
+    repo_with_commit: tuple[Path, str], capsysbinary, rewrite: list[str]
+):
+    repo, _ = repo_with_commit
+    _add_in_one_tick(repo, b"staged\n")
+    _edit_in_the_same_tick(repo, b"edited\n")
+    (repo / "g.txt").write_bytes(b"g\n")
+
+    assert main(rewrite) == 0
+
+    assert _git_unstaged(repo) == "f.txt\n"
+    capsysbinary.readouterr()
+    assert main(["diff"]) == 0
+    assert capsysbinary.readouterr().out == (
+        b"diff --git a/f.txt b/f.txt\n"
+        b"index 19d9cc8..7663aa7 100644\n"
+        b"--- a/f.txt\n"
+        b"+++ b/f.txt\n"
+        b"@@ -1 +1 @@\n"
+        b"-staged\n"
+        b"+edited\n"
+    )
+    assert Index.read_from(repo).entries["f.txt"].file_size == 0  # git's smudge marker
+
+
+def test_racy_but_unchanged_entry_keeps_its_size(repo_with_commit: tuple[Path, str]):
+    """Only a changed file is smudged: an unchanged one keeps its stat, so it is not
+    re-hashed by every later command."""
+    repo, _ = repo_with_commit
+    _add_in_one_tick(repo, b"staged\n")
+    (repo / "g.txt").write_bytes(b"g\n")
+
+    assert main(["add", "g.txt"]) == 0
+
+    assert Index.read_from(repo).entries["f.txt"].file_size == len(b"staged\n")
+    assert _git_unstaged(repo) == ""

@@ -209,10 +209,13 @@ def is_modified(
     # recorded, the content is assumed unchanged and is not re-hashed. This is unsafe
     # for "racy" entries: a file modified in the same timestamp tick in which the index
     # was written can keep an identical stat, so such files are always re-hashed.
+    # Size 0 is never trusted either: it is how an entry is marked "re-hash me" when the
+    # index is rewritten (smudge_racy_entries), and an empty file costs nothing to hash.
     if entry.mode != MODE_SYMLINK:
         is_racy = index_mtime_ns is not None and stat_res.st_mtime_ns >= index_mtime_ns
         if (
             not is_racy
+            and entry.file_size != 0
             and stat_res.st_size == entry.file_size
             and (int(stat_res.st_mtime) & 0xFFFFFFFF) == entry.mtime_s
             and stat_res.st_mtime_ns % 1_000_000_000 == entry.mtime_ns
@@ -227,6 +230,28 @@ def is_modified(
 
     disk_sha, _ = hash_object("blob", content)
     return disk_mode != entry.mode or disk_sha != entry.sha1
+
+
+def smudge_racy_entries(repo_root: Path, entries: List[IndexEntry], old_index_mtime_ns: int) -> None:
+    """
+    Before the index is rewritten: set the size of every racy entry whose file has
+    changed to 0 (git's "smudging"), so that the change stays visible.
+
+    A racy entry was recorded in the same timestamp tick in which the old index was
+    written (entry mtime >= index mtime). Readers re-hash such entries, so an edit made
+    in that tick is still noticed while the old index exists. Once the index is
+    rewritten, its mtime is newer and the entry looks trustworthy again: an edit that
+    kept the size and mtime would be hidden for good. Size 0 makes is_modified re-hash
+    the file instead. Only entries whose content really changed are smudged.
+    """
+    old_s, old_ns = (old_index_mtime_ns // 1_000_000_000) & 0xFFFFFFFF, old_index_mtime_ns % 1_000_000_000
+    for entry in entries:
+        if entry.stage != 0 or entry.mode == MODE_SYMLINK or entry.file_size == 0:
+            continue
+        if (entry.mtime_s, entry.mtime_ns) >= (old_s, old_ns) and is_modified(
+            repo_root, entry, index_mtime_ns=old_index_mtime_ns
+        ):
+            entry.file_size = 0
 
 
 def materialize_entry(
