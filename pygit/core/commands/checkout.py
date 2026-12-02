@@ -11,6 +11,7 @@ from pygit.core.branch import BranchCreationError
 from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, NotACommitError, checkout
 from pygit.core.commands.base import BaseCommand
 from pygit.core.refs import RefError
+from pygit.core.index import IndexCorruptError
 from pygit.core.worktree import find_repo_root
 from pygit.storage.objects import ObjectError
 
@@ -86,7 +87,7 @@ class CheckoutCommand(BaseCommand):
         except (CheckoutConflictError, RefError) as e:
             print(str(e), file=sys.stderr)
             return 1
-        except ObjectError as e:  # the target's trees or blobs cannot be read
+        except (ObjectError, IndexCorruptError) as e:  # the target's objects or the index cannot be read
             print(f"fatal: {e}", file=sys.stderr)
             return 128
         except Exception as e:

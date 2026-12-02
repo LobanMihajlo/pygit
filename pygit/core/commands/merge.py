@@ -23,6 +23,7 @@ from pygit.core.merge import (
 )
 from pygit.core.identity import IdentityError
 from pygit.core.refs import ConcurrencyError, RefError
+from pygit.core.index import IndexCorruptError
 from pygit.core.worktree import BeyondSymlinkError, find_repo_root
 from pygit.storage.lockfile import LockError
 from pygit.storage.objects import ObjectError
@@ -93,6 +94,9 @@ class MergeCommand(BaseCommand):
             except AbortBlockedError as e:
                 print(str(e), file=sys.stderr)  # git's text carries its own error:/fatal: lines
                 return 128
+            except IndexCorruptError as e:
+                print(f"fatal: {e}", file=sys.stderr)
+                return 128
             except Exception as e:
                 print(f"fatal: {e}", file=sys.stderr)
                 return 1
@@ -117,7 +121,7 @@ class MergeCommand(BaseCommand):
         except MultipleMergeBasesError:
             print("fatal: multiple merge bases found", file=sys.stderr)
             return 1
-        except (HistoryError, ObjectError) as e:  # history cannot be read: no merge base to trust
+        except (HistoryError, ObjectError, IndexCorruptError) as e:  # history or index cannot be read
             print(f"fatal: {e}", file=sys.stderr)
             return 128
         except IdentityError as e:

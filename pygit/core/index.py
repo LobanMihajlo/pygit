@@ -410,6 +410,7 @@ class Index:
             )
             idx._entries[(entry.path, entry.stage)] = entry
 
+        _check_extensions(data, curr, payload_end)
         return idx
 
     @classmethod
@@ -432,6 +433,31 @@ class Index:
         with LockFile(index_file(repo_dir)) as lock:
             lock.write(self.to_bytes())
             lock.commit()
+
+
+def _check_extensions(data: bytes, curr: int, payload_end: int) -> None:
+    """
+    Walk the extensions between the last entry and the trailer: each is a 4-byte
+    signature, a 4-byte big-endian size and that many bytes. pygit writes none (DD 1.1).
+    - An optional extension (signature starting with 'A'-'Z', e.g. TREE, the cached
+      trees) only speeds git up and can be rebuilt: skipped, and not written back.
+    - A required one (lowercase first letter) changes what the entries mean, e.g.
+      'link' (split index: the entries are only changes to a shared index) or 'sdir'
+      (sparse index: an entry can stand for a whole directory). Reading the entries
+      without it would give the wrong files, so the index is refused, as git refuses a
+      required extension it does not know.
+    Anything that is not a whole extension is corruption.
+    """
+    while curr < payload_end:
+        if payload_end - curr < 8:
+            raise IndexCorruptError(f"Index corrupted: {payload_end - curr} stray bytes after the entries")
+        signature = data[curr : curr + 4]
+        (size,) = struct.unpack(">I", data[curr + 4 : curr + 8])
+        if not b"A" <= signature[:1] <= b"Z":
+            raise IndexCorruptError(f"Index uses the {signature!r} extension, which pygit does not support")
+        if curr + 8 + size > payload_end:
+            raise IndexCorruptError(f"Index corrupted: extension {signature!r} runs past the end of the index")
+        curr += 8 + size
 
 
 def index_file(repo_dir: Path) -> Path:

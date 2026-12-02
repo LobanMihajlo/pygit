@@ -8,6 +8,7 @@ import sys
 from typing import List, Optional
 
 from pygit.core.commands import COMMANDS
+from pygit.core.index import IndexCorruptError
 from pygit.core.worktree import WorktreeError
 
 
@@ -56,6 +57,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except KeyboardInterrupt:
         sys.stderr.write("\nOperation aborted by user\n")
         return 130
+    except IndexCorruptError as exc:  # git cannot use such an index either: fatal, exit 128
+        sys.stderr.write(f"fatal: {exc}\n")
+        return 128
     except NotImplementedError as exc:
         sys.stderr.write(f"pygit: {exc}\n")
         return 1

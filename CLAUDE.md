@@ -109,5 +109,9 @@ reads it via `git --git-dir=.pygit`.
   HEAD afterwards (the DD 4.4 order: files, index, HEAD), as git does. A `commit` running in
   that gap reads the new index with the old HEAD and commits the target's tree onto the old
   branch. Closing it would mean moving HEAD while index.lock is held.
+- `checkout --force` with an unreadable index (bad checksum, unsafe path, unsupported
+  extension) refuses with exit 128. git rebuilds the index from the target and switches,
+  so `checkout -f` is git's way out of a corrupt index; pygit has none besides deleting
+  `.pygit/index` by hand.
 - The syscall fault injector does not hook os.symlink/os.unlink/os.rmdir, so symlink creation and
   deletions are never failure points (covered by targeted crash tests where it matters).

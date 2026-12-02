@@ -435,7 +435,7 @@ def test_checkout_with_an_unsafe_index_path_deletes_nothing_outside(repo: Path, 
     index_path.write_bytes(_index_bytes(_entry_record("../victim.txt")))
     capsys.readouterr()
     try:
-        assert main(["checkout", "-f", "other"]) == 1
+        assert main(["checkout", "-f", "other"]) == 128  # an unusable index is fatal
         assert capsys.readouterr().err == "fatal: Index entry has an unsafe path '../victim.txt'\n"
         assert victim.read_text() == "keep me\n"
     finally:
@@ -603,3 +603,49 @@ def test_racy_but_unchanged_entry_keeps_its_size(repo_with_commit: tuple[Path, s
 
     assert Index.read_from(repo).entries["f.txt"].file_size == len(b"staged\n")
     assert _git_unstaged(repo) == ""
+
+
+# ---------------------------------------------------------------------------
+# Extensions: <4-byte signature><4-byte size><data> after the entries, before the
+# trailer. Optional ones (A-Z first) are skipped; required ones are refused.
+# ---------------------------------------------------------------------------
+
+def _with_tail(tail: bytes) -> bytes:
+    """A one-entry index with `tail` between the entries and the trailer, checksummed."""
+    idx = Index()
+    idx.add(_file_entry("f"))
+    body = idx.to_bytes()[:-20] + tail
+    return body + hashlib.sha1(body).digest()
+
+
+def _extension(signature: bytes, payload: bytes) -> bytes:
+    return signature + len(payload).to_bytes(4, "big") + payload
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [_extension(b"TREE", b"\x00" * 10), _extension(b"ABCD", b""), _extension(b"TREE", b"x") + _extension(b"REUC", b"yz")],
+    ids=["tree", "unknown_optional", "two_optional"],
+)
+def test_index_skips_optional_extensions(tail: bytes):
+    assert list(Index.from_bytes(_with_tail(tail)).entries) == ["f"]
+
+
+@pytest.mark.parametrize("signature", [b"link", b"sdir", b"abcd"], ids=["split_index", "sparse_index", "unknown"])
+def test_index_refuses_a_required_extension(signature: bytes):
+    """link and sdir change what the entries mean; pygit implements neither."""
+    with pytest.raises(IndexCorruptError, match=f"^Index uses the {signature!r} extension, which pygit does not support$"):
+        Index.from_bytes(_with_tail(_extension(signature, b"\x00" * 20)))
+
+
+@pytest.mark.parametrize(
+    "tail, message",
+    [
+        (b"\x01\x02\x03", "^Index corrupted: 3 stray bytes after the entries$"),
+        (b"ABCD" + (1000).to_bytes(4, "big") + b"x", r"^Index corrupted: extension b'ABCD' runs past the end of the index$"),
+    ],
+    ids=["stray_bytes", "size_past_the_end"],
+)
+def test_index_refuses_bytes_that_are_not_a_whole_extension(tail: bytes, message: str):
+    with pytest.raises(IndexCorruptError, match=message):
+        Index.from_bytes(_with_tail(tail))

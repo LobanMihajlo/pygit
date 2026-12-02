@@ -3,12 +3,18 @@ Cross-validation tests between PyGit Index v2 and native Git (DD Section 3.5.2, 
 Verifies that native 'git ls-files --stage' reads PyGit index files without errors.
 """
 
+import hashlib
 from pathlib import Path
+import shutil
 import subprocess
+
+import pytest
+
+from pygit.cli import main
 
 
 from pygit.core.index import Index, IndexEntry
-from pygit.storage.objects import write_object
+from pygit.storage.objects import hash_object, write_object
 
 
 def test_native_git_ls_files_stage_reads_pygit_index(repo: Path):
@@ -215,3 +221,74 @@ def test_pygit_reads_index_written_by_native_git_during_a_conflict(tmp_path: Pat
     assert pygit_listing == git("ls-files", "--stage")
     assert parsed.unmerged_paths() == ["c.txt"]
     assert set(parsed.entries) == {"ok.txt"}
+
+
+# ---------------------------------------------------------------------------
+# Indexes written by git with extensions. pygit skips optional ones (git's TREE cache)
+# and refuses required ones it does not implement (git's split index, 'link').
+# ---------------------------------------------------------------------------
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=repo, capture_output=True, check=True)
+
+
+def test_pygit_reads_and_rewrites_an_index_with_git_tree_cache(compat_repo: Path, git_listing):
+    (compat_repo / "a.txt").write_text("a\n")
+    (compat_repo / "d").mkdir()
+    (compat_repo / "d" / "b.txt").write_text("b\n")
+    _git(compat_repo, "add", "a.txt", "d")
+    _git(compat_repo, "write-tree")  # stores the TREE extension in the index
+    assert b"TREE" in (compat_repo / ".pygit" / "index").read_bytes()
+    listing = git_listing.staged(compat_repo)
+
+    pygit_listing = [f"{e.mode:o} {e.sha1}\t{p}" for p, e in Index.read_from(compat_repo).entries.items()]
+    assert sorted(pygit_listing) == sorted(listing)
+    (compat_repo / "c.txt").write_text("c\n")
+    assert main(["add", "c.txt"]) == 0
+    assert sorted(git_listing.staged(compat_repo)) == sorted([*listing, f"100644 {_blob('c\n')}\tc.txt"])
+
+
+def _blob(text: str) -> str:
+    return hash_object("blob", text.encode())[0]
+
+
+def test_pygit_refuses_a_split_index_written_by_git(compat_repo: Path):
+    """A split index holds only changes to a shared index file; read alone, files would be missing."""
+    (compat_repo / "a.txt").write_text("a\n")
+    _git(compat_repo, "add", "a.txt")
+    _git(compat_repo, "update-index", "--split-index")
+    index_before = (compat_repo / ".pygit" / "index").read_bytes()
+    assert b"link" in index_before
+
+    assert main(["add", "a.txt"]) == 128
+    assert (compat_repo / ".pygit" / "index").read_bytes() == index_before
+
+
+def _with_unknown_required_extension(index_path: Path) -> None:
+    """Append an extension git does not know either ('abcd'): git refuses it too."""
+    raw = Index.from_bytes(index_path.read_bytes()).to_bytes()[:-20]
+    body = raw + b"abcd" + (3).to_bytes(4, "big") + b"xyz"
+    index_path.write_bytes(body + hashlib.sha1(body).digest())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["add", "f.txt"], ["commit", "-m", "x"], ["diff"], ["diff", "--cached"], ["checkout", "feat"], ["merge", "feat"], ["gc"]],
+    ids=lambda args: "_".join(args[:2]).replace("-", ""),
+)
+def test_every_command_refuses_an_unusable_index_like_git(tmp_path: Path, repo: Path, args: list[str]):
+    (repo / "f.txt").write_text("f\n")
+    assert main(["add", "f.txt"]) == 0
+    assert main(["commit", "-m", "c", "--author", "A <a@example.com>", "--date", "1700000000 +0000"]) == 0
+    assert main(["branch", "feat"]) == 0
+    index = repo / ".pygit" / "index"
+    usable = index.read_bytes()
+    _with_unknown_required_extension(index)
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+    (git_copy / ".pygit").rename(git_copy / ".git")
+
+    git = subprocess.run(["git", *args], cwd=git_copy, capture_output=True)
+    code = main(args)
+    index.write_bytes(usable)  # git fsck (run on every test repo) cannot read it either
+    assert code == git.returncode == 128
