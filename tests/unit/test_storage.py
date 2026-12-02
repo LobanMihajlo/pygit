@@ -3,6 +3,7 @@ Unit tests for storage utilities, object store, and repository initialization.
 """
 
 import hashlib
+import re
 import shutil
 import tempfile
 import time
@@ -15,6 +16,7 @@ from pygit.cli import main
 import errno
 import os
 import stat
+import subprocess
 
 from pygit.storage.fs import atomic_write, remove_empty_parents, write_file
 from pygit.storage.objects import (
@@ -116,8 +118,28 @@ def test_write_object_refreshes_the_mtime_of_an_existing_object(temp_repo):
 def test_read_object_not_found(temp_repo):
     (temp_repo / ".pygit" / "objects").mkdir(parents=True)
     non_existent_sha = "0" * 40
-    with pytest.raises(ObjectNotFoundError):
+    path = get_object_path(temp_repo, non_existent_sha)
+    with pytest.raises(ObjectNotFoundError, match=f"^Object {non_existent_sha} not found at {path}$"):
         read_object(temp_repo, non_existent_sha)
+
+
+def test_read_object_reads_a_large_object_written_by_git(tmp_path: Path):
+    """
+    read_object reads the file in 64 KB chunks; an object that compresses to several
+    chunks must come back whole. Written by git, so the reader is checked against
+    an independent writer.
+    """
+    # 200 KB of hash output: incompressible, so the object file is ~200 KB (4 reads)
+    content = b"".join(hashlib.sha256(i.to_bytes(4, "big")).digest() for i in range(6400))
+    git_dir = tmp_path / ".pygit"
+    subprocess.run(["git", "init", "-q", "--bare", str(git_dir)], check=True)
+    sha1 = subprocess.run(
+        ["git", "--git-dir", str(git_dir), "hash-object", "-w", "--stdin"],
+        input=content, capture_output=True, check=True,
+    ).stdout.decode().strip()
+    assert get_object_path(tmp_path, sha1).stat().st_size > 3 * 65536
+
+    assert read_object(tmp_path, sha1) == ("blob", content)
 
 
 def test_read_corrupt_object_checksum_mismatch(temp_repo):
@@ -284,12 +306,18 @@ def _store_raw(repo: Path, payload: bytes) -> str:
     pytest.param(b"blob +3\x00abc", id="signed_size"),
     pytest.param(b"blob  3\x00abc", id="two_spaces"),
     pytest.param(b"blob 3", id="no_null_byte"),
-    pytest.param(b"blob 4\x00abc", id="size_mismatch"),
 ])
 def test_read_object_refuses_a_bad_header(temp_repo: Path, payload: bytes):
     sha1 = _store_raw(temp_repo, payload)
 
-    with pytest.raises(CorruptObjectError):
+    with pytest.raises(CorruptObjectError, match="^" + re.escape(f"Corrupt header in object {sha1}: {payload!r}") + "$"):
+        read_object(temp_repo, sha1)
+
+
+def test_read_object_refuses_a_size_that_does_not_match_the_content(temp_repo: Path):
+    sha1 = _store_raw(temp_repo, b"blob 4\x00abc")
+
+    with pytest.raises(CorruptObjectError, match=f"^Object {sha1} size mismatch: header specifies 4 bytes, got 3$"):
         read_object(temp_repo, sha1)
 
 
