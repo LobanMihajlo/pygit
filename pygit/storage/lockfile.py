@@ -97,8 +97,11 @@ class LockFile:
             self.fd = None
 
         os.replace(str(self.lock_path), str(self.target))
-        fsync_dir(self.target.parent)
+        # The rename is the commit point: the new content is in place and our lock file
+        # is gone. Mark it before fsync_dir, which can still fail: otherwise __exit__ would
+        # "roll back" by deleting <target>.lock, which by then may be another process's lock.
         self.is_committed = True
+        fsync_dir(self.target.parent)
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         """

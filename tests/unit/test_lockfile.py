@@ -116,6 +116,66 @@ def test_lockfile_illegal_operations_after_commit(temp_dir: Path):
             lock.commit()
 
 
+@pytest.mark.parametrize(
+    "call",
+    [lambda lock: lock.write(b"data"), lambda lock: lock.commit()],
+    ids=["write", "commit"],
+)
+def test_lockfile_refuses_write_and_commit_before_the_lock_is_taken(temp_dir: Path, call):
+    """Used outside `with`, the lock is not held: a LockError, never a write to fd None."""
+    lock = LockFile(temp_dir / "index")
+    with pytest.raises(LockError, match="^Cannot (write to|commit) lockfile for "):
+        call(lock)
+    assert not lock.lock_path.exists()
+
+
+def test_lockfile_failing_dir_fsync_after_commit_keeps_another_process_lock(
+    temp_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """
+    Once the lock file is renamed onto the target, it no longer exists: another process
+    can take a new lock right away. If the directory fsync then fails, the error must
+    propagate, but leaving the `with` must not delete that other process's lock.
+    """
+    target = temp_dir / "index"
+
+    def other_process_locks_then_fsync_fails(dir_path: Path) -> None:
+        (temp_dir / "index.lock").write_bytes(b"other process\n")
+        raise OSError(5, "simulated EIO from fsync")
+
+    monkeypatch.setattr("pygit.storage.lockfile.fsync_dir", other_process_locks_then_fsync_fails)
+    with pytest.raises(OSError, match="simulated EIO"):
+        with LockFile(target) as lock:
+            lock.write(b"new state\n")
+            lock.commit()
+
+    assert target.read_bytes() == b"new state\n"
+    assert (temp_dir / "index.lock").read_bytes() == b"other process\n"
+
+
+def test_lockfile_target_gets_mode_0644(temp_dir: Path):
+    """State files are plain rw-r--r-- files, never executable (with the usual umask 022)."""
+    target = temp_dir / "HEAD"
+    old_umask = os.umask(0o022)
+    try:
+        with LockFile(target) as lock:
+            lock.write(b"ref: refs/heads/main\n")
+            lock.commit()
+    finally:
+        os.umask(old_umask)
+    assert target.stat().st_mode & 0o777 == 0o644
+
+
+def test_lockfile_read_existing_returns_a_file_larger_than_one_read(temp_dir: Path):
+    """read_existing reads in 4 KB chunks; a larger file comes back whole and in order."""
+    target = temp_dir / "index"
+    content = b"".join(b"%06d\n" % i for i in range(3000))  # 21,000 bytes: six chunks
+    target.write_bytes(content)
+
+    with LockFile(target) as lock:
+        assert lock.read_existing() == content
+
+
 def test_lockfile_creates_nested_parent_directories(temp_dir: Path):
     target = temp_dir / "deep" / "nested" / "dir" / "file.txt"
 
