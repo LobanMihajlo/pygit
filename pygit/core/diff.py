@@ -29,7 +29,7 @@ from pygit.core.commit import parse_commit
 from pygit.core.index import Index
 from pygit.core.refs import BrokenRefError, get_head, resolve_ref
 from pygit.core.tree import flatten_tree
-from pygit.core.worktree import is_modified, read_worktree_blob, to_repo_path
+from pygit.core.worktree import is_modified, read_worktree_blob, symlinked_parent, to_repo_path
 from pygit.storage.objects import ObjectError, hash_object, read_object
 
 # A path's version on one side of a diff: (git mode, blob SHA). None = absent.
@@ -119,10 +119,10 @@ def _read_blob(repo_root: Path, sha: str) -> bytes:
 
 def _worktree_version(repo_root: Path, path: str) -> Tuple[Optional[Version], bytes]:
     """The version of `path` on disk and its content. A directory (or nothing) at the
-    path is absent, as in git; a file that exists but cannot be read is an error, not
+    path, or a path beyond a symlink, is absent, as in git; a file that exists but cannot be read is an error, not
     "unchanged"."""
     disk_path = repo_root / path
-    if not (disk_path.is_file() or disk_path.is_symlink()):
+    if symlinked_parent(repo_root, path) is not None or not (disk_path.is_file() or disk_path.is_symlink()):
         return None, b""
     try:
         mode, content = read_worktree_blob(disk_path)

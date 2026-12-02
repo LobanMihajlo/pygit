@@ -6,6 +6,7 @@ staged using 'pygit add' (git fsck --strict runs on every test repo at teardown)
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 
@@ -97,3 +98,37 @@ def test_native_git_ls_files_stage_matches_pygit_add(repo: Path):
     ]
 
     assert lines == expected_entries
+
+
+# ---------------------------------------------------------------------------
+# A tracked d/x whose directory d was replaced by a symlink to a directory outside the
+# repository: d/x is "beyond a symbolic link". git never follows a worktree symlink to
+# reach a tracked path, so nothing outside the repository may be staged. The same
+# command runs with git on a copy; exit code and index must match.
+# ---------------------------------------------------------------------------
+
+def _dir_replaced_by_symlink(repo: Path) -> None:
+    (repo / "d").mkdir()
+    (repo / "d" / "x").write_bytes(b"in the repo\n")
+    assert main(["add", "d"]) == 0
+    outside = repo.parent / "outside"
+    outside.mkdir()
+    (outside / "x").write_bytes(b"outside the repo\n")
+    (repo / "d" / "x").unlink()
+    (repo / "d").rmdir()
+    os.symlink(outside, repo / "d")
+
+
+@pytest.mark.parametrize("pathspec", ["d/x", "d", "."])
+def test_add_of_a_path_beyond_a_symlink_matches_git(repo: Path, git_listing, pathspec: str):
+    _dir_replaced_by_symlink(repo)
+    with_git = repo.parent / "with_git"
+    shutil.copytree(repo, with_git, symlinks=True)
+    (with_git / ".pygit").rename(with_git / ".git")  # git's `add .` skips only .git
+
+    code = main(["add", pathspec])
+    git = subprocess.run(["git", "add", pathspec], cwd=with_git, capture_output=True)
+    (with_git / ".git").rename(with_git / ".pygit")
+
+    assert code == git.returncode
+    assert git_listing.staged(repo) == git_listing.staged(with_git)

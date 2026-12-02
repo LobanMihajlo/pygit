@@ -617,3 +617,29 @@ def test_checkout_reports_what_it_did(repo: Path, capsys: pytest.CaptureFixture,
 
     assert main([a.format(sha=sha) for a in argv]) == 0
     assert capsys.readouterr().err == expected(sha)
+
+
+@pytest.mark.parametrize("command", [["checkout", "feat"], ["merge", "feat"]], ids=["checkout", "fast_forward"])
+def test_switch_refuses_to_replace_an_untracked_symlink_over_a_tracked_dir(repo: Path, command: list[str]):
+    """
+    d/x is tracked, but d was replaced by a dangling symlink; the target changes d/x.
+    Writing it means deleting the link, which is untracked data, so pygit refuses.
+    (git deletes the link silently here: an intentional divergence, see CLAUDE.md.)
+    """
+    commit = ["commit", "--author", "A <a@example.com>", "--date", "1700000000 +0000", "-m"]
+    (repo / "d").mkdir()
+    (repo / "d" / "x").write_bytes(b"1\n")
+    assert main(["add", "d"]) == 0 and main([*commit, "base"]) == 0
+    assert main(["checkout", "-b", "feat"]) == 0
+    (repo / "d" / "x").write_bytes(b"2\n")
+    assert main(["add", "d"]) == 0 and main([*commit, "feat"]) == 0
+    assert main(["checkout", "main"]) == 0
+    _, main_sha = get_head(repo)
+    (repo / "d" / "x").unlink()
+    (repo / "d").rmdir()
+    os.symlink("nowhere", repo / "d")
+
+    assert main(command) == 1
+
+    assert os.readlink(repo / "d") == "nowhere"
+    assert get_head(repo) == ("main", main_sha)

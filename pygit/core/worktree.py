@@ -5,6 +5,7 @@ Worktree traversal, repository root discovery, and path normalization (DD Sectio
 import os
 from pathlib import Path
 import shutil
+import stat
 from typing import List, Optional, Set, Tuple
 
 from pygit.core.index import MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, IndexEntry, git_mode_from_stat
@@ -15,6 +16,10 @@ from pygit.storage.objects import hash_object
 class WorktreeError(Exception):
     """Raised when repository root cannot be found or path is invalid."""
     pass
+
+
+class BeyondSymlinkError(WorktreeError):
+    """A command needs a path whose parent directory is a symlink on disk (see symlinked_parent)."""
 
 
 class OutsideRepositoryError(WorktreeError):
@@ -57,6 +62,28 @@ def find_repo_root(start_dir: Optional[Path] = None) -> Path:
         current = parent
 
 
+def symlinked_parent(repo_root: Path, rel_path: str) -> Optional[str]:
+    """
+    The first parent directory of rel_path that is a symlink on disk, if any: rel_path
+    is then "beyond a symbolic link". In git a symlink is itself a tracked file (its
+    target is the blob), so git never follows one to reach another tracked path: such
+    a path is absent from the worktree, and reading or writing it through the link
+    could touch files outside the repository. Each parent is lstat'ed, never followed.
+    """
+    parts = rel_path.split("/")
+    for i in range(1, len(parts)):
+        parent = "/".join(parts[:i])
+        try:
+            mode = os.lstat(Path(repo_root) / parent).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return None  # the path does not exist on disk at all
+        if stat.S_ISLNK(mode):
+            return parent
+        if not stat.S_ISDIR(mode):
+            return None  # a file where a directory should be: nothing beyond it
+    return None
+
+
 def is_ignored_directory(name: str) -> bool:
     """Check if directory name matches internal VCS directories to ignore."""
     return name in {".pygit", ".git"}
@@ -89,6 +116,8 @@ def scan_worktree_paths(
         # Do not allow staging internal .pygit or .git files
         if any(is_ignored_directory(p) for p in rel_posix.split("/")):
             continue
+        if symlinked_parent(repo_root, rel_posix) is not None:
+            raise BeyondSymlinkError(f"fatal: pathspec '{target_str}' is beyond a symbolic link")
 
         if abs_target.is_symlink() or abs_target.is_file():
             files_to_stage.append(abs_target)
@@ -120,11 +149,14 @@ def scan_worktree_paths(
                     if file_path.is_symlink() or file_path.is_file():
                         files_to_stage.append(file_path)
 
-            # Check for deleted tracked files under this directory
+            # Check for deleted tracked files under this directory; a file beyond a
+            # symlink is not in the worktree either (git stages the link and the deletion)
             for tracked_path in tracked:
                 if tracked_path.startswith(prefix):
                     target_file = repo_root / tracked_path
-                    if not (target_file.is_file() or target_file.is_symlink()):
+                    if symlinked_parent(repo_root, tracked_path) is not None or not (
+                        target_file.is_file() or target_file.is_symlink()
+                    ):
                         paths_to_remove.append(tracked_path)
         else:
             # Target does not exist on disk
@@ -194,6 +226,8 @@ def is_modified(
     and applies Git's racy-entry rule by hashing disk content.
     """
     disk_path = Path(repo_root) / entry.path
+    if symlinked_parent(repo_root, entry.path) is not None:
+        return True  # beyond a symlink: deleted from the worktree, as git sees it
     if not (disk_path.is_file() or disk_path.is_symlink()):
         return True
 
@@ -305,6 +339,8 @@ def remove_worktree_path(repo_root: Path, rel_path: str) -> bool:
     """
     file_path = Path(repo_root) / rel_path
     removed = False
+    if symlinked_parent(repo_root, rel_path) is not None:
+        return False  # not in the worktree; deleting through the link would hit its target
     if file_path.is_symlink() or file_path.is_file():
         file_path.unlink()
         removed = True

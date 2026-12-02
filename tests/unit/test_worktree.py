@@ -19,6 +19,7 @@ from pygit.core.worktree import (
     materialize_entry,
     read_worktree_blob,
     remove_worktree_path,
+    symlinked_parent,
 )
 from pygit.storage.objects import hash_object, read_object
 
@@ -370,3 +371,65 @@ def test_find_repo_root_outside_repo_raises(tmp_path: Path, monkeypatch: pytest.
 
     with pytest.raises(WorktreeError, match="not a pygit repository"):
         find_repo_root()
+
+
+# ---------------------------------------------------------------------------
+# Paths beyond a symlink: a parent directory of a tracked path is a symlink on disk.
+# ---------------------------------------------------------------------------
+
+def _outside_dir_with_x(tmp_path: Path, content: bytes) -> Path:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x").write_bytes(content)
+    return outside
+
+
+@pytest.mark.parametrize(
+    "layout, path, expected",
+    [
+        ({"d": "link"}, "d/x", "d"),
+        ({"a": "dir", "a/d": "link"}, "a/d/x", "a/d"),
+        ({"d": "link"}, "d/e/x", "d"),
+        ({"d": "dir"}, "d/x", None),
+        ({"d": "link"}, "d", None),  # the link itself is a tracked path, not beyond one
+        ({}, "d/x", None),  # nothing on disk
+        ({"d": "file"}, "d/x", None),  # a file where a directory should be
+    ],
+    ids=["parent", "nested_parent", "grandparent", "real_dir", "the_link_itself", "missing", "file_parent"],
+)
+def test_symlinked_parent(tmp_path: Path, layout: dict, path: str, expected):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = _outside_dir_with_x(tmp_path, b"x\n")
+    for name, kind in layout.items():
+        if kind == "dir":
+            (repo / name).mkdir()
+        elif kind == "file":
+            (repo / name).write_bytes(b"f\n")
+        else:
+            os.symlink(outside, repo / name)
+    assert symlinked_parent(repo, path) == expected
+
+
+def test_is_modified_path_beyond_a_symlink_is_deleted_even_with_the_same_content(tmp_path: Path):
+    """d/x reached through the link has the staged content, but it is not in the worktree."""
+    repo = tmp_path / "repo"
+    (repo / "d").mkdir(parents=True)
+    (repo / "d" / "x").write_bytes(b"same\n")
+    entry = _stage(repo, "d/x")
+    (repo / "d" / "x").unlink()
+    (repo / "d").rmdir()
+    os.symlink(_outside_dir_with_x(tmp_path, b"same\n"), repo / "d")
+
+    assert is_modified(repo, entry) is True
+
+
+def test_remove_worktree_path_never_deletes_through_a_symlink(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = _outside_dir_with_x(tmp_path, b"outside\n")
+    os.symlink(outside, repo / "d")
+
+    assert remove_worktree_path(repo, "d/x") is False
+    assert (outside / "x").read_bytes() == b"outside\n"
+    assert (repo / "d").is_symlink()

@@ -23,7 +23,7 @@ from pygit.core.merge import (
 )
 from pygit.core.identity import IdentityError
 from pygit.core.refs import ConcurrencyError, RefError
-from pygit.core.worktree import find_repo_root
+from pygit.core.worktree import BeyondSymlinkError, find_repo_root
 from pygit.storage.lockfile import LockError
 from pygit.storage.objects import ObjectError
 
@@ -105,7 +105,7 @@ class MergeCommand(BaseCommand):
         # 3. Execute merge orchestration
         try:
             result = merge(repo_root, options.branch, message=options.message)
-        except UnresolvedMergeError as e:
+        except (UnresolvedMergeError, BeyondSymlinkError) as e:
             print(str(e), file=sys.stderr)
             return 128
         except (StagedChangesError, WorkingTreeCollisionError) as e:

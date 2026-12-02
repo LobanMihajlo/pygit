@@ -39,7 +39,7 @@ from pygit.core.refs import (
     update_head,
     write_merge_state,
 )
-from pygit.core.worktree import is_modified
+from pygit.core.worktree import BeyondSymlinkError, is_modified, symlinked_parent
 from pygit.core.tree import flatten_tree, write_tree
 from pygit.storage.objects import read_object, write_object
 
@@ -408,6 +408,15 @@ def _apply_tree_merge(
     """
     if index.has_conflicts():
         raise UnresolvedMergeError()
+    # A path of HEAD beyond a symlink on disk is deleted from the worktree, and its local
+    # state cannot be read or kept through the link. git refuses such a merge before its
+    # merge strategy runs: it first saves the worktree's changes against HEAD, and staging
+    # that path fails. (A fast-forward is a checkout and goes on; a path that is only
+    # staged, not in HEAD, is refused below as a staged change, as in git.)
+    for path in sorted(head_tree):
+        link = symlinked_parent(repo_root, path)
+        if link is not None:
+            raise BeyondSymlinkError(f"fatal: cannot merge: '{path}' is beyond a symbolic link ('{link}')")
     # The merge commit is built from the index, so it must equal HEAD: a staged change
     # would otherwise end up in the merge commit unreviewed (or be overwritten).
     staged = index.staged_changes(head_tree)

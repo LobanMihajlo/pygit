@@ -266,3 +266,15 @@ def test_edit_while_add_reads_the_file_stays_visible(
     unstaged = subprocess.run(git + ["diff", "--name-only"], capture_output=True, text=True, check=True)
     assert staged.stdout == "staged version\n"
     assert unstaged.stdout == "file1.txt\n"
+
+
+def test_add_refuses_a_path_beyond_a_symlink(repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture):
+    """Staging d/x through the link d would store a file from outside the repository."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x").write_bytes(b"outside\n")
+    os.symlink(outside, repo / "d")
+
+    assert main(["add", "d/x"]) == 128
+    assert capsys.readouterr().err == "fatal: pathspec 'd/x' is beyond a symbolic link\n"
+    assert Index.read_from(repo).all_entries() == []

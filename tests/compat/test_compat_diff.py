@@ -364,6 +364,21 @@ def _binary_becomes_symlink(repo: Path):
     os.symlink("target", repo / "bin")
 
 
+def _dir_becomes_symlink_to_the_same_files(repo: Path):
+    """Tracked d/x; d is replaced by a symlink to a directory outside the repository
+    that holds the same x. git never follows the link: d/x is deleted."""
+    (repo / "d").mkdir()
+    (repo / "d" / "x").write_text("x\n")
+    assert main(["add", "d"]) == 0
+    _commit(repo, "d")
+    outside = repo.parent / "outside"
+    outside.mkdir()
+    (outside / "x").write_text("x\n")
+    (repo / "d" / "x").unlink()
+    (repo / "d").rmdir()
+    os.symlink(outside, repo / "d")
+
+
 def _staged(prepare):
     def run(repo: Path):
         prepare(repo)
@@ -407,6 +422,9 @@ DIFF_CASES = [
     pytest.param(_symlink_becomes_file_same_content, ["--numstat"], id="symlink_becomes_file-numstat"),
     pytest.param(_staged(_binary_becomes_symlink), ["--cached"], id="binary_becomes_symlink-cached"),
     pytest.param(_staged(_binary_becomes_symlink), ["--cached", "--numstat"], id="binary_becomes_symlink-numstat"),
+    pytest.param(_dir_becomes_symlink_to_the_same_files, [], id="path_beyond_symlink-worktree"),
+    pytest.param(_dir_becomes_symlink_to_the_same_files, ["HEAD"], id="path_beyond_symlink-head"),
+    pytest.param(_dir_becomes_symlink_to_the_same_files, ["--numstat"], id="path_beyond_symlink-numstat"),
     pytest.param(_unreadable_file, [], id="unreadable_file-worktree",
                  marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")),
     pytest.param(_unreadable_file, ["HEAD"], id="unreadable_file-head",

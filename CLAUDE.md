@@ -85,6 +85,10 @@ reads it via `git --git-dir=.pygit`.
 - merge has no rename detection (not in the DD). git's merge-ort always detects renames
   (`-X no-renames` does not turn it off), so the merge differential test excludes states where a
   rename would change the outcome.
+- checkout and fast-forward never delete an untracked symlink in the way. When a tracked d/x
+  must be written but d is now a symlink pointing nowhere, git deletes the link silently;
+  pygit refuses (as git itself does when the link points to a directory). Test in
+  `tests/unit/test_checkout.py`; excluded from the merge differential test.
 - A merge that refuses touches nothing. When git's merge strategy refuses (exit 2), git then
   restores its pre-merge state with a hard reset plus auto-stash, which can rewrite the worktree
   (even delete untracked files); the differential test compares pygit with the pre-merge state.

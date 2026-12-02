@@ -549,6 +549,15 @@ MERGE_SCENARIOS = [
                  id="ours_chmod_theirs_edit_merge_cleanly_to_755"),
     pytest.param(MergeState({"a": 0}, {"a": 6}, {"a": 4}),
                  id="content_conflict_keeps_ours_755"),
+    # a path of HEAD beyond a symlink on disk (d/x tracked, d now a symlink): deleted
+    pytest.param(MergeState({"a": 0, "d/x": 0}, {"a": 0, "b": 0, "d/x": 0}, {"a": 1, "d/x": 0},
+                            disk={"a": 0, "b": 0, "d": 7}),
+                 id="path_beyond_a_symlink_refuses_a_real_merge_128"),
+    pytest.param(MergeState({"a": 0}, {"a": 0, "b": 0}, {"a": 1}, index={"a": 0, "b": 0, "d/x": 0},
+                            disk={"a": 0, "b": 0, "d": 7}),
+                 id="staged_path_beyond_a_symlink_is_a_staged_change_2"),
+    pytest.param(MergeState({"a": 0, "d/x": 0}, None, {"a": 1, "d/x": 0}, disk={"a": 0, "d": 7}),
+                 id="fast_forward_keeps_a_path_beyond_a_symlink_deleted"),
     # symlinks
     pytest.param(MergeState({"a": 0}, {"a": 7}, {"a": 1}),
                  id="distinct_types_theirs_file_moves_to_a~feat"),
@@ -609,24 +618,27 @@ def test_merge_matches_native_git_on_generated_states(state: MergeState):
         # clashes (file vs dir) with HEAD or theirs, pygit refuses or keeps it (see the
         # checkout tests and CLAUDE.md).
         assume(not _file_dir_clash(state.index, state.head) and not _file_dir_clash(state.index, state.theirs))
-    # The index tracks d/x, but in the worktree d is now a symlink, so d/x on disk would
-    # lead through the symlink to wherever it points ("d/x is beyond a symbolic link").
-    # git never follows a worktree symlink to reach a tracked path: it refuses to merge
-    # (exit 128) because it cannot save that path's local state first. pygit does not
-    # check the parents of a path for symlinks yet and merges.
-    assume(not _tracked_beyond_a_symlink(state))
+    assume(not _fast_forward_over_an_untracked_link(state))
     _assert_merge_matches_git(state)
 
 
-def _tracked_beyond_a_symlink(state: MergeState) -> bool:
-    """The index tracks paths under d/ while d is a symlink in the worktree."""
+def _fast_forward_over_an_untracked_link(state: MergeState) -> bool:
+    """
+    A fast-forward that changes d/ while the index tracks paths under d/ and d is now a
+    symlink on disk (untracked): git deletes the link to write d/, pygit refuses to drop
+    untracked data (see CLAUDE.md; pinned in tests/unit/test_checkout.py).
+    """
     index = state.head if state.index is None else state.index
+    under_d = {p for p in set(state.base) | set(state.theirs) if p == "d" or p.startswith("d/")}
     return (
-        state.disk is not None
+        state.ours is None
+        and state.disk is not None
         and "d" in state.disk
         and MERGE_VERSIONS[state.disk["d"]][0] == 0o120000
         and any(p.startswith("d/") for p in index)
+        and any(state.theirs.get(p) != state.base.get(p) for p in under_d)
     )
+
 
 
 # ---------------------------------------------------------------------------
