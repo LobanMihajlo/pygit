@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-from pygit.core.branch import create_branch, validate_branch_name
+from pygit.core.branch import BranchCreationError, check_new_branch, create_branch
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index, IndexEntry, update_index
 from pygit.core.refs import (
@@ -315,16 +315,20 @@ def _checkout_under_index_lock(
     return apply_checkout_plan(repo_root, plan, index)
 
 
+class NotACommitError(RefError):
+    """The target names an object that is missing or not a commit (git: fatal, exit 128)."""
+
+
 def _verify_commit(repo_root: Path, sha: str, rev: str) -> None:
     """The resolved object must exist and be a commit (git's checkout messages)."""
     try:
         obj_type, _ = read_object(repo_root, sha)
     except ObjectError:
-        raise RefError(f"fatal: reference is not a tree: {rev}")
+        raise NotACommitError(f"fatal: reference is not a tree: {rev}")
     if obj_type == "tree":
-        raise RefError(f"fatal: Cannot switch branch to a non-commit '{rev}'")
+        raise NotACommitError(f"fatal: Cannot switch branch to a non-commit '{rev}'")
     if obj_type != "commit":
-        raise RefError(f"fatal: reference is not a tree: {rev}")
+        raise NotACommitError(f"fatal: reference is not a tree: {rev}")
 
 
 def checkout(
@@ -354,15 +358,16 @@ def checkout(
     current_branch, current_commit = get_head(repo_root)
 
     # 1. Target resolution
-    branch_ref_path = repo_root / ".pygit" / "refs" / "heads" / target
     if create_branch_flag:
-        validate_branch_name(target)
-        if branch_ref_path.is_file() and not force:
-            raise RefError(f"fatal: a branch named '{target}' already exists")
+        # Every reason the branch cannot be created is checked before the switch: a
+        # refusal changes nothing (git switches the worktree first and fails afterwards).
+        check_new_branch(repo_root, target, force)
         rev = start_point if start_point is not None else "HEAD"
         target_commit_sha = resolve_ref(repo_root, rev)
         if not target_commit_sha:
-            raise RefError(f"fatal: '{rev}' is not a commit and a branch '{target}' cannot be created from it")
+            raise BranchCreationError(
+                f"fatal: '{rev}' is not a commit and a branch '{target}' cannot be created from it"
+            )
         target_branch: Optional[str] = target
     else:
         rev = target

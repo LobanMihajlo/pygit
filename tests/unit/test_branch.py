@@ -9,7 +9,9 @@ import pytest
 
 from pygit.cli import main
 from pygit.storage.objects import get_object_path
+import pygit.core.branch as branch_module
 from pygit.core.branch import (
+    BranchCreationError,
     create_branch,
     delete_branch,
     list_branches,
@@ -338,3 +340,26 @@ def test_branch_verbose_does_not_hide_other_errors(
 
     assert main(["branch", "-v"]) == 1
     assert capsys.readouterr().err == "pygit error: bug in parse_commit\n"
+
+
+def test_create_branch_rechecks_the_name_under_the_lock(
+    repo_with_commit: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+):
+    """
+    Another process creates the branch after every early check, just before our lock is
+    taken: the check under the lock must refuse and keep the other process's branch.
+    """
+    repo, sha = repo_with_commit
+    ref = repo / ".pygit" / "refs" / "heads" / "feat"
+    other = "f" * 40
+    real_lockfile = branch_module.LockFile
+
+    def lock_after_another_process_creates_feat(path):
+        ref.write_text(f"{other}\n")
+        return real_lockfile(path)
+
+    monkeypatch.setattr(branch_module, "LockFile", lock_after_another_process_creates_feat)
+    with pytest.raises(BranchCreationError, match="^fatal: a branch named 'feat' already exists$"):
+        create_branch(repo, "feat", start_point=sha)
+    assert ref.read_text() == f"{other}\n"
+    ref.unlink()  # git fsck (run at teardown) would reject a ref to a missing commit

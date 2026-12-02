@@ -15,7 +15,7 @@ from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, checkout
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
 from pygit.core.index import Index
-from pygit.core.refs import RefError, get_head
+from pygit.core.refs import RefError, get_head, write_merge_state
 from pygit.core.worktree import remove_worktree_path
 
 
@@ -643,3 +643,26 @@ def test_switch_refuses_to_replace_an_untracked_symlink_over_a_tracked_dir(repo:
 
     assert os.readlink(repo / "d") == "nowhere"
     assert get_head(repo) == ("main", main_sha)
+
+
+@pytest.mark.parametrize("existing, new", [("a", "a/b"), ("a/b", "a")], ids=["a_exists", "a_b_exists"])
+def test_checkout_new_branch_blocked_by_a_ref_changes_nothing(repo_with_commit, existing: str, new: str):
+    """
+    refs/heads/<new> cannot be created: a refusal before any write, so worktree, index,
+    HEAD and merge state are as they were. (git switches the worktree and index first
+    and fails afterwards: an intentional divergence, see CLAUDE.md.)
+    """
+    repo, first = repo_with_commit
+    (repo / "file1.txt").write_text("second version\n", encoding="utf-8")
+    assert main(["add", "file1.txt"]) == 0
+    assert main(["commit", "--author", "A <a@example.com>", "--date", "1700000100 +0000", "-m", "second"]) == 0
+    assert main(["branch", existing]) == 0
+    write_merge_state(repo, first, "merge in progress\n")
+    head, index_bytes = get_head(repo), (repo / ".pygit" / "index").read_bytes()
+
+    assert main(["checkout", "-b", new, first]) == 128
+
+    assert (repo / "file1.txt").read_text(encoding="utf-8") == "second version\n"
+    assert (repo / ".pygit" / "index").read_bytes() == index_bytes
+    assert get_head(repo) == head
+    assert (repo / ".pygit" / "MERGE_HEAD").read_text() == f"{first}\n"

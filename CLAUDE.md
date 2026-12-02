@@ -89,6 +89,10 @@ reads it via `git --git-dir=.pygit`.
   must be written but d is now a symlink pointing nowhere, git deletes the link silently;
   pygit refuses (as git itself does when the link points to a directory). Test in
   `tests/unit/test_checkout.py`; excluded from the merge differential test.
+- A refused `checkout -b` touches nothing. When the new branch cannot be created (a branch
+  `a` exists and `a/b` is asked for, or the reverse), git switches the worktree and index
+  first and only then fails (exit 128, HEAD unchanged); pygit checks before any write
+  (test in `tests/unit/test_checkout.py`; the exit code is compared with git).
 - A merge that refuses touches nothing. When git's merge strategy refuses (exit 2), git then
   restores its pre-merge state with a hard reset plus auto-stash, which can rewrite the worktree
   (even delete untracked files); the differential test compares pygit with the pre-merge state.

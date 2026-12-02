@@ -22,9 +22,50 @@ def is_valid_branch_name(branch_name: str) -> bool:
     return branch_name != "HEAD" and is_valid_refname(f"refs/heads/{branch_name}")
 
 
+class BranchCreationError(RefError):
+    """A new branch cannot be created. git treats every such case as fatal (exit 128)."""
+
+
 def validate_branch_name(branch_name: str) -> None:
     if not is_valid_branch_name(branch_name):
-        raise RefError(f"fatal: '{branch_name}' is not a valid branch name")
+        raise BranchCreationError(f"fatal: '{branch_name}' is not a valid branch name")
+
+
+def _ref_in_the_way(heads_dir: Path, branch_name: str) -> Optional[str]:
+    """
+    The existing branch that keeps refs/heads/<branch_name> from being created, if any.
+    A ref is a file named by its path, so branches 'a' and 'a/b' cannot coexist: 'a'
+    would have to be a file and a directory at once.
+    """
+    parts = branch_name.split("/")
+    for i in range(1, len(parts)):
+        prefix = "/".join(parts[:i])
+        if (heads_dir / prefix).is_file():
+            return prefix  # creating a/b: branch a is in the way
+    below = heads_dir / branch_name
+    if below.is_dir():  # creating a: a branch a/... is in the way
+        names = sorted(p.relative_to(heads_dir).as_posix() for p in below.rglob("*") if not p.is_dir())
+        return names[0] if names else branch_name
+    return None
+
+
+def check_new_branch(repo_root: Path, branch_name: str, force: bool) -> None:
+    """
+    Raise BranchCreationError unless branch_name can be created now: a valid name, no
+    branch a/b when creating a (or a when creating a/b), and no branch of that name
+    unless force. Run before anything is written, so a refused `checkout -b` changes
+    nothing. create_branch checks the existing name again under the ref's lock.
+    """
+    validate_branch_name(branch_name)
+    heads_dir = repo_root / ".pygit" / "refs" / "heads"
+    in_the_way = _ref_in_the_way(heads_dir, branch_name)
+    if in_the_way is not None:
+        raise BranchCreationError(
+            f"fatal: cannot lock ref 'refs/heads/{branch_name}': "
+            f"'refs/heads/{in_the_way}' exists; cannot create 'refs/heads/{branch_name}'"
+        )
+    if not force and (heads_dir / branch_name).is_file():
+        raise BranchCreationError(f"fatal: a branch named '{branch_name}' already exists")
 
 
 def list_branches(repo_root: Path) -> List[Tuple[str, bool]]:
@@ -65,20 +106,18 @@ def create_branch(
     Writes atomically via LockFile.
     Returns the resolved target commit SHA.
     """
-    validate_branch_name(branch_name)
+    check_new_branch(repo_root, branch_name, force)
 
     # Resolve commit to point to
     commit_target = start_point if start_point is not None else "HEAD"
     target_sha = resolve_commit(repo_root, commit_target)
 
     ref_path = repo_root / ".pygit" / "refs" / "heads" / Path(branch_name)
-
-    if ref_path.is_file() and not force:
-        raise RefError(f"fatal: a branch named '{branch_name}' already exists")
-
-    # Atomic write using LockFile
-    ref_path.parent.mkdir(parents=True, exist_ok=True)
     with LockFile(ref_path) as lock:
+        # Checked again under the lock: another process may have created the branch
+        # since check_new_branch, and its value must not be overwritten.
+        if lock.read_existing() is not None and not force:
+            raise BranchCreationError(f"fatal: a branch named '{branch_name}' already exists")
         lock.write(f"{target_sha}\n".encode("ascii"))
         lock.commit()
 

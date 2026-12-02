@@ -7,7 +7,8 @@ from dataclasses import dataclass
 import sys
 from typing import Optional
 
-from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, checkout
+from pygit.core.branch import BranchCreationError
+from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, NotACommitError, checkout
 from pygit.core.commands.base import BaseCommand
 from pygit.core.refs import RefError
 from pygit.core.worktree import find_repo_root
@@ -79,6 +80,9 @@ class CheckoutCommand(BaseCommand):
                 create_branch_flag=options.branch,
                 force=options.force,
             )
+        except (BranchCreationError, NotACommitError) as e:  # fatal in git
+            print(str(e), file=sys.stderr)
+            return 128
         except (CheckoutConflictError, RefError) as e:
             print(str(e), file=sys.stderr)
             return 1

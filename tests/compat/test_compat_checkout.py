@@ -355,8 +355,40 @@ def test_checkout_rejects_targets_that_are_not_commits_like_git(
     head_before = (compat_repo / ".pygit" / "HEAD").read_text()
 
     git = subprocess.run(["git", *args], cwd=compat_repo, capture_output=True, text=True, env=DIFF_ENV)
-    assert pygit_main(args) == 1
+    assert pygit_main(args) == git.returncode  # 128 (fatal), 1 for a name that matches nothing
 
-    assert git.returncode != 0
     assert (compat_repo / ".pygit" / "HEAD").read_text() == head_before
     assert not (compat_repo / ".pygit" / "refs" / "heads" / "nb").exists()
+
+
+@pytest.mark.parametrize(
+    "existing, args",
+    [
+        ("x", ["-b", "x"]),
+        (None, ["-b", "a..b"]),
+        (None, ["-b", "x", "nowhere"]),
+        ("a", ["-b", "a/b"]),
+        ("a/b", ["-b", "a"]),
+    ],
+    ids=["name_exists", "invalid_name", "start_point_not_a_commit", "ref_a_in_the_way", "ref_a_b_in_the_way"],
+)
+def test_checkout_new_branch_refusals_match_git(
+    tmp_path: Path, repo_with_commit: tuple[Path, str], existing, args: list[str]
+):
+    """git's errors creating the branch are fatal (exit 128) and leave the refs as they were."""
+    repo, _ = repo_with_commit
+    if existing:
+        assert pygit_main(["branch", existing]) == 0
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+
+    code = pygit_main(["checkout", *args])
+    git = subprocess.run(
+        ["git", "--git-dir", ".pygit", "--work-tree", ".", "checkout", *args], cwd=git_copy, capture_output=True
+    )
+
+    assert code == git.returncode == 128
+    heads = Path(".pygit") / "refs" / "heads"
+    assert sorted(p.relative_to(repo / heads).as_posix() for p in (repo / heads).rglob("*")) == sorted(
+        p.relative_to(git_copy / heads).as_posix() for p in (git_copy / heads).rglob("*")
+    )

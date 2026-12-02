@@ -186,3 +186,17 @@ def test_branch_delete_matches_git(tmp_path: Path, repo: Path, _no_broken_ref_le
     _two_branches_and_a_side_commit(repo)
     setup(repo)
     _same_run(tmp_path, repo, ["branch", *args])
+
+
+@pytest.mark.parametrize(
+    "existing, new",
+    [("a", "a/b"), ("a/b", "a"), ("a", "a/b/c")],
+    ids=["dir_over_a_branch", "branch_over_a_dir", "deep_dir_over_a_branch"],
+)
+def test_branch_refused_by_a_ref_in_the_way_matches_git(
+    tmp_path: Path, repo_with_commit: tuple[Path, str], existing: str, new: str
+):
+    """A ref is a file named by its path: branches a and a/b cannot both exist."""
+    repo, _ = repo_with_commit
+    assert main(["branch", existing]) == 0
+    _same_run(tmp_path, repo, ["branch", new])
