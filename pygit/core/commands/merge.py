@@ -25,7 +25,7 @@ from pygit.core.identity import IdentityError
 from pygit.core.refs import ConcurrencyError, RefError
 from pygit.core.index import IndexCorruptError
 from pygit.core.worktree import BeyondSymlinkError, find_repo_root
-from pygit.storage.lockfile import LockError
+from pygit.storage.lockfile import LockError, LockExistsError
 from pygit.storage.objects import ObjectError
 
 
@@ -94,7 +94,7 @@ class MergeCommand(BaseCommand):
             except AbortBlockedError as e:
                 print(str(e), file=sys.stderr)  # git's text carries its own error:/fatal: lines
                 return 128
-            except IndexCorruptError as e:
+            except (IndexCorruptError, LockExistsError) as e:
                 print(f"fatal: {e}", file=sys.stderr)
                 return 128
             except Exception as e:
@@ -130,6 +130,9 @@ class MergeCommand(BaseCommand):
         except RefError as e:
             print(str(e), file=sys.stderr)
             return 1
+        except LockExistsError as e:  # index.lock (or the branch's lock) is taken: fatal in git
+            print(f"fatal: {e}", file=sys.stderr)
+            return 128
         except (LockError, ConcurrencyError) as e:
             print(f"fatal: {e}", file=sys.stderr)
             return 1

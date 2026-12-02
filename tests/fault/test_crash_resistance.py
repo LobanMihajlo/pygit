@@ -366,7 +366,7 @@ worktree.write_file = write_then_die
 
     retry = subprocess.run([sys.executable, "-m", "pygit", "checkout", "--force", "feat"],
                            cwd=repo, capture_output=True, text=True)
-    assert retry.returncode == 1
+    assert retry.returncode == 128  # the stale index.lock: fatal, as in git
     assert "lock exists" in retry.stderr
 
     (repo / ".pygit" / "index.lock").unlink()

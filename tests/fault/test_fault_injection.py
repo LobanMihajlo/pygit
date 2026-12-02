@@ -159,6 +159,24 @@ class SyscallFaultInjector:
         os.replace = self._orig_replace
 
 
+def assert_durable_replaces(calls: List[Tuple[str, str, Any]]) -> None:
+    """
+    DD Sections 4.1 and 4.2, read from a trace: every rename that publishes a file
+    (object tmp -> object, X.lock -> X) is preceded by an fsync of that file after its
+    last write, and immediately followed by an fsync of the target's directory, which
+    makes the rename itself durable. Without them a power cut could leave the new name
+    pointing at empty or missing data.
+    """
+    replaces = [i for i, (op, _, _) in enumerate(calls) if op == "replace"]
+    assert replaces, "the traced command renamed nothing"
+    for i in replaces:
+        src, dst = (str(Path(p).resolve()) for p in calls[i][1].split(" -> "))
+        on_src = [op for op, path, _ in calls[:i] if path == src]
+        assert on_src and on_src[-1] == "fsync", f"{src} was not fsynced after its last write: {on_src}"
+        after = calls[i + 1][:2] if i + 1 < len(calls) else None
+        assert after == ("fsync", str(Path(dst).parent)), f"no directory fsync right after renaming to {dst}: {after}"
+
+
 def run_git_fsck(repo_dir: Path) -> subprocess.CompletedProcess:
     """Run git --git-dir=.pygit fsck --strict to verify internal repository integrity."""
     return subprocess.run(
@@ -179,8 +197,9 @@ def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.M
     
     Verifies that after every failure:
     1. Lock file is cleanly unlinked.
-    2. Head reference is either at old valid commit or cleanly committed (never broken/corrupt).
-    3. Index file remains valid and parseable.
+    2. HEAD is exactly the parent if the failure came before or at the rename of the
+       branch's lock (the commit point), exactly the new commit after it.
+    3. The index is byte for byte as before: commit never writes it.
     4. git fsck --strict returns 0.
     """
     # 1. Prepare base repository template with an initial commit and staged changes
@@ -227,7 +246,14 @@ def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.M
         assert res == 0
 
     K = tracer.call_count
+    assert_durable_replaces(tracer.calls)
     assert K > 0, "Tracer must record at least 1 I/O operation during commit"
+    new_sha = get_head(trace_dir)[1]
+    ref = str((trace_dir / ".pygit" / "refs" / "heads" / "main").resolve())
+    commit_point = next(
+        i for i, (op, path, _) in enumerate(tracer.calls, 1) if op == "replace" and path.endswith(f" -> {ref}")
+    )
+    index_before = (template_dir / ".pygit" / "index").read_bytes()
 
     # 3. Exhaustive Systematic Injection: iterate 1..K
     for fail_i in range(1, K + 1):
@@ -257,20 +283,12 @@ def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.M
         locks = list((test_run_dir / ".pygit").glob("**/*.lock"))
         assert locks == [], f"Found orphaned lock files after failure #{fail_i}: {locks}"
 
-        # Invariant 2: Staging index must remain valid and readable
-        index = Index.read_from(test_run_dir)
-        assert len(index.entries) >= 2, f"Index became invalid after failure #{fail_i}"
+        # Invariant 2: the index is untouched
+        assert (test_run_dir / ".pygit" / "index").read_bytes() == index_before, f"index changed on failure #{fail_i}"
 
-        # Invariant 3: HEAD ref must either be at old commit or new commit (never partial or missing)
-        branch, current_sha = get_head(test_run_dir)
-        assert branch == "main"
-        assert current_sha is not None
-        assert len(current_sha) == 40
-        # If replace of ref succeeded (last calls), it points to new commit; otherwise parent commit
-        if fail_i < K:
-            assert current_sha == parent_sha, (
-                f"On failure #{fail_i}, HEAD ref modified prematurely: got {current_sha}, expected {parent_sha}"
-            )
+        # Invariant 3: HEAD moves exactly at the commit point
+        expected = parent_sha if fail_i <= commit_point else new_sha
+        assert get_head(test_run_dir) == ("main", expected), f"wrong HEAD after failure #{fail_i} of {K}"
 
         # Invariant 4: git fsck --strict returns 0
         fsck = run_git_fsck(test_run_dir)
@@ -309,6 +327,7 @@ def test_systematic_add_fault_injection(tmp_path: Path, monkeypatch: pytest.Monk
         assert res == 0
 
     M = tracer.call_count
+    assert_durable_replaces(tracer.calls)
     assert M > 0, "Tracer must record at least 1 I/O operation during add"
 
     # 3. Exhaustive loop 1..M
@@ -494,6 +513,7 @@ def test_systematic_checkout_fault_injection(
     with SyscallFaultInjector(trace_dir, track_reads=True) as tracer:
         assert main(["checkout", "feat"]) == 0
     K = tracer.call_count
+    assert_durable_replaces(tracer.calls)
     # Every file checkout writes must be an injection point (worktree files go through
     # storage.fs, so os.write sees them). Not visible to the injector: os.symlink and
     # unlink/rmdir (the 'link' retarget, removing gone.txt, clearing MERGE_HEAD); the
@@ -567,6 +587,7 @@ def test_systematic_merge_fault_injection(
     with SyscallFaultInjector(trace_dir, track_reads=True) as tracer:
         assert main(["merge", "feat"]) == 0
     K = tracer.call_count
+    assert_durable_replaces(tracer.calls)
     root = str(trace_dir.resolve())
     written = {path[len(root) + 1:] for op, path, _ in tracer.calls if op == "write"}
     assert {"b.txt", "n.txt"} <= written  # worktree writes are injection points too

@@ -13,6 +13,7 @@ from pygit.core.commands.base import BaseCommand
 from pygit.core.refs import RefError
 from pygit.core.index import IndexCorruptError
 from pygit.core.worktree import find_repo_root
+from pygit.storage.lockfile import LockExistsError
 from pygit.storage.objects import ObjectError
 
 
@@ -81,7 +82,7 @@ class CheckoutCommand(BaseCommand):
                 create_branch_flag=options.branch,
                 force=options.force,
             )
-        except (BranchCreationError, NotACommitError) as e:  # fatal in git
+        except (BranchCreationError, NotACommitError, LockExistsError) as e:  # fatal in git
             print(str(e), file=sys.stderr)
             return 128
         except (CheckoutConflictError, RefError) as e:

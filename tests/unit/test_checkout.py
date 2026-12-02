@@ -445,7 +445,7 @@ def test_add_started_during_checkout_fails_and_checkout_is_kept(
 
     checkout(repo, "feat")
 
-    assert add_rc == [1]
+    assert add_rc == [128]  # index.lock is taken: fatal, as in git
     assert "lock exists" in capsys.readouterr().err
     assert get_head(repo)[0] == "feat"
     assert git_listing.staged(repo) == git_listing.tree(repo, "feat")

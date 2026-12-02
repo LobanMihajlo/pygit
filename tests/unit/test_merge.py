@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from pygit.algo.merge import merge3
+from pygit.cli import main
 from pygit.core.checkout import checkout
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
@@ -479,3 +480,38 @@ def test_merge_multiple_merge_bases_criss_cross(repo: Path, capsys):
 
 
 
+
+
+
+def _state(repo: Path):
+    merge_head = repo / ".pygit" / "MERGE_HEAD"
+    return get_head(repo), (repo / ".pygit" / "index").read_bytes(), merge_head.exists()
+
+
+def _refused_while_index_locked(repo: Path, args: list[str]) -> None:
+    """Another command holds index.lock: a fatal error (exit 128), and nothing changes."""
+    before = _state(repo)
+    lock = repo / ".pygit" / "index.lock"
+    lock.write_text("held by another command\n")
+    try:
+        assert main(args) == 128
+        assert _state(repo) == before
+    finally:
+        lock.unlink()
+
+
+def test_merge_refuses_while_index_lock_is_taken(repo: Path):
+    (repo / "f.txt").write_text("base\n", encoding="utf-8")
+    _commit_all(repo, "Base commit")
+    checkout(repo, "feature", create_branch_flag=True)
+    (repo / "f.txt").write_text("feature\n", encoding="utf-8")
+    _commit_all(repo, "Feature edit", date="1700000100 +0000")
+    checkout(repo, "main")
+    (repo / "g.txt").write_text("main\n", encoding="utf-8")
+    _commit_all(repo, "Main edit", date="1700000200 +0000")
+    _refused_while_index_locked(repo, ["merge", "feature"])
+
+
+def test_merge_abort_refuses_while_index_lock_is_taken(conflicted: tuple[Path, str]):
+    repo, _ = conflicted
+    _refused_while_index_locked(repo, ["merge", "--abort"])

@@ -98,7 +98,9 @@ def test_log_of_a_merge_history_made_by_git_matches_git(
     """
     DD Section 3.5.2 Level 3: pygit reads a history git wrote. The two branches' commit
     dates interleave, so newest-first order has to switch between branch lines; the
-    merge commit's output has its "Merge:" line.
+    merge commit's output has its "Merge:" line. Author dates run in the opposite
+    order to committer dates: git log orders by committer date, so sorting by the
+    author date (the one it prints) would give a different order.
     """
     repo_dir = tmp_path / "native_repo"
     repo_dir.mkdir()
@@ -110,7 +112,7 @@ def test_log_of_a_merge_history_made_by_git_matches_git(
     def commit(name: str, t: int):
         (repo_dir / name).write_text(name + "\n", encoding="utf-8")
         subprocess.run(["git", "add", name], check=True)
-        e = dict(env, GIT_AUTHOR_DATE=f"{t} +0000", GIT_COMMITTER_DATE=f"{t} +0000")
+        e = dict(env, GIT_AUTHOR_DATE=f"{2_000_000_000 - t} +0000", GIT_COMMITTER_DATE=f"{t} +0000")
         subprocess.run(["git", "commit", "-q", "-m", name], env=e, check=True)
 
     commit("A", 1000000001)
@@ -120,7 +122,7 @@ def test_log_of_a_merge_history_made_by_git_matches_git(
     subprocess.run(["git", "checkout", "-q", "main"], check=True)
     commit("B", 1000000002)
     commit("C", 1000000005)
-    e = dict(env, GIT_AUTHOR_DATE="1000000006 +0000", GIT_COMMITTER_DATE="1000000006 +0000")
+    e = dict(env, GIT_AUTHOR_DATE="999999994 +0000", GIT_COMMITTER_DATE="1000000006 +0000")
     subprocess.run(["git", "merge", "-q", "--no-ff", "feature", "-m", "M"], env=e, check=True)
     git_out = subprocess.run(["git", "log", *args], capture_output=True, text=True, check=True).stdout
     shutil.move(str(repo_dir / ".git"), str(repo_dir / ".pygit"))

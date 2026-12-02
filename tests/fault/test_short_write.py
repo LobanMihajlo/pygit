@@ -7,18 +7,19 @@ from pygit.core.commands.add import AddCommand
 from pygit.core.commands.init import InitCommand
 from pygit.core.index import Index
 from pygit.storage.fs import atomic_write, write_all
-from pygit.storage.objects import read_object, write_object
+from pygit.storage.objects import hash_object, read_object, write_object
 
 
 def test_short_write_does_not_leave_a_corrupt_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """
-    os.write may legally accept only part of the buffer. A short write must
-    either be completed or fail the command; it must never commit a truncated
-    index under the real name.
+    os.write may legally accept only part of the buffer. write_all keeps writing the
+    rest, so every short write is completed: add succeeds, and the index and the blob
+    hold exactly the file's content, never a truncated prefix.
     """
     monkeypatch.chdir(tmp_path)
     InitCommand.run(argparse.Namespace(directory="."))
-    (tmp_path / "f.txt").write_text("hello world\n" * 50)
+    content = b"hello world\n" * 50
+    (tmp_path / "f.txt").write_bytes(content)
 
     real_write = os.write
 
@@ -27,14 +28,14 @@ def test_short_write_does_not_leave_a_corrupt_index(tmp_path: Path, monkeypatch:
 
     monkeypatch.setattr(os, "write", short_write)
     try:
-        AddCommand.run(argparse.Namespace(paths=["."]))
-    except OSError:
-        pass  # failing loudly is acceptable
+        assert AddCommand.run(argparse.Namespace(paths=["."])) == 0
     finally:
         monkeypatch.setattr(os, "write", real_write)
 
-    index = Index.read_from(tmp_path)  # must not raise IndexCorruptError
-    assert set(index.entries) in ({"f.txt"}, set())
+    entries = Index.read_from(tmp_path).entries  # must not raise IndexCorruptError
+    blob_sha = hash_object("blob", content)[0]
+    assert [(path, e.sha1, e.file_size) for path, e in entries.items()] == [("f.txt", blob_sha, len(content))]
+    assert read_object(tmp_path, blob_sha) == ("blob", content)
 
 
 def test_short_write_completes_object_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

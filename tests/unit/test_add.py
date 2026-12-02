@@ -177,27 +177,12 @@ def test_checkout_started_during_add_fails_and_add_is_kept(
     monkeypatch.setattr(add_module, "write_object", write_object_then_run_checkout)
 
     assert main(["add", "new.txt"]) == 0
-    assert checkout_rc == [1]
+    assert checkout_rc == [128]  # index.lock is taken: fatal, as in git
     assert "lock exists" in capsys.readouterr().err
     assert get_head(repo)[0] == "main"
     assert (repo / "file1.txt").read_text() == "initial version\n"
     assert not (repo / "feat.txt").exists()
     assert git_listing.staged(repo) == expected
-
-
-def test_add_fails_cleanly_when_index_locked(repo: Path, capsys: pytest.CaptureFixture):
-    """
-    When index.lock exists, pygit add must fail cleanly with exit code 1 and error message.
-    """
-    (repo / "file.txt").write_text("content\n")
-    lock_path = repo / ".pygit" / "index.lock"
-    lock_path.write_text("stale lock\n")
-
-    res = main(["add", "file.txt"])
-    assert res == 1
-    captured = capsys.readouterr()
-    assert "fatal:" in captured.err
-    assert "lock exists" in captured.err
 
 
 def test_add_dot_stages_deletion_inside_directory(repo_with_commit: tuple[Path, str]):

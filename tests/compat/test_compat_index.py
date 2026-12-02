@@ -292,3 +292,38 @@ def test_every_command_refuses_an_unusable_index_like_git(tmp_path: Path, repo: 
     code = main(args)
     index.write_bytes(usable)  # git fsck (run on every test repo) cannot read it either
     assert code == git.returncode == 128
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["add", "f.txt"], ["commit", "-m", "x"], ["checkout", "feat"], ["checkout", "-b", "nb", "feat"]],
+    ids=lambda args: "_".join(args[:2]).replace("-", ""),
+)
+def test_index_commands_refuse_a_taken_index_lock_like_git(tmp_path: Path, repo: Path, args: list[str]):
+    """Another command holds index.lock: fatal in git (exit 128), and nothing changes."""
+    (repo / "f.txt").write_text("f\n")
+    assert main(["add", "f.txt"]) == 0
+    assert main(["commit", "-m", "c", "--author", "A <a@example.com>", "--date", "1700000000 +0000"]) == 0
+    assert main(["checkout", "-b", "feat"]) == 0
+    (repo / "f.txt").write_text("feat\n")
+    assert main(["add", "f.txt"]) == 0
+    assert main(["commit", "-m", "feat", "--author", "A <a@example.com>", "--date", "1700000100 +0000"]) == 0
+    assert main(["checkout", "main"]) == 0
+    if args[0] in ("add", "commit"):  # something to stage, or a staged change to commit
+        (repo / "f.txt").write_text("changed\n")
+    if args[0] == "commit":
+        assert main(["add", "f.txt"]) == 0
+    lock = repo / ".pygit" / "index.lock"
+    lock.write_text("held by another command\n")
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+    (git_copy / ".pygit").rename(git_copy / ".git")
+    before = {p.relative_to(repo).as_posix(): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+
+    git = subprocess.run(["git", *args], cwd=git_copy, capture_output=True)
+    code = main(args)
+
+    after = {p.relative_to(repo).as_posix(): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+    lock.unlink()
+    assert code == git.returncode == 128
+    assert after == before
