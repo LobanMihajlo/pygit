@@ -8,9 +8,10 @@ import re
 from typing import List, Optional
 
 from pygit.core.identity import TZ_OFFSET, resolve_identity, resolve_timestamp
-from pygit.core.index import Index
+from pygit.core.index import Index, index_file
 from pygit.core.refs import clear_merge_state, get_head, update_head
 from pygit.core.tree import build_tree_from_index
+from pygit.storage.lockfile import LockFile
 from pygit.storage.objects import ObjectError, read_object, write_object
 
 
@@ -253,11 +254,32 @@ def commit(
     8. Atomically updates HEAD reference.
     9. Cleans up MERGE_HEAD and MERGE_MSG upon successful ref update.
     Returns CommitResult.
+
+    All of it runs under index.lock (as in git), from reading the index until HEAD has
+    moved and the merge state is gone. merge and checkout change the index and the merge
+    state under the same lock, so a commit never mixes their old and new state: e.g. the
+    old index with a MERGE_HEAD that a running merge has just written, which would
+    record a "merge" commit without the other side's changes. A commit that finds the
+    lock taken fails instead (LockExistsError).
+
+    commit does not change the index, so the lock is never committed: leaving the `with`
+    removes it. Moving HEAD stays the single commit point (DD Section 2.4).
     """
     repo_path = Path(repo_root)
+    with LockFile(index_file(repo_path)) as lock:
+        raw = lock.read_existing()
+        index = Index() if raw is None else Index.from_bytes(raw)
+        return _commit_under_index_lock(repo_path, index, message, author, date)
 
-    # 1. Read index and check for unresolved conflicts
-    index = Index.read_from(repo_path)
+
+def _commit_under_index_lock(
+    repo_path: Path,
+    index: Index,
+    message: Optional[str],
+    author: Optional[str],
+    date: Optional[str],
+) -> CommitResult:
+    # 1. Check the index for unresolved conflicts
     if index.has_conflicts():
         unmerged_files = sorted(index.conflicts().keys())
         raise UnmergedConflictsError(unmerged_files)

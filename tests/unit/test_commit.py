@@ -457,3 +457,52 @@ def test_commit_with_a_line_break_in_the_author_commits_nothing(repo: Path, caps
     assert (code, capsys.readouterr().err) == (128, (
         "fatal: Invalid identity 'A\\nB' <'a@x'>: a name or email cannot contain '<', '>' or a line break\n"))
     assert get_head(repo) == ("main", None)
+
+
+# ---------------------------------------------------------------------------
+# commit holds index.lock from reading the index until HEAD has moved and the merge
+# state is gone, so it never interleaves with a merge (which writes MERGE_HEAD, the
+# worktree and the index under the same lock). The test runs commit at the worst moment,
+# from a hook inside merge.
+# ---------------------------------------------------------------------------
+
+_AUTHOR = ["--author", "A <a@example.com>", "--date", "1700000000 +0000"]
+
+
+def _conflicting_branches(repo: Path) -> None:
+    """main and feat both edit f.txt differently from their base: merging feat conflicts."""
+    (repo / "f.txt").write_text("base\n")
+    assert main(["add", "f.txt"]) == 0 and main(["commit", "-m", "base", *_AUTHOR]) == 0
+    assert main(["checkout", "-b", "feat"]) == 0
+    (repo / "f.txt").write_text("feat\n")
+    assert main(["add", "f.txt"]) == 0 and main(["commit", "-m", "feat", *_AUTHOR]) == 0
+    assert main(["checkout", "main"]) == 0
+    (repo / "f.txt").write_text("main\n")
+    assert main(["add", "f.txt"]) == 0 and main(["commit", "-m", "main", *_AUTHOR]) == 0
+
+
+def test_commit_during_a_merge_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    A commit that starts once merge has written MERGE_HEAD, before the merged index is
+    in place: without the lock it would read the old index (HEAD's tree) with the new
+    MERGE_HEAD and record a "merge" commit that drops feat's changes.
+    """
+    _conflicting_branches(repo)
+    _, main_sha = get_head(repo)
+    import pygit.core.merge as merge_module
+
+    real_write_merge_state = merge_module.write_merge_state
+    commit_codes = []
+
+    def write_then_commit(*args, **kwargs):
+        real_write_merge_state(*args, **kwargs)
+        commit_codes.append(main(["commit", "-m", "sneaked in", *_AUTHOR]))
+
+    monkeypatch.setattr(merge_module, "write_merge_state", write_then_commit)
+
+    assert main(["merge", "feat"]) == 1  # the merge conflicts
+    assert commit_codes == [128]  # git: "Unable to create '.../index.lock': File exists"
+    assert get_head(repo) == ("main", main_sha)
+    assert Index.read_from(repo).has_conflicts()
+    assert (repo / ".pygit" / "MERGE_HEAD").is_file()
+

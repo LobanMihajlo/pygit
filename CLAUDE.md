@@ -37,7 +37,8 @@ reads it via `git --git-dir=.pygit`.
   `materialize_entry`). Reuse them; don't re-derive modes or stat checks elsewhere.
 - Where the other shared rules live:
   - index read-modify-write: `update_index` (`core/index.py`), which holds index.lock from the
-    read to the write;
+    read to the write; `commit` holds index.lock too (from reading the index and MERGE_HEAD to
+    moving HEAD and clearing the merge state) without writing the index;
   - two-tree switches, used by checkout and by fast-forward merges: `plan_checkout` /
     `apply_checkout_plan` (`core/checkout.py`);
   - 3-way tree merge: the pure `plan_tree_merge` in `core/merge.py`;
@@ -104,5 +105,9 @@ reads it via `git --git-dir=.pygit`.
   `pygit diff` then differs from `git diff`, and merge3 from git where a file repeats lines; the
   merge-file differential test generates files without repeated lines for this reason.
 - pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
+- checkout and fast-forward merges release index.lock when they write the new index and move
+  HEAD afterwards (the DD 4.4 order: files, index, HEAD), as git does. A `commit` running in
+  that gap reads the new index with the old HEAD and commits the target's tree onto the old
+  branch. Closing it would mean moving HEAD while index.lock is held.
 - The syscall fault injector does not hook os.symlink/os.unlink/os.rmdir, so symlink creation and
   deletions are never failure points (covered by targeted crash tests where it matters).

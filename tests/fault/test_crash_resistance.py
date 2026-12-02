@@ -40,10 +40,10 @@ def test_crash_before_ref_lock_replace_leaves_stale_lock(tmp_path: Path, monkeyp
 
     Verifies:
     1. Process terminates with code 137 without running context manager rollback.
-    2. Stale main.lock remains on disk.
+    2. Stale main.lock remains on disk, and index.lock too: commit holds it throughout.
     3. refs/heads/main retains its previous valid commit SHA (atomic protection).
     4. Subsequent commit attempt fails-fast with 'lock exists' diagnostic.
-    5. Manual deletion of stale lock cleanly unblocks subsequent commits.
+    5. Manual deletion of the stale locks cleanly unblocks subsequent commits.
     6. git fsck --strict returns 0.
     """
     repo = tmp_path / "repo"
@@ -90,7 +90,9 @@ sys.exit(main(["commit", "-m", "Crashed commit", "--author", "Author <author@exa
 
     # Invariant 1: Stale lock exists on disk because __exit__ could not run
     lock_file = repo / ".pygit" / "refs" / "heads" / "main.lock"
+    index_lock = repo / ".pygit" / "index.lock"
     assert lock_file.is_file(), "Stale main.lock was not left on disk"
+    assert index_lock.is_file(), "Stale index.lock was not left on disk"
 
     # Invariant 2: Ref is NOT modified (still at parent commit)
     branch, current_sha = get_head(repo)
@@ -108,8 +110,9 @@ sys.exit(main(["commit", "-m", "Crashed commit", "--author", "Author <author@exa
     assert retry_res.returncode != 0
     assert "lock exists" in retry_res.stderr
 
-    # Invariant 4: User manually removes stale lock -> subsequent commit succeeds
+    # Invariant 4: User manually removes the stale locks -> subsequent commit succeeds
     lock_file.unlink()
+    index_lock.unlink()
     success_res = subprocess.run(
         [sys.executable, "-m", "pygit", "commit", "-m", "Success commit", "--author", "Author <author@example.com>", "--date", "1700000002 +0000"],
         cwd=repo,
@@ -524,7 +527,8 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
     reverse would risk losing the second parent silently. The leftover is visible: a new
     `merge` refuses, and the next commit would get a second parent again. The
     documented recovery, `merge --abort`, only clears the merge state (the index equals
-    HEAD), so the next commit has one parent.
+    HEAD), so the next commit has one parent. A `commit` dies holding index.lock, so its
+    stale lock is removed first (as for any lock left by a crash).
 
     committed_by: the clean merge commits itself, or `commit` finishes an interrupted
     merge (state left by a crash just before the merge's own commit).
@@ -555,6 +559,10 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
     assert _pygit(repo, "merge", "feat").returncode == 128  # "Merging is not possible ..."
     assert run_git_fsck(repo).returncode == 0
 
+    index_lock = repo / ".pygit" / "index.lock"
+    assert index_lock.exists() == (committed_by == "commit")
+    if committed_by == "commit":
+        index_lock.unlink()
     assert _pygit(repo, "merge", "--abort").returncode == 0
     assert get_head(repo)[1] == head_sha
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()

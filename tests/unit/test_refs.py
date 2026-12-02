@@ -90,10 +90,14 @@ def test_update_head_unborn_branch_concurrency(repo: Path, make_commit):
         update_head(repo, sha2, expected_old_sha=None)
 
 
-def test_commit_fails_if_ref_moves_between_check_and_lock(repo: Path, monkeypatch: pytest.MonkeyPatch):
+def test_commit_fails_if_ref_moves_between_check_and_lock(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, make_commit
+):
     """
-    If another commit lands concurrently and moves the ref before our lock is acquired,
-    the commit must fail and not silently replace the other commit.
+    If the branch moves after our commit read HEAD, before it takes the branch's lock,
+    the commit must fail and not silently replace the other commit. Another pygit commit
+    cannot do this (it waits for index.lock); a writer that does not take index.lock
+    can, e.g. another tool moving the branch.
     """
     (repo / "f.txt").write_text("0\n")
     main(["add", "f.txt"])
@@ -108,8 +112,9 @@ def test_commit_fails_if_ref_moves_between_check_and_lock(repo: Path, monkeypatc
     class OtherCommitLandsFirst(LockFile):
         def __enter__(self):
             monkeypatch.setattr(refs_module, "LockFile", LockFile)  # interleave only once
-            main(["commit", "-m", "B", "--author", "B <b@example.com>", "--date", "1700000100 +0000"])
-            other_commit.append(get_head(repo)[1])
+            other = make_commit(repo, "B", parents=[get_head(repo)[1]])
+            (repo / ".pygit" / "refs" / "heads" / "main").write_text(f"{other}\n")
+            other_commit.append(other)
             return super().__enter__()
 
     monkeypatch.setattr(refs_module, "LockFile", OtherCommitLandsFirst)
@@ -135,7 +140,7 @@ def test_commit_detached_head_fails_when_head_locked(repo: Path, make_commit):
     head_lock.write_text("stale lock\n")
 
     ret = main(["commit", "-m", "detached commit", "--author", "A <a@example.com>"])
-    assert ret == 1
+    assert ret == 128  # git: "cannot lock ref 'HEAD': ... File exists", fatal
     assert (repo / ".pygit" / "HEAD").read_text().strip() == sha1
 
 

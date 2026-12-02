@@ -19,7 +19,7 @@ from pygit.core.commit import (
 from pygit.core.identity import IdentityError, InvalidDateError
 from pygit.core.refs import BrokenRefError, RefError
 from pygit.core.worktree import find_repo_root
-from pygit.storage.lockfile import LockError
+from pygit.storage.lockfile import LockError, LockExistsError
 
 
 @dataclass(frozen=True)
@@ -113,6 +113,9 @@ class CommitCommand(BaseCommand):
             sys.stderr.write(
                 f"fatal: cannot lock ref 'HEAD': unable to resolve reference '{e.refname}': reference broken\n"
             )
+            return 128
+        except LockExistsError as e:  # index.lock or the branch's lock is taken: fatal in git
+            sys.stderr.write(f"fatal: {e}\n")
             return 128
         except (RefError, LockError) as e:
             sys.stderr.write(f"fatal: Failed to update ref: {e}\n")
