@@ -24,8 +24,8 @@ class Merge3Result:
     """Result of a 3-way merge operation."""
     content: bytes
     is_conflict: bool
-    conflict_count: int = 0
-    is_binary: bool = False
+    conflict_count: int
+    is_binary: bool
 
 
 def extract_changes(edits: List[Edit]) -> List[Change]:
@@ -36,6 +36,9 @@ def extract_changes(edits: List[Edit]) -> List[Change]:
     changes: List[Change] = []
     i = 0
     n = len(edits)
+    # Base index right after the last equal line: where the next change starts. Two
+    # changes always have an equal line between them (the inner loop takes every
+    # insert and delete in a row), so only equal lines need to move it.
     curr_a = 0
 
     while i < n:
@@ -55,7 +58,6 @@ def extract_changes(edits: List[Edit]) -> List[Change]:
             if e.op == "delete":
                 if e.a_idx is not None:
                     c_end = e.a_idx + 1
-                    curr_a = c_end
             elif e.op == "insert":
                 new_lines.append(e.line)
             i += 1
@@ -184,8 +186,8 @@ def merge3_lines(
     base: List[bytes],
     ours: List[bytes],
     theirs: List[bytes],
-    ours_label: str = "HEAD",
-    theirs_label: str = "branch",
+    ours_label: str,
+    theirs_label: str,
 ) -> Tuple[List[bytes], bool, int]:
     """
     Perform 3-way line merge across line sequences (DD 5.3), shaped like the line merge
@@ -214,16 +216,13 @@ def merge3_lines(
     changes_o = extract_changes(diff_o)
     changes_t = extract_changes(diff_t)
 
+    # Both sides differ from base (the shortcuts above), so both diffs have changes.
     all_ranges: List[Tuple[int, int]] = []
     for c in changes_o:
         all_ranges.append((c.base_start, c.base_end))
     for c in changes_t:
         all_ranges.append((c.base_start, c.base_end))
-
-    if not all_ranges:
-        return list(base), False, 0
-
-    all_ranges.sort(key=lambda r: (r[0], r[1]))
+    all_ranges.sort()  # by start, then end
 
     # Merge touching or overlapping ranges into disjoint unified regions
     merged_regions: List[Tuple[int, int]] = []
@@ -279,8 +278,8 @@ def merge3(
     base: bytes,
     ours: bytes,
     theirs: bytes,
-    ours_label: str = "HEAD",
-    theirs_label: str = "branch",
+    ours_label: str,
+    theirs_label: str,
 ) -> Merge3Result:
     """
     Perform 3-way merge on raw byte buffers.

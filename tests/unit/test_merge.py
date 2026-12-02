@@ -24,17 +24,25 @@ BIN_OURS = b"\x00ours_binary\x01\x02"
 BIN_THEIRS = b"\x00theirs_binary\x01\x02"
 
 
-@pytest.mark.parametrize(("ours", "theirs", "conflict"), [
-    pytest.param(BIN_OURS, BIN_THEIRS, True, id="both_changed_conflict_keeps_ours"),
-    pytest.param(BIN_OURS, BIN_BASE, False, id="only_ours_changed"),
-    pytest.param(BIN_OURS, BIN_OURS, False, id="same_change_on_both_sides"),
-])
-def test_merge3_binary_files(ours: bytes, theirs: bytes, conflict: bool):
-    """A NUL byte makes the file binary: merged whole-file, never line by line; on a
-    conflict the worktree keeps ours (git does the same)."""
-    res = merge3(BIN_BASE, ours, theirs)
+TEXT_BASE, TEXT_OURS, TEXT_THEIRS = b"base\n", b"ours\n", b"theirs\n"
 
-    assert (res.is_binary, res.is_conflict, res.conflict_count, res.content) == (True, conflict, int(conflict), ours)
+
+@pytest.mark.parametrize(("base", "ours", "theirs", "content", "conflict"), [
+    pytest.param(BIN_BASE, BIN_OURS, BIN_THEIRS, BIN_OURS, True, id="both_changed_conflict_keeps_ours"),
+    pytest.param(BIN_BASE, BIN_OURS, BIN_BASE, BIN_OURS, False, id="only_ours_changed"),
+    pytest.param(BIN_BASE, BIN_BASE, BIN_THEIRS, BIN_THEIRS, False, id="only_theirs_changed"),
+    pytest.param(BIN_BASE, BIN_OURS, BIN_OURS, BIN_OURS, False, id="same_change_on_both_sides"),
+    pytest.param(BIN_BASE, TEXT_OURS, TEXT_THEIRS, TEXT_OURS, True, id="only_base_binary"),
+    pytest.param(TEXT_BASE, BIN_OURS, TEXT_THEIRS, BIN_OURS, True, id="only_ours_binary"),
+    pytest.param(TEXT_BASE, TEXT_OURS, BIN_THEIRS, TEXT_OURS, True, id="only_theirs_binary"),
+])
+def test_merge3_binary_files(base: bytes, ours: bytes, theirs: bytes, content: bytes, conflict: bool):
+    """A NUL byte in any of the three versions makes the file binary: merged whole-file,
+    never line by line (no conflict markers); on a conflict the worktree keeps ours
+    (git does the same)."""
+    res = merge3(base, ours, theirs, "HEAD", "feature")
+
+    assert (res.is_binary, res.is_conflict, res.conflict_count, res.content) == (True, conflict, int(conflict), content)
 
 
 def test_merge3_custom_labels():

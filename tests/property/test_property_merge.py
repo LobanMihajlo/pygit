@@ -114,7 +114,7 @@ def test_property_merge3_identical_changes(base: bytes, x: bytes):
     merge3(base, x, x) == x
     When both sides make identical changes, the result is x with zero conflicts.
     """
-    res = merge3(base, x, x)
+    res = merge3(base, x, x, "HEAD", "feature")
     assert not res.is_conflict
     assert res.conflict_count == 0
     assert res.content == x
@@ -128,7 +128,7 @@ def test_property_merge3_unilateral_theirs(base: bytes, x: bytes):
     merge3(base, base, x) == x
     When only theirs changes and ours is untouched, the result is x cleanly.
     """
-    res = merge3(base, base, x)
+    res = merge3(base, base, x, "HEAD", "feature")
     assert not res.is_conflict
     assert res.conflict_count == 0
     assert res.content == x
@@ -142,7 +142,7 @@ def test_property_merge3_unilateral_ours(base: bytes, x: bytes):
     merge3(base, x, base) == x
     When only ours changes and theirs is untouched, the result is x cleanly.
     """
-    res = merge3(base, x, base)
+    res = merge3(base, x, base, "HEAD", "feature")
     assert not res.is_conflict
     assert res.conflict_count == 0
     assert res.content == x
@@ -155,7 +155,7 @@ def test_property_merge3_idempotence(x: bytes):
     Idempotent merge:
     merge3(x, x, x) == x
     """
-    res = merge3(x, x, x)
+    res = merge3(x, x, x, "HEAD", "feature")
     assert not res.is_conflict
     assert res.conflict_count == 0
     assert res.content == x
@@ -191,6 +191,6 @@ def test_property_merge3_keeps_both_sides_disjoint_edits(case):
     """Edits to different parts of the file, apart by at least one line, merge cleanly
     and the result has both (the general algorithm, not the identical-side shortcuts)."""
     base, ours, theirs, expected = case
-    res = merge3(base, ours, theirs)
+    res = merge3(base, ours, theirs, "HEAD", "feature")
 
-    assert (res.content, res.conflict_count) == (expected, 0)
+    assert (res.content, res.is_conflict, res.conflict_count, res.is_binary) == (expected, False, 0, False)

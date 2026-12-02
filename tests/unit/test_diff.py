@@ -10,6 +10,7 @@ import pytest
 from pygit.cli import main
 from pygit.algo.diff import (
     Edit,
+    _myers_core,
     apply_patch,
     compute_numstat,
     format_hunk_header,
@@ -309,6 +310,47 @@ def test_apply_patch_detects_corrupt_script():
     ]
     with pytest.raises(ValueError, match="Edit script did not consume all lines"):
         apply_patch(a, incomplete_edits)
+
+
+@pytest.mark.parametrize(("a", "b", "expected"), [
+    pytest.param([b"x\n", b"y\n"], [b"x\n", b"y\n"],
+                 [Edit("equal", b"x\n", 5, 7), Edit("equal", b"y\n", 6, 8)], id="equal_sequences"),
+    pytest.param([b"x\n", b"p\n", b"y\n"], [b"x\n", b"q\n", b"y\n"],
+                 [Edit("equal", b"x\n", 5, 7), Edit("delete", b"p\n", 6, None),
+                  Edit("insert", b"q\n", None, 8), Edit("equal", b"y\n", 7, 9)], id="starts_with_an_equal_line"),
+])
+def test_myers_core_on_sequences_with_a_common_start(a, b, expected):
+    """
+    myers_diff cuts the common prefix and suffix before the search, so through it the
+    search always starts at a mismatch. The search itself handles any input: equal
+    lines at the start are its first snake, and offsets shift every index.
+    """
+    assert _myers_core(a, b, a_offset=5, b_offset=7) == expected
+
+
+def test_apply_patch_accepts_a_as_lines():
+    """A may be given already split into lines, as myers_diff takes it."""
+    a, b = [b"one\n", b"two\n"], [b"one\n", b"three\n"]
+
+    assert apply_patch(a, myers_diff(a, b)) == b"one\nthree\n"
+
+
+@pytest.mark.parametrize(("edits", "error"), [
+    pytest.param([Edit("equal", b"x\n", 0, 0), Edit("equal", b"y\n", 1, 1)],
+                 "Edit script extends beyond sequence A", id="equal_past_the_end"),
+    pytest.param([Edit("equal", b"x\n", 0, 0), Edit("delete", b"y\n", 1, None)],
+                 "Delete edit extends beyond sequence A", id="delete_past_the_end"),
+    pytest.param([Edit("delete", b"y\n", 0, None)], "Delete line mismatch at index 0", id="delete_wrong_line"),
+    pytest.param([Edit("delete", b"x\n", 1, None)], "Delete edit a_idx mismatch", id="delete_wrong_a_idx"),
+    pytest.param([Edit("insert", b"n\n", None, 1), Edit("equal", b"x\n", 0, 1)],
+                 "Insert edit b_idx mismatch", id="insert_wrong_b_idx"),
+    pytest.param([Edit("move", b"x\n", 0, 0)], "Unknown edit operation: move", id="unknown_operation"),  # type: ignore[arg-type]
+])
+def test_apply_patch_refuses_an_inconsistent_script(edits, error: str):
+    """A = 'x\\n'. Each script breaks one rule and is refused with a message naming it
+    (an edit past the end of A is refused too, not an IndexError)."""
+    with pytest.raises(ValueError, match=f"^{error}"):
+        apply_patch(b"x\n", edits)
 
 
 def test_unified_diff_two_distant_hunks():

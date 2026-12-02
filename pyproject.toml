@@ -32,9 +32,16 @@ pygit = "pygit.cli:main"
 # Performance tests (DD 6.5) are slow and check speed, not logic: they are left out of
 # the default run (and so of mutmut's). Run them with `pytest -m performance`.
 addopts = "-m 'not performance'"
+testpaths = ["tests"]  # not mutants/, mutmut's working copy of the sources and tests
 markers = [
     "performance: time and memory budgets of DD 6.5 (run with -m performance)",
 ]
+
+[tool.mutmut]
+# Mutation testing (DD 6.4): the whole package is copied so imports work, but only the
+# algorithmic core and the two storage primitives are mutated.
+source_paths = ["pygit/"]
+only_mutate = ["pygit/algo/*.py", "pygit/storage/objects.py", "pygit/storage/lockfile.py"]
 
 [tool.ruff]
 target-version = "py312"

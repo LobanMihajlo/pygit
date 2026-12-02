@@ -10,6 +10,8 @@ import pytest
 
 from pygit.algo.diff import (
     compute_numstat,
+    format_unified_diff,
+    generate_unified_hunks,
     myers_diff,
     split_lines,
 )
@@ -185,6 +187,67 @@ def _pygit_and_git_diff(repo: Path, capsysbinary, cached: bool = False) -> tuple
     pygit_out = capsysbinary.readouterr().out
     git = subprocess.run(["git"] + args, cwd=repo, env=GIT_ENV, capture_output=True, check=True)
     return pygit_out, git.stdout
+
+
+def _hunks_of_pygit_and_git(tmp_path: Path, a: bytes, b: bytes, context: int | None) -> tuple[str, str]:
+    """
+    The hunks (from the first '@@' on) of pygit's unified diff of a and b and of
+    `git diff --no-index`. context=None is pygit's default context (what `pygit diff`
+    uses) against git's default; a number is passed as context_lines and as -U.
+    Every line differs from every other, so the shortest diff is unique and git's
+    heuristics, which only choose between equally short diffs, play no part.
+    """
+    hunks = generate_unified_hunks(myers_diff(split_lines(a), split_lines(b)),
+                                   **({} if context is None else {"context_lines": context}))
+    ours = format_unified_diff("f", "f", hunks)
+    (tmp_path / "a").write_bytes(a)
+    (tmp_path / "b").write_bytes(b)
+    git = subprocess.run(
+        ["git", "diff", "--no-index", "--no-color", *([] if context is None else [f"-U{context}"]), "a", "b"],
+        cwd=tmp_path, env=GIT_ENV, capture_output=True, text=True,
+    )
+    assert git.returncode == 1  # the files differ
+    return ours[ours.index("@@"):], git.stdout[git.stdout.index("@@"):]
+
+
+def _numbered(lines: range) -> bytes:
+    """Lines that start with a digit: git never shows them as the function context after
+    a hunk header ('@@ -4,2 +3,0 @@ <line>'), which pygit does not print."""
+    return b"".join(f"{i} line\n".encode() for i in lines)
+
+
+@pytest.mark.parametrize("gap", [5, 6, 7], ids=lambda g: f"{g}_lines_between")
+def test_hunk_context_and_joining_match_git(tmp_path: Path, gap: int):
+    """
+    Default context: 3 lines around a change, cut at the file's ends. Two changes are one
+    hunk when at most 6 (2 x 3) unchanged lines lie between them, and two hunks when 7.
+    """
+    a = _numbered(range(1, 41))
+    b = a.replace(b"\n10 line\n", b"\n10 changed\n").replace(
+        f"\n{11 + gap} line\n".encode(), f"\n{11 + gap} changed\n".encode())
+
+    ours, git = _hunks_of_pygit_and_git(tmp_path, a, b, context=None)
+
+    assert ours == git
+    assert ours.count("@@ -") == (1 if gap <= 6 else 2)
+
+
+@pytest.mark.parametrize(("a", "b"), [
+    pytest.param(_numbered(range(1, 9)), _numbered(range(1, 5)) + b"new\n" + _numbered(range(5, 9)),
+                 id="insertion_inside"),
+    pytest.param(_numbered(range(1, 9)), b"new\n" + _numbered(range(1, 9)), id="insertion_at_the_start"),
+    pytest.param(_numbered(range(1, 9)), _numbered(range(1, 9)) + b"new\n", id="insertion_at_the_end"),
+    pytest.param(_numbered(range(1, 9)), _numbered(range(1, 4)) + _numbered(range(6, 9)), id="deletion_inside"),
+    pytest.param(_numbered(range(1, 9)), _numbered(range(3, 9)), id="deletion_at_the_start"),
+])
+def test_hunks_without_context_match_git(tmp_path: Path, a: bytes, b: bytes):
+    """
+    With no context lines a hunk can hold only added or only deleted lines; its header
+    then names the line before the change on the side that has none (git diff -U0).
+    """
+    ours, git = _hunks_of_pygit_and_git(tmp_path, a, b, context=0)
+
+    assert ours == git
 
 
 def test_unified_diff_lone_cr_is_not_a_line_break(compat_repo: Path, capsysbinary):

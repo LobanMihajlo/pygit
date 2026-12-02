@@ -120,7 +120,7 @@ def test_find_merge_bases_criss_cross():
     assert bases_rev == ["A", "B"]
 
     # find_merge_base should raise MultipleMergeBasesError in single-base mode
-    with pytest.raises(MultipleMergeBasesError) as exc_info:
+    with pytest.raises(MultipleMergeBasesError, match="^Multiple merge bases detected between commits 'C' and 'D'") as exc_info:
         find_merge_base(graph, "C", "D")
     assert exc_info.value.candidates == ["A", "B"]
 
@@ -149,7 +149,7 @@ def test_find_merge_bases_disconnected():
         "B1": [],
     }
     assert find_merge_bases(graph, "A2", "B2") == []
-    with pytest.raises(NoMergeBaseError):
+    with pytest.raises(NoMergeBaseError, match="^No common ancestor found between commits 'A2' and 'B2'$"):
         find_merge_base(graph, "A2", "B2")
 
 

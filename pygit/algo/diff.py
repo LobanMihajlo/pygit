@@ -12,8 +12,8 @@ class Edit:
     """Represents a single atomic edit operation on a line of bytes."""
     op: Literal["equal", "insert", "delete"]
     line: bytes
-    a_idx: Optional[int] = None  # 0-based line index in sequence A (None for insert)
-    b_idx: Optional[int] = None  # 0-based line index in sequence B (None for delete)
+    a_idx: Optional[int]  # 0-based line index in sequence A (None for insert)
+    b_idx: Optional[int]  # 0-based line index in sequence B (None for delete)
 
 
 @dataclass(frozen=True)
@@ -150,7 +150,7 @@ def myers_diff(a: List[bytes], b: List[bytes]) -> List[Edit]:
     n_mid = len(a_mid)
     m_mid = len(b_mid)
 
-    middle_edits: List[Edit] = []
+    middle_edits: List[Edit]  # every branch below sets it
 
     # Handle fast paths where middle slice of A or B is empty
     if n_mid == 0 and m_mid == 0:
@@ -208,8 +208,9 @@ def _myers_core(
         trace.append(dict(v))
 
         for k in range(-d, d + 1, 2):
-            # Decide whether to take a vertical step (DOWN, insert) or horizontal step (RIGHT, delete)
-            if k == -d or (k != d and v.get(k - 1, -1) < v.get(k + 1, -1)):
+            # Decide whether to take a vertical step (DOWN, insert) or horizontal step (RIGHT, delete).
+            # Inside the band (k != -d, d) both neighbours k-1 and k+1 were set in step d-1.
+            if k == -d or (k != d and v[k - 1] < v[k + 1]):
                 prev_k = k + 1
                 x = v[prev_k]      # Down from k+1: x is same, y increases by 1
             else:
@@ -255,7 +256,7 @@ def _backtrack(
         v_prev = trace[d]
 
         # Determine whether we arrived from k+1 (Down/Insert) or k-1 (Right/Delete)
-        if k == -d or (k != d and v_prev.get(k - 1, -1) < v_prev.get(k + 1, -1)):
+        if k == -d or (k != d and v_prev[k - 1] < v_prev[k + 1]):
             prev_k = k + 1
         else:
             prev_k = k - 1

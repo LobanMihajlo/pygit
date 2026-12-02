@@ -6,6 +6,7 @@ Automatically discovered across tests/unit/, tests/compat/, and tests/fault/.
 import argparse
 import os
 from pathlib import Path
+import resource
 import shutil
 import subprocess
 import pytest
@@ -14,6 +15,28 @@ from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
 from pygit.core.commands.init import InitCommand
 from pygit.core.refs import get_head
+
+# Memory cap for each test process under mutmut. A mutant that breaks a loop condition
+# (an index that never moves, a list that keeps growing) can allocate gigabytes within
+# seconds, before mutmut's CPU-time limit stops it; with one test process per CPU, a
+# few of them fill the machine's RAM. Past the cap such a mutant gets a MemoryError,
+# which fails its tests, so it counts as killed. A normal test run stays well below it.
+MUTMUT_MEMORY_LIMIT = 2 * 1024**3
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """
+    Apply MUTMUT_MEMORY_LIMIT when running under mutmut, which sets MUTANT_UNDER_TEST in
+    every phase (an empty value in its clean run); a plain pytest run is not limited.
+    mutmut starts each mutant's test process as a fork of its own, so all of them
+    inherit the limit. RLIMIT_AS caps address space; Linux enforces it, macOS does not.
+    """
+    if "MUTANT_UNDER_TEST" not in os.environ:
+        return
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    limit = MUTMUT_MEMORY_LIMIT if hard == resource.RLIM_INFINITY else min(MUTMUT_MEMORY_LIMIT, hard)
+    if soft == resource.RLIM_INFINITY or soft > limit:
+        resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
 
 
 @pytest.fixture(autouse=True)

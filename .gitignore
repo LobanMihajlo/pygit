@@ -218,3 +218,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# mutmut (DD 6.4): mutated copies of the sources and run state
+mutants/
