@@ -102,27 +102,34 @@ reads it via `git --git-dir=.pygit`.
   `a` exists and `a/b` is asked for, or the reverse), git switches the worktree and index
   first and only then fails (exit 128, HEAD unchanged); pygit checks before any write
   (test in `tests/unit/test_checkout.py`; the exit code is compared with git).
+- `checkout --force` refuses an unreadable index (bad checksum, unsafe path, unsupported
+  extension) with exit 128: pygit never guesses what the index held. git rebuilds the index
+  from the target and switches. Recovery: delete `.pygit/index`, then
+  `pygit checkout --force <branch>` (test in `tests/unit/test_checkout.py`).
+- No built-in empty tree. git treats the empty tree (4b825dc…) as always present, so a commit
+  made with git's plumbing (`git commit-tree 4b825dc…`) or a diff against it
+  (`git diff 4b825dc… HEAD`) can name it without its object file; pygit reads only stored
+  objects and refuses such a repository ("object not found"). pygit's own commands never need
+  it (test in `tests/unit/test_storage.py`).
 - A merge that refuses touches nothing. When git's merge strategy refuses (exit 2), git then
   restores its pre-merge state with a hard reset plus auto-stash, which can rewrite the worktree
   (even delete untracked files); the differential test compares pygit with the pre-merge state.
 
-## Known open issues (remove entries as they are fixed)
+## Known limitations (accepted; remove an entry if it is ever addressed)
 
-- myers_diff does not slide a change past equal lines as git's xdiff does: for `0 x z` -> `x z z`
-  git adds the second `z` after the first, pygit before it (an equally short, different patch).
-  `pygit diff` then differs from `git diff`, and merge3 from git where a file repeats lines; the
-  merge-file differential test generates files without repeated lines for this reason.
-- pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
-- `pygit diff` hunk headers carry no function context: git prints the nearest earlier line that
-  starts with a letter, `_` or `$` after the header (`@@ -3,4 +3,4 @@ def f():`), pygit prints
-  only `@@ -3,4 +3,4 @@`. The hunk tests against git use lines that start with digits.
-- checkout and fast-forward merges release index.lock when they write the new index and move
-  HEAD afterwards (the DD 4.4 order: files, index, HEAD), as git does. A `commit` running in
+- Not in the DD: myers_diff does not slide a change past equal lines as git's xdiff does: for
+  `0 x z` -> `x z z` git adds the second `z` after the first, pygit before it (an equally short,
+  different patch). `pygit diff` then differs from `git diff`, and merge3 from git where a file
+  repeats lines; the merge-file differential test generates files without repeated lines for
+  this reason.
+- Not in the DD: `pygit diff` hunk headers carry no function context: git prints the nearest
+  earlier line that starts with a letter, `_` or `$` after the header
+  (`@@ -3,4 +3,4 @@ def f():`), pygit prints only `@@ -3,4 +3,4 @@`. The hunk tests against
+  git use lines that start with digits.
+- Shared with git: checkout and fast-forward merges release index.lock when they write the new
+  index and move HEAD afterwards (the DD 4.4 order: files, index, HEAD). A `commit` running in
   that gap reads the new index with the old HEAD and commits the target's tree onto the old
   branch. Closing it would mean moving HEAD while index.lock is held.
-- `checkout --force` with an unreadable index (bad checksum, unsafe path, unsupported
-  extension) refuses with exit 128. git rebuilds the index from the target and switches,
-  so `checkout -f` is git's way out of a corrupt index; pygit has none besides deleting
-  `.pygit/index` by hand.
-- The syscall fault injector does not hook os.symlink/os.unlink/os.rmdir, so symlink creation and
-  deletions are never failure points (covered by targeted crash tests where it matters).
+- Tests only: the syscall fault injector does not hook os.symlink/os.unlink/os.rmdir, so symlink
+  creation and deletions are never failure points (covered by targeted crash tests where it
+  matters).

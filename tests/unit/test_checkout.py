@@ -666,3 +666,26 @@ def test_checkout_new_branch_blocked_by_a_ref_changes_nothing(repo_with_commit, 
     assert (repo / ".pygit" / "index").read_bytes() == index_bytes
     assert get_head(repo) == head
     assert (repo / ".pygit" / "MERGE_HEAD").read_text() == f"{first}\n"
+
+
+def test_checkout_force_refuses_a_corrupt_index_and_recovers_once_it_is_deleted(
+    repo_with_commit: tuple[Path, str], git_listing
+):
+    """
+    An unreadable index is refused even with --force: pygit never guesses what it held
+    (git rebuilds it from the target instead; an intentional divergence, see CLAUDE.md).
+    The recovery is to delete .pygit/index; checkout --force then restores HEAD's files.
+    """
+    repo, _ = repo_with_commit
+    (repo / "file1.txt").write_text("local edit\n", encoding="utf-8")
+    index = repo / ".pygit" / "index"
+    index.write_bytes(b"not an index")
+
+    assert main(["checkout", "--force", "main"]) == 128
+    assert index.read_bytes() == b"not an index"
+    assert (repo / "file1.txt").read_text(encoding="utf-8") == "local edit\n"
+
+    index.unlink()
+    assert main(["checkout", "--force", "main"]) == 0
+    assert git_listing.staged(repo) == git_listing.tree(repo, "HEAD")
+    assert (repo / "file1.txt").read_text(encoding="utf-8") == "initial version\n"

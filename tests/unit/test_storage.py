@@ -123,6 +123,20 @@ def test_read_object_not_found(temp_repo):
         read_object(temp_repo, non_existent_sha)
 
 
+@pytest.mark.parametrize("obj_type, content", [("tree", b""), ("blob", b"")], ids=["empty_tree", "empty_blob"])
+def test_read_object_has_no_built_in_empty_objects(temp_repo, obj_type: str, content: bytes):
+    """
+    Only objects stored in the repository exist for pygit. git builds the empty tree
+    (4b825dc...) in, so a commit or diff can name it unwritten; pygit refuses such a
+    repository instead (an intentional divergence, see CLAUDE.md).
+    """
+    (temp_repo / ".pygit" / "objects").mkdir(parents=True)
+    sha = hash_object(obj_type, content)[0]
+
+    with pytest.raises(ObjectNotFoundError, match=f"^Object {sha} not found at "):
+        read_object(temp_repo, sha)
+
+
 def test_read_object_reads_a_large_object_written_by_git(tmp_path: Path):
     """
     read_object reads the file in 64 KB chunks; an object that compresses to several
