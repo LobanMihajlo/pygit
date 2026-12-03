@@ -7,10 +7,10 @@ reads it via `git --git-dir=.pygit`.
 ## Ground truth
 
 - `Design Document_ PyGit.md` is the approved spec (in Ukrainian): formats, algorithms, fault model,
-  test strategy, milestones M1–M6. **Read only lines 1–330**: lines 331+ are base64 images.
+  test strategy, milestones M1–M6. **Read only lines 1–346**: lines 347+ are base64 images.
   Don't edit the DD without asking. When code and DD disagree, flag it rather than silently
   picking one.
-- Status: M1–M5 are implemented; **M6 (gc, mutation testing, performance tests) is not started**.
+- Status: M1–M6 are implemented (M6: `gc`, mutation testing, performance tests).
   Scope extension beyond the DD has not been agreed yet; don't add out-of-scope features unprompted.
 
 ## Course grading rules (shape every decision)
@@ -51,6 +51,8 @@ reads it via `git --git-dir=.pygit`.
 ```bash
 .venv/bin/python -m pytest                    # full suite (~1 min)
 .venv/bin/python -m pytest tests/unit         # also: tests/compat, tests/fault, tests/property
+.venv/bin/python -m pytest -m performance     # DD 6.5 budgets and scaling (deselected by default)
+.venv/bin/mutmut run && .venv/bin/mutmut results   # mutation testing, DD 6.4 (~10 min)
 .venv/bin/python -m pygit <cmd> ...           # run the CLI
 ```
 
@@ -66,7 +68,13 @@ reads it via `git --git-dir=.pygit`.
 ## Testing conventions
 
 - Layers: `unit/`, `compat/` (real git is the oracle), `fault/` (syscall fault injection, short
-  writes, `os._exit(137)` crash tests), `property/` (Hypothesis). Performance and mutation are M6.
+  writes, `os._exit(137)` crash tests), `property/` (Hypothesis), `performance/` (DD 6.5: a time
+  budget and a correctness oracle per scenario, plus n vs 2n scaling; marked `performance`).
+- Mutation testing (DD 6.4): `[tool.mutmut]` in `pyproject.toml` mutates `algo/`,
+  `storage/objects.py` and `storage/lockfile.py`. `tests/conftest.py` caps each test process at
+  2 GB under mutmut (Linux enforces it), so a runaway mutant fails instead of exhausting RAM.
+  A surviving mutant is either killed by a new test or shown to be equivalent; don't silence
+  one with `# pragma: no mutate` (it disables every mutation on that line).
 - `tests/conftest.py` autouse fixtures pin git config (`GIT_CONFIG_GLOBAL=/dev/null`) and run
   `git fsck --strict` on every test repo at teardown; tests must leave valid repos.
 - Prefer comparing **full** output/state with git (`git diff`, `ls-files --stage`, `status --porcelain`)
@@ -105,6 +113,9 @@ reads it via `git --git-dir=.pygit`.
   `pygit diff` then differs from `git diff`, and merge3 from git where a file repeats lines; the
   merge-file differential test generates files without repeated lines for this reason.
 - pygit cannot read git's built-in empty tree (4b825dc…) when git never wrote it as an object.
+- `pygit diff` hunk headers carry no function context: git prints the nearest earlier line that
+  starts with a letter, `_` or `$` after the header (`@@ -3,4 +3,4 @@ def f():`), pygit prints
+  only `@@ -3,4 +3,4 @@`. The hunk tests against git use lines that start with digits.
 - checkout and fast-forward merges release index.lock when they write the new index and move
   HEAD afterwards (the DD 4.4 order: files, index, HEAD), as git does. A `commit` running in
   that gap reads the new index with the old HEAD and commits the target's tree onto the old

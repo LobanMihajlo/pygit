@@ -23,10 +23,16 @@ test = [
     "pytest>=7.0.0",
     "hypothesis>=6.0.0",
     "ruff>=0.6.0",
+    "mutmut>=3.9,<4",  # mutation testing (DD 6.4); [tool.mutmut] below is mutmut 3's format
 ]
 
 [project.scripts]
 pygit = "pygit.cli:main"
+
+[tool.setuptools.packages.find]
+# Only pygit: mutmut leaves a mutated copy of the sources in mutants/, and with two
+# top-level packages setuptools refuses to guess which one to install.
+include = ["pygit*"]
 
 [tool.pytest.ini_options]
 # Performance tests (DD 6.5) are slow and check speed, not logic: they are left out of
