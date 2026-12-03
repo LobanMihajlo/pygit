@@ -22,7 +22,7 @@ from pygit.core.merge import (
     merge,
 )
 from pygit.core.identity import IdentityError
-from pygit.core.refs import ConcurrencyError, RefError
+from pygit.core.refs import RefError
 from pygit.core.index import IndexCorruptError
 from pygit.core.worktree import BeyondSymlinkError, find_repo_root
 from pygit.storage.lockfile import LockError, LockExistsError
@@ -127,13 +127,13 @@ class MergeCommand(BaseCommand):
         except IdentityError as e:
             print(f"fatal: {e}", file=sys.stderr)
             return 128
-        except RefError as e:
+        except RefError as e:  # also a ref moved by another process (ConcurrencyError)
             print(str(e), file=sys.stderr)
             return 1
         except LockExistsError as e:  # index.lock (or the branch's lock) is taken: fatal in git
             print(f"fatal: {e}", file=sys.stderr)
             return 128
-        except (LockError, ConcurrencyError) as e:
+        except LockError as e:
             print(f"fatal: {e}", file=sys.stderr)
             return 1
         except Exception as e:

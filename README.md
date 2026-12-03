@@ -33,10 +33,10 @@ Production code is classified into **Core** (named algorithms and data formats),
 > [!NOTE]
 > **Line Count Breakdown**:
 > - **Core**: 2,578 code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/merge.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `core/gc.py`, `storage/objects.py`, `storage/lockfile.py`.
-> - **Judgment**: 540 code lines across `core/log.py`, `core/worktree.py`, `core/branch.py`, `core/identity.py`, `core/add.py`, `storage/fs.py`.
-> - **Core + Judgment**: **3,118 code lines**.
-> - **Excluded**: 977 code lines (`cli.py`, `core/commands/*`, `core/init.py`, package `__init__.py`/`__main__.py`).
-> - **Total production code**: **4,095 code lines**.
+> - **Judgment**: 531 code lines across `core/log.py`, `core/worktree.py`, `core/branch.py`, `core/identity.py`, `core/add.py`, `storage/fs.py`.
+> - **Core + Judgment**: **3,109 code lines**.
+> - **Excluded**: 974 code lines (`cli.py`, `core/commands/*`, `core/init.py`, package `__init__.py`/`__main__.py`).
+> - **Total production code**: **4,083 code lines**.
 
 #### Detailed Code Classification by File
 
@@ -56,7 +56,7 @@ Production code is classified into **Core** (named algorithms and data formats),
 | `pygit/storage/objects.py` | 77 | **Core** | Content-addressed loose object store, atomic object write, typed read errors (missing, unreadable, corrupt) |
 | `pygit/storage/lockfile.py` | 73 | **Core** | Lock-file protocol (`O_EXCL`, atomic rename commit point, stale-lock error, `read_existing`) |
 | `pygit/core/log.py` | 96 | **Judgment** | Loading the commit graph from storage; date-ordered history traversal; unreadable parents are errors; git's log formats (full and oneline, git date format) |
-| `pygit/core/worktree.py` | 202 | **Judgment** | Worktree rules: path conversion, scanning, disk → index entry, stat-based change check with racy-git handling, paths beyond a symlink, materialization |
+| `pygit/core/worktree.py` | 193 | **Judgment** | Worktree rules: path conversion, scanning, reading a path as git stores it, stat-based change check with racy-git handling, paths beyond a symlink, materialization |
 | `pygit/core/branch.py` | 99 | **Judgment** | Branch listing, creation (name rules, refs in the way, existence re-checked under the lock, never force-moving the current branch), deletion (refuses an unmerged branch unless forced) |
 | `pygit/core/identity.py` | 66 | **Judgment** | Author/committer identity and date resolution (flags, config, timezone rules) |
 | `pygit/core/add.py` | 22 | **Judgment** | `add`: stat before read, stage files and deletions inside `update_index` |
@@ -72,10 +72,10 @@ Production code is classified into **Core** (named algorithms and data formats),
 | `pygit/core/commands/gc.py` | 57 | Excluded | `GcCommand` CLI adapter: dry run by default, `--prune` |
 | `pygit/core/commands/base.py` | 15 | Excluded | `BaseCommand` abstract class for typed CLI commands |
 | `pygit/core/init.py` | 12 | Excluded | Repository directory layout |
-| `pygit/cli.py` | 52 | Excluded | Top-level parser, subcommand registry, exit codes |
+| `pygit/cli.py` | 49 | Excluded | Top-level parser, subcommand registry, exit codes |
 | Package boilerplate & exports | 67 | Excluded | `__init__.py`, `__main__.py`, package re-exports |
-| **Total Core + Judgment** | **3,118** | | |
-| **Total Production Code** | **4,095** | | |
+| **Total Core + Judgment** | **3,109** | | |
+| **Total Production Code** | **4,083** | | |
 
 ---
 

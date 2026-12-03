@@ -189,18 +189,6 @@ def scan_worktree_paths(
     return unique_files, unique_removals
 
 
-def entry_from_disk(
-    repo_root: Path,
-    rel_path: str,
-    blob_sha: str,
-    stage: int = 0,
-) -> IndexEntry:
-    """Construct an IndexEntry by inspecting the file on disk."""
-    file_path = Path(repo_root) / rel_path
-    stat_res = file_path.lstat()
-    return IndexEntry.from_stat(rel_path, blob_sha, stat_res, stage=stage)
-
-
 def read_worktree_blob(path: Path) -> Tuple[int, bytes]:
     """
     Read a worktree path the way git stores it: (git mode, blob content).

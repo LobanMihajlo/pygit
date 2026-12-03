@@ -33,8 +33,8 @@ reads it via `git --git-dir=.pygit`.
   read-check-write must happen while the lock is held. Write-once merge state (MERGE_HEAD,
   MERGE_MSG) uses `storage.fs.atomic_write`, written while index.lock is held (DD 4.4). Objects are written tmp → fsync → `os.replace`
   → fsync dir (DD 4.1).
-- Worktree ↔ index rules live in `core/worktree.py` (`entry_from_disk`, `is_modified`,
-  `materialize_entry`). Reuse them; don't re-derive modes or stat checks elsewhere.
+- Worktree ↔ index rules live in `core/worktree.py` (`read_worktree_blob`, `is_modified`,
+  `materialize_entry`; index entries from a stat: `IndexEntry.from_stat`). Reuse them; don't re-derive modes or stat checks elsewhere.
 - Where the other shared rules live:
   - index read-modify-write: `update_index` (`core/index.py`), which holds index.lock from the
     read to the write; `commit` holds index.lock too (from reading the index and MERGE_HEAD to
