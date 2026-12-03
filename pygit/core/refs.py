@@ -171,6 +171,15 @@ def get_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
     return refname.removeprefix("refs/heads/"), read_ref(repo_root, refname)
 
 
+def head_branch(repo_root: Path) -> Optional[str]:
+    """
+    The branch HEAD points at, or None when HEAD is detached. Its ref is not read: the
+    branch may have no commits yet, and a broken ref does not change which branch it is.
+    """
+    refname, _ = _read_head(repo_root)
+    return None if refname is None else refname.removeprefix("refs/heads/")
+
+
 def update_head(
     repo_root: Path,
     new_commit_sha: str,

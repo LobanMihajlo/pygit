@@ -38,7 +38,9 @@ reads it via `git --git-dir=.pygit`.
 - Where the other shared rules live:
   - index read-modify-write: `update_index` (`core/index.py`), which holds index.lock from the
     read to the write; `commit` holds index.lock too (from reading the index and MERGE_HEAD to
-    moving HEAD and clearing the merge state) without writing the index;
+    moving HEAD and clearing the merge state) without writing the index; a clean merge records
+    its commit through `commit()`, and checkout and `merge --abort` clear the merge state inside
+    their `update_index` callback, so the merge state never changes outside index.lock;
   - two-tree switches, used by checkout and by fast-forward merges: `plan_checkout` /
     `apply_checkout_plan` (`core/checkout.py`);
   - 3-way tree merge: the pure `plan_tree_merge` in `core/merge.py`;

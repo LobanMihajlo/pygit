@@ -312,7 +312,14 @@ def _checkout_under_index_lock(
             untracked=plan.untracked + plan.untracked_removed + plan.untracked_dirs,
             dirty=plan.local_changes,
         )
-    return apply_checkout_plan(repo_root, plan, index)
+    counts = apply_checkout_plan(repo_root, plan, index)
+    # Switching abandons an in-progress merge (git removes MERGE_HEAD on every checkout).
+    # Cleared here, while index.lock is held: a commit waits for the lock, so it never
+    # sees the new index together with the old MERGE_HEAD (that would record a "merge"
+    # of the target's tree). Also before HEAD moves: a crash in between leaves no
+    # MERGE_HEAD to turn the next commit on the new branch into a bogus merge commit.
+    clear_merge_state(repo_root)
+    return counts
 
 
 class NotACommitError(RefError):
@@ -347,9 +354,8 @@ def checkout(
       2. Flatten the HEAD tree and the target tree.
       3. Under index.lock: plan every path (plan_checkout), refuse before any write if
          local work would be lost (DD Section 4.4), else apply the plan to the
-         worktree and the index.
-      4. The switch has happened: forget any in-progress merge, then create the branch
-         (-b) and point HEAD at the target.
+         worktree and the index, and forget any in-progress merge.
+      4. The switch has happened: create the branch (-b) and point HEAD at the target.
 
     Checking out the branch (or detached commit) you are already on is not a shortcut:
     it runs the same steps, which keep every path (HEAD tree == target tree), refuse
@@ -361,7 +367,9 @@ def checkout(
     if create_branch_flag:
         # Every reason the branch cannot be created is checked before the switch: a
         # refusal changes nothing (git switches the worktree first and fails afterwards).
-        check_new_branch(repo_root, target, force)
+        # force is about the worktree only: -b never resets an existing branch (that
+        # would be git's -B), so the branch's own commits cannot be lost by -f -b.
+        check_new_branch(repo_root, target, force=False)
         rev = start_point if start_point is not None else "HEAD"
         target_commit_sha = resolve_ref(repo_root, rev)
         if not target_commit_sha:
@@ -409,13 +417,10 @@ def checkout(
         ),
     )
 
-    # 4. Switching abandons an in-progress merge (git removes MERGE_HEAD etc. on every
-    # checkout). Cleared before HEAD moves: a crash in between leaves no MERGE_HEAD that
-    # would turn the next commit on the new branch into a bogus merge commit.
-    clear_merge_state(repo_root)
+    # 4. The switch has happened (and the merge state is gone): move HEAD
     if target_branch is not None:
         if status == CheckoutStatus.NEW_BRANCH:
-            create_branch(repo_root, target_branch, start_point=target_commit_sha, force=force)
+            create_branch(repo_root, target_branch, start_point=target_commit_sha)
         set_head_to_branch(repo_root, target_branch)
     else:
         set_head_detached(repo_root, target_commit_sha)

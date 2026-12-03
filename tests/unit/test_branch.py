@@ -140,6 +140,21 @@ def test_create_branch_overwrite_with_force(repo_with_commit: tuple[Path, str]):
     assert resolve_ref(repo, "my-branch") == second_sha
 
 
+def test_create_branch_force_refuses_the_current_branch(repo_with_commit: tuple[Path, str]):
+    """Moving the branch HEAD is on would leave the index and worktree at its old commit."""
+    repo, first_sha = repo_with_commit
+    (repo / "file2.txt").write_text("v2\n")
+    assert main(["add", "file2.txt"]) == 0
+    assert main(["commit", "-m", "second", "--author", "A <a@example.com>", "--date", "1700000001 +0000"]) == 0
+    _, second_sha = get_head(repo)
+
+    with pytest.raises(BranchCreationError) as exc_info:
+        create_branch(repo, "main", start_point=first_sha, force=True)
+
+    assert str(exc_info.value) == f"fatal: cannot force update the branch 'main' used by worktree at '{repo}'"
+    assert get_head(repo) == ("main", second_sha)
+
+
 def test_create_branch_custom_start_point(repo_with_commit: tuple[Path, str]):
     repo, parent_sha = repo_with_commit
 

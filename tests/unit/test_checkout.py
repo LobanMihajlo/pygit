@@ -92,18 +92,22 @@ def test_checkout_new_branch_already_exists_fails_without_force(repo: Path):
     assert get_head(repo)[0] == "main"
 
 
-def test_checkout_new_branch_that_exists_is_reset_with_force(repo: Path):
-    """With force, -b points the existing branch at the start point (HEAD) and switches."""
+def test_checkout_force_new_branch_that_exists_is_refused(repo: Path):
+    """--force does not let -b reset an existing branch (git's -B would): the branch keeps
+    its own commit, and nothing else changes either."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    _commit(repo, "c1")
-    create_branch(repo, "existing-branch")  # at c1
+    c1 = _commit(repo, "c1")
+    checkout(repo, "existing-branch", create_branch_flag=True)
     (repo / "f.txt").write_text("v2", encoding="utf-8")
-    c2 = _commit(repo, "c2")
+    c2 = _commit(repo, "c2")  # only existing-branch has it
+    checkout(repo, "main")
 
-    res = checkout(repo, "existing-branch", create_branch_flag=True, force=True)
+    with pytest.raises(RefError, match="already exists"):
+        checkout(repo, "existing-branch", create_branch_flag=True, force=True)
 
-    assert res.status == CheckoutStatus.NEW_BRANCH
-    assert get_head(repo) == ("existing-branch", c2)
+    assert get_head(repo) == ("main", c1)
+    assert (repo / ".pygit" / "refs" / "heads" / "existing-branch").read_text() == f"{c2}\n"
+    assert (repo / "f.txt").read_text(encoding="utf-8") == "v1"
 
 
 def test_checkout_detached_head(repo: Path):

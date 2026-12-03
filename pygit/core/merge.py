@@ -24,10 +24,7 @@ from typing import Dict, List, Optional, Set, Tuple, Union
 from pygit.algo.graph import find_merge_base
 from pygit.algo.merge import merge3
 from pygit.core.checkout import CheckoutPlan, Version, apply_checkout_plan, plan_checkout
-from pygit.core.commit import (
-    create_commit,
-    parse_commit,
-)
+from pygit.core.commit import commit, parse_commit
 from pygit.core.identity import resolve_identity
 from pygit.core.index import MODE_SYMLINK, Index, IndexEntry, update_index
 from pygit.core.log import load_commit_graph
@@ -40,7 +37,7 @@ from pygit.core.refs import (
     write_merge_state,
 )
 from pygit.core.worktree import BeyondSymlinkError, is_modified, symlinked_parent
-from pygit.core.tree import flatten_tree, write_tree
+from pygit.core.tree import flatten_tree
 from pygit.storage.objects import read_object, write_object
 
 
@@ -457,7 +454,7 @@ class MergeResult:
 
 def _reset_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, str]]) -> None:
     """
-    git's `reset --merge` to HEAD. Runs inside update_index().
+    git's `reset --merge` to HEAD, then forget the merge state. Runs inside update_index().
 
     Since a merge starts only when the index equals HEAD, every path whose index entry
     now differs from HEAD (conflicted, or merged differently) was changed by the merge,
@@ -483,6 +480,10 @@ def _reset_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, 
         removes=[p for p in changed if p not in head_tree],
     )
     apply_checkout_plan(repo_root, plan, index)
+    # Forgotten while index.lock is held: a commit waiting for the lock must not find the
+    # reset index (HEAD's tree) with MERGE_HEAD still there, which would record a "merge"
+    # commit without any of the other branch's changes.
+    clear_merge_state(repo_root)
 
 
 def abort_merge(repo_root: Path) -> None:
@@ -500,7 +501,6 @@ def abort_merge(repo_root: Path) -> None:
 
     head_tree = flatten_tree(repo_root, parse_commit(read_object(repo_root, head_sha)[1]).tree_sha)
     update_index(repo_root, lambda index: _reset_merge(repo_root, index, head_tree))
-    clear_merge_state(repo_root)
 
 
 def merge(
@@ -595,15 +595,10 @@ def merge(
             messages=res.messages,
         )
 
-    commit_sha = create_commit(
-        repo_root=repo_root,
-        tree_sha=write_tree(repo_root, res.tree),
-        parent_shas=[head_sha, target_sha],
-        message=merge_msg,
-    )
-    update_head(repo_root, commit_sha, expected_old_sha=head_sha)
-    # The merge is in the history now; the merge state goes last, as in commit (DD 2.4)
-    clear_merge_state(repo_root)
+    # Recorded by the same commit as `pygit commit` (DD 2.4): under index.lock it reads
+    # the merged index and MERGE_HEAD, writes the two-parent commit, moves HEAD, and
+    # removes the merge state last, so nothing can interleave with those steps.
+    commit_sha = commit(repo_root, message=merge_msg).commit_sha
     return MergeResult(
         status=MergeStatus.CLEAN,
         head_sha=commit_sha,

@@ -1,12 +1,21 @@
+"""
+CLI log command (DD Section 2.3): resolves the start revision, walks the history
+(core/log.py) and prints each commit as it goes.
+"""
+
 import argparse
 from dataclasses import dataclass
-import datetime
 import sys
-from typing import List, Optional
+from typing import Optional
 
 from pygit.core.commands.base import BaseCommand
-from pygit.core.commit import Commit
-from pygit.core.log import HistoryError, UnreadableParentError, traverse_commits
+from pygit.core.log import (
+    HistoryError,
+    UnreadableParentError,
+    format_commit_oneline,
+    format_commit_standard,
+    traverse_commits,
+)
 from pygit.core.refs import BrokenRefError, RefError, get_head, resolve_ref
 from pygit.core.worktree import find_repo_root
 from pygit.storage.objects import ObjectError
@@ -28,55 +37,6 @@ class LogOptions:
             max_count=getattr(args, "max_count", None),
             first_parent=bool(getattr(args, "first_parent", False)),
         )
-
-
-def format_git_date(epoch: int, tz_str: str) -> str:
-    """
-    Format epoch timestamp and timezone offset into canonical Git date format:
-    e.g. 'Wed Nov 15 00:13:20 2023 +0200' or 'Sun Nov 5 00:00:00 2023 +0000'.
-    """
-    sign = 1 if tz_str.startswith("+") else -1
-    try:
-        hours = int(tz_str[1:3])
-        minutes = int(tz_str[3:5])
-    except (ValueError, IndexError):
-        hours, minutes = 0, 0
-
-    offset = datetime.timedelta(hours=hours * sign, minutes=minutes * sign)
-    tz = datetime.timezone(offset)
-    dt = datetime.datetime.fromtimestamp(epoch, tz=tz)
-
-    # Format: '%a %b <day_no_leading_zero> %H:%M:%S %Y <tz>'
-    return f"{dt.strftime('%a %b')} {dt.day} {dt.strftime('%H:%M:%S %Y')} {tz_str}"
-
-
-def format_commit_standard(sha: str, commit: Commit) -> str:
-    """Format a single commit into Git's standard multi-line log entry."""
-    lines: List[str] = [f"commit {sha}"]
-
-    if len(commit.parent_shas) > 1:
-        merge_parts = [p[:7] for p in commit.parent_shas]
-        lines.append(f"Merge: {' '.join(merge_parts)}")
-
-    lines.append(f"Author: {commit.author_name} <{commit.author_email}>")
-    date_str = format_git_date(commit.author_time, commit.author_tz)
-    lines.append(f"Date:   {date_str}")
-    lines.append("")
-
-    for line in commit.message.rstrip("\n").split("\n"):
-        if line:
-            lines.append(f"    {line}")
-        else:
-            lines.append("    ")
-
-    return "\n".join(lines)
-
-
-def format_commit_oneline(sha: str, commit: Commit) -> str:
-    """Format a single commit into Git's '--oneline' format: '<short_sha> <subject>'."""
-    short_sha = sha[:7]
-    subject = commit.message.strip().split("\n")[0]
-    return f"{short_sha} {subject}"
 
 
 class LogCommand(BaseCommand):

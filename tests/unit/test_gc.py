@@ -75,6 +75,28 @@ def test_gc_refuses_when_a_reachable_object_is_missing(repo: Path):
     path.write_bytes(saved)
 
 
+@pytest.mark.parametrize("staged_only", [False, True], ids=["committed_blob", "staged_only_blob"])
+def test_gc_refuses_when_a_reachable_blob_is_missing(repo: Path, staged_only: bool):
+    """Blobs are not read during marking, but a missing one is still a damaged
+    repository: gc stops instead of deciding what is garbage."""
+    _one_commit(repo)
+    content = b"a\n"
+    if staged_only:
+        content = b"only in the index\n"
+        (repo / "new.txt").write_bytes(content)
+        assert main(["add", "new.txt"]) == 0
+    blob = hash_object("blob", content)[0]
+    path = get_object_path(repo, blob)
+    saved = path.read_bytes()
+    path.unlink()
+    try:
+        with pytest.raises(ObjectNotFoundError) as exc_info:
+            find_reachable(repo)
+        assert str(exc_info.value) == f"Object {blob} not found at {path}"
+    finally:
+        path.write_bytes(saved)
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read any directory")
 def test_gc_refuses_an_unreadable_refs_directory(repo: Path):
     """os.walk skips a directory it cannot list unless told otherwise; gc must not."""

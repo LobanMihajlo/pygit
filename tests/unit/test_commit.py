@@ -3,6 +3,8 @@ Unit tests for Commit model, serialization, and 'pygit commit' CLI command (DD S
 """
 
 from pathlib import Path
+import subprocess
+
 import pytest
 
 from pygit.cli import main
@@ -506,3 +508,106 @@ def test_commit_during_a_merge_is_refused(repo: Path, monkeypatch: pytest.Monkey
     assert Index.read_from(repo).has_conflicts()
     assert (repo / ".pygit" / "MERGE_HEAD").is_file()
 
+
+
+def _tree_files(repo: Path, rev: str) -> list[str]:
+    """`git ls-tree -r <rev>`: every path of the commit's tree with its mode and blob."""
+    return subprocess.run(
+        ["git", f"--git-dir={repo / '.pygit'}", "ls-tree", "-r", rev], capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+
+
+def test_commit_during_merge_abort_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    A commit that starts once --abort has reset the index to HEAD, before MERGE_HEAD is
+    gone: without the lock it would record a "merge" commit with none of feat's changes,
+    and git would then call feat merged.
+    """
+    _conflicting_branches(repo)
+    _, main_sha = get_head(repo)
+    assert main(["merge", "feat"]) == 1
+    import pygit.core.merge as merge_module
+
+    real_clear = merge_module.clear_merge_state
+    commit_codes = []
+
+    def commit_then_clear(*args, **kwargs):
+        commit_codes.append(main(["commit", "-m", "sneaked in", *_AUTHOR]))
+        real_clear(*args, **kwargs)
+
+    monkeypatch.setattr(merge_module, "clear_merge_state", commit_then_clear)
+
+    assert main(["merge", "--abort"]) == 0
+    assert commit_codes == [128]
+    assert get_head(repo) == ("main", main_sha)
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+
+
+def test_commit_during_a_checkout_that_abandons_a_merge_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    checkout leaves a conflicted merge behind. A commit that starts once the new index is
+    in place, before MERGE_HEAD is gone, would record feat's tree as a "merge" commit on
+    main.
+    """
+    _conflicting_branches(repo)
+    _, main_sha = get_head(repo)
+    assert main(["merge", "feat"]) == 1
+    import pygit.core.checkout as checkout_module
+
+    real_clear = checkout_module.clear_merge_state
+    commit_codes = []
+
+    def commit_then_clear(*args, **kwargs):
+        commit_codes.append(main(["commit", "-m", "sneaked in", *_AUTHOR]))
+        real_clear(*args, **kwargs)
+
+    monkeypatch.setattr(checkout_module, "clear_merge_state", commit_then_clear)
+
+    assert main(["checkout", "--force", "feat"]) == 0
+    assert commit_codes == [128]
+    assert (repo / ".pygit" / "refs" / "heads" / "main").read_text() == f"{main_sha}\n"
+    assert get_head(repo)[0] == "feat"
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+
+
+def test_commit_during_a_clean_merge_commit_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    A clean merge records its commit, then removes MERGE_HEAD. A commit that starts in
+    between would find MERGE_HEAD still there and record a second merge of feat on top.
+    """
+    (repo / ".pygit" / "config").write_text("[user]\n\tname = A\n\temail = a@example.com\n")
+    (repo / "f.txt").write_text("base\n")
+    assert main(["add", "f.txt"]) == 0 and main(["commit", "-m", "base", *_AUTHOR]) == 0
+    assert main(["checkout", "-b", "feat"]) == 0
+    (repo / "f.txt").write_text("feat\n")
+    assert main(["add", "f.txt"]) == 0 and main(["commit", "-m", "feat", *_AUTHOR]) == 0
+    assert main(["checkout", "main"]) == 0
+    (repo / "g.txt").write_text("main\n")
+    assert main(["add", "g.txt"]) == 0 and main(["commit", "-m", "main", *_AUTHOR]) == 0
+    _, main_sha = get_head(repo)
+    feat_sha = (repo / ".pygit" / "refs" / "heads" / "feat").read_text().strip()
+    import pygit.core.commit as commit_module
+    import pygit.core.merge as merge_module
+
+    commit_codes = []
+
+    def moving_head_then_commit(real):
+        def update_head(*args, **kwargs):
+            real(*args, **kwargs)
+            commit_codes.append(main(["commit", "-m", "sneaked in", *_AUTHOR]))
+        return update_head
+
+    # whichever module moves HEAD for the merge commit
+    monkeypatch.setattr(commit_module, "update_head", moving_head_then_commit(commit_module.update_head))
+    monkeypatch.setattr(merge_module, "update_head", moving_head_then_commit(merge_module.update_head))
+
+    assert main(["merge", "feat"]) == 0
+    assert commit_codes == [128]
+    merge_sha = get_head(repo)[1]
+    assert parse_commit(read_object(repo, merge_sha)[1]).parent_shas == [main_sha, feat_sha]
+    git_merged_tree = subprocess.run(
+        ["git", f"--git-dir={repo / '.pygit'}", "merge-tree", "--write-tree", main_sha, feat_sha],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert _tree_files(repo, merge_sha) == _tree_files(repo, git_merged_tree)
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()

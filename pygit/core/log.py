@@ -1,13 +1,15 @@
 """
-Reading commit history from the object store (DD Section 5.2).
+Reading commit history from the object store (DD Section 5.2), and printing it.
 
 The graph algorithms in algo/graph.py are pure functions over a commit -> parents
-mapping; this module does the I/O that builds that mapping (for merge) and walks
-history in date order (for log). An unreadable commit is always an error here:
+mapping; this module does the I/O that builds that mapping (for merge), walks history
+in date order, and formats each commit as `git log` prints it (as core/diff.py formats
+patches; the CLI adapters only print). An unreadable commit is always an error here:
 treating it as a root would silently cut history short and could change the merge base.
 """
 
 from collections import deque
+import datetime
 import heapq
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
@@ -107,3 +109,52 @@ def traverse_commits(
                 push(parent, _read_parent(repo_root, parent, sha))
         yield sha, commit
         yielded += 1
+
+
+def format_git_date(epoch: int, tz_str: str) -> str:
+    """
+    Format epoch timestamp and timezone offset into canonical Git date format:
+    e.g. 'Wed Nov 15 00:13:20 2023 +0200' or 'Sun Nov 5 00:00:00 2023 +0000'.
+    """
+    sign = 1 if tz_str.startswith("+") else -1
+    try:
+        hours = int(tz_str[1:3])
+        minutes = int(tz_str[3:5])
+    except (ValueError, IndexError):
+        hours, minutes = 0, 0
+
+    offset = datetime.timedelta(hours=hours * sign, minutes=minutes * sign)
+    tz = datetime.timezone(offset)
+    dt = datetime.datetime.fromtimestamp(epoch, tz=tz)
+
+    # Format: '%a %b <day_no_leading_zero> %H:%M:%S %Y <tz>'
+    return f"{dt.strftime('%a %b')} {dt.day} {dt.strftime('%H:%M:%S %Y')} {tz_str}"
+
+
+def format_commit_standard(sha: str, commit: Commit) -> str:
+    """Format a single commit into Git's standard multi-line log entry."""
+    lines: List[str] = [f"commit {sha}"]
+
+    if len(commit.parent_shas) > 1:
+        merge_parts = [p[:7] for p in commit.parent_shas]
+        lines.append(f"Merge: {' '.join(merge_parts)}")
+
+    lines.append(f"Author: {commit.author_name} <{commit.author_email}>")
+    date_str = format_git_date(commit.author_time, commit.author_tz)
+    lines.append(f"Date:   {date_str}")
+    lines.append("")
+
+    for line in commit.message.rstrip("\n").split("\n"):
+        if line:
+            lines.append(f"    {line}")
+        else:
+            lines.append("    ")
+
+    return "\n".join(lines)
+
+
+def format_commit_oneline(sha: str, commit: Commit) -> str:
+    """Format a single commit into Git's '--oneline' format: '<short_sha> <subject>'."""
+    short_sha = sha[:7]
+    subject = commit.message.strip().split("\n")[0]
+    return f"{short_sha} {subject}"

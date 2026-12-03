@@ -51,8 +51,10 @@ def test_lockfile_mutual_exclusion(temp_dir: Path):
         with pytest.raises(LockExistsError) as exc_info:
             with LockFile(target):
                 pass
-        assert "lock exists" in str(exc_info.value)
-        assert "if pygit is running, delete the lock file." in str(exc_info.value)
+        lock_path = target.resolve().with_name("HEAD.lock")
+        assert str(exc_info.value) == (
+            f"lock exists: {lock_path}; if pygit is not running, delete the lock file."
+        )
 
         lock1.write(b"ref: refs/heads/main\n")
         lock1.commit()

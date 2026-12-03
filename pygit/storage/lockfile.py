@@ -46,8 +46,10 @@ class LockFile:
                 0o644,
             )
         except FileExistsError:
+            # The lock may belong to a live process, so it is never removed for the user
+            # (DD 4.2): only they can tell that no pygit is running and the lock is stale.
             raise LockExistsError(
-                f"lock exists: {self.lock_path}; if pygit is running, delete the lock file."
+                f"lock exists: {self.lock_path}; if pygit is not running, delete the lock file."
             )
         self.is_committed = False
         return self

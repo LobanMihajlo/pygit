@@ -100,15 +100,16 @@ def _two_branches_and_a_side_commit(repo: Path) -> None:
     main(["commit", "-m", "main", "--author", "A <a@example.com>", "--date", "1700000200 +0000"])
 
 
-def _ref_files(repo: Path) -> list[str]:
-    """Everything under refs/heads (files and directories), to compare what is left."""
+def _ref_files(repo: Path) -> dict[str, str | None]:
+    """Everything under refs/heads, to compare what is left: each ref with the SHA it
+    holds, each directory as None."""
     heads = repo / ".pygit" / "refs" / "heads"
-    return sorted(p.relative_to(heads).as_posix() for p in heads.rglob("*"))
+    return {p.relative_to(heads).as_posix(): p.read_text() if p.is_file() else None for p in heads.rglob("*")}
 
 
 def _same_run(tmp_path: Path, repo: Path, args: list[str]) -> None:
     """Run `pygit <args>` on repo and `git <args>` on a copy made first; compare the exit
-    code and the refs each leaves (the messages are each tool's own)."""
+    code and the refs each leaves, with their values (the messages are each tool's own)."""
     git_copy = tmp_path / "git_copy"
     shutil.copytree(repo, git_copy, symlinks=True)
 
@@ -168,6 +169,30 @@ DELETE_CASES = [
     pytest.param(_detach, ["-d", "merged"], id="detached_head_merged"),
     pytest.param(_write("HEAD", "ref: refs/heads/orphan\n"), ["-d", "merged"], id="unborn_head_merges_nothing"),
 ]
+
+
+CREATE_CASES = [
+    pytest.param(_none, ["merged", "side"], id="existing_branch_is_refused"),
+    pytest.param(_none, ["-f", "merged", "side"], id="force_moves_an_existing_branch"),
+    pytest.param(_none, ["-f", "main", "side"], id="force_refuses_the_current_branch"),
+    pytest.param(_detach, ["-f", "main", "side"], id="detached_head_force_moves_the_branch_it_was_on"),
+    pytest.param(_write("HEAD", "ref: refs/heads/orphan\n"), ["-f", "orphan", "side"], id="unborn_current_branch_is_created"),
+]
+
+
+@pytest.mark.parametrize(("setup", "args"), CREATE_CASES)
+def test_branch_create_matches_git(tmp_path: Path, repo: Path, setup, args):
+    """
+    An existing branch is moved only with -f, and never the one HEAD is on: its index
+    and worktree would stay at the old commit. A detached HEAD is on no branch, and an
+    unborn branch has no ref to move yet.
+    """
+    _two_branches_and_a_side_commit(repo)
+    setup(repo)
+    try:
+        _same_run(tmp_path, repo, ["branch", *args])
+    finally:  # git fsck needs HEAD to name a commit or a branch that has one
+        (repo / ".pygit" / "HEAD").write_text("ref: refs/heads/main\n")
 
 
 @pytest.fixture

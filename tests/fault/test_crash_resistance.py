@@ -493,7 +493,7 @@ def test_crash_between_the_merge_index_and_the_merge_commit(
 import pygit.core.merge as merge
 def die(*args, **kwargs):
     os._exit(137)
-merge.create_commit = die
+merge.commit = die
 """
     assert _run_pygit_until(repo, patch, ["merge", "feat"]) == 137
 
@@ -527,8 +527,9 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
     reverse would risk losing the second parent silently. The leftover is visible: a new
     `merge` refuses, and the next commit would get a second parent again. The
     documented recovery, `merge --abort`, only clears the merge state (the index equals
-    HEAD), so the next commit has one parent. A `commit` dies holding index.lock, so its
-    stale lock is removed first (as for any lock left by a crash).
+    HEAD), so the next commit has one parent. The commit dies holding index.lock (a clean
+    merge records its commit with `commit` too), so the stale lock is removed first (as
+    for any lock left by a crash).
 
     committed_by: the clean merge commits itself, or `commit` finishes an interrupted
     merge (state left by a crash just before the merge's own commit).
@@ -542,10 +543,10 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
     die_at = "os._exit(137)"
 
     if committed_by == "merge":
-        patch = f"import pygit.core.merge as m\nm.clear_merge_state = lambda *a, **k: {die_at}\n"
+        patch = f"import pygit.core.commit as c\nc.clear_merge_state = lambda *a, **k: {die_at}\n"
         assert _run_pygit_until(repo, patch, ["merge", "feat"]) == 137
     else:
-        patch = f"import pygit.core.merge as m\nm.create_commit = lambda *a, **k: {die_at}\n"
+        patch = f"import pygit.core.merge as m\nm.commit = lambda *a, **k: {die_at}\n"
         assert _run_pygit_until(repo, patch, ["merge", "feat"]) == 137
         patch = f"import pygit.core.commit as c\nc.clear_merge_state = lambda *a, **k: {die_at}\n"
         args = ["commit", "--author", "A <a@example.com>", "--date", "1700000300 +0000"]
@@ -560,9 +561,8 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
     assert run_git_fsck(repo).returncode == 0
 
     index_lock = repo / ".pygit" / "index.lock"
-    assert index_lock.exists() == (committed_by == "commit")
-    if committed_by == "commit":
-        index_lock.unlink()
+    assert index_lock.exists()
+    index_lock.unlink()
     assert _pygit(repo, "merge", "--abort").returncode == 0
     assert get_head(repo)[1] == head_sha
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()

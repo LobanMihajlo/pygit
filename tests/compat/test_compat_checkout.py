@@ -365,12 +365,13 @@ def test_checkout_rejects_targets_that_are_not_commits_like_git(
     "existing, args",
     [
         ("x", ["-b", "x"]),
+        ("x", ["-f", "-b", "x"]),
         (None, ["-b", "a..b"]),
         (None, ["-b", "x", "nowhere"]),
         ("a", ["-b", "a/b"]),
         ("a/b", ["-b", "a"]),
     ],
-    ids=["name_exists", "invalid_name", "start_point_not_a_commit", "ref_a_in_the_way", "ref_a_b_in_the_way"],
+    ids=["name_exists", "name_exists_with_force", "invalid_name", "start_point_not_a_commit", "ref_a_in_the_way", "ref_a_b_in_the_way"],
 )
 def test_checkout_new_branch_refusals_match_git(
     tmp_path: Path, repo_with_commit: tuple[Path, str], existing, args: list[str]

@@ -9,7 +9,7 @@ from typing import List, Optional, Tuple
 
 from pygit.algo.graph import is_ancestor
 from pygit.core.log import load_commit_graph
-from pygit.core.refs import RefError, delete_ref, get_head, is_valid_refname, resolve_commit
+from pygit.core.refs import RefError, delete_ref, get_head, head_branch, is_valid_refname, resolve_commit
 from pygit.storage.fs import remove_empty_parents
 from pygit.storage.lockfile import LockFile
 
@@ -53,8 +53,11 @@ def check_new_branch(repo_root: Path, branch_name: str, force: bool) -> None:
     """
     Raise BranchCreationError unless branch_name can be created now: a valid name, no
     branch a/b when creating a (or a when creating a/b), and no branch of that name
-    unless force. Run before anything is written, so a refused `checkout -b` changes
-    nothing. create_branch checks the existing name again under the ref's lock.
+    unless force. Even with force, the branch HEAD is on is not moved: the index and
+    worktree would stay at its old commit, so they would look like staged changes that
+    undo everything between the two commits, and the next commit would record that.
+    Run before anything is written, so a refused `checkout -b` changes nothing.
+    create_branch checks the existing name again under the ref's lock.
     """
     validate_branch_name(branch_name)
     heads_dir = repo_root / ".pygit" / "refs" / "heads"
@@ -64,8 +67,13 @@ def check_new_branch(repo_root: Path, branch_name: str, force: bool) -> None:
             f"fatal: cannot lock ref 'refs/heads/{branch_name}': "
             f"'refs/heads/{in_the_way}' exists; cannot create 'refs/heads/{branch_name}'"
         )
-    if not force and (heads_dir / branch_name).is_file():
-        raise BranchCreationError(f"fatal: a branch named '{branch_name}' already exists")
+    if (heads_dir / branch_name).is_file():
+        if not force:
+            raise BranchCreationError(f"fatal: a branch named '{branch_name}' already exists")
+        if head_branch(repo_root) == branch_name:
+            raise BranchCreationError(
+                f"fatal: cannot force update the branch '{branch_name}' used by worktree at '{repo_root}'"
+            )
 
 
 def list_branches(repo_root: Path) -> List[Tuple[str, bool]]:

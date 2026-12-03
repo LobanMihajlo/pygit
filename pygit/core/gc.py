@@ -19,7 +19,7 @@ from pygit.core.commit import parse_commit
 from pygit.core.index import Index
 from pygit.core.refs import get_head, list_refs
 from pygit.core.tree import parse_tree
-from pygit.storage.objects import OBJECT_TMP_PREFIX, get_object_path, read_object
+from pygit.storage.objects import OBJECT_TMP_PREFIX, ObjectNotFoundError, get_object_path, read_object
 
 
 def gc_roots(repo_root: Path) -> List[str]:
@@ -43,7 +43,7 @@ def mark_reachable(repo_root: Path, roots: Iterable[str]) -> Set[str]:
     Every object reachable from `roots`: a depth-first walk with an explicit stack (deep
     histories would overflow Python's recursion limit), reading each commit and tree
     once. Objects already marked are not read again, so a tree shared by many commits
-    costs one read. Blobs are marked without being read: nothing lies below them.
+    costs one read. Blobs are not read, as nothing lies below them, but each must exist.
 
     A missing or unreadable object raises: a reachable object gc cannot read means a
     damaged repository, and gc must not delete anything on an incomplete picture.
@@ -64,9 +64,18 @@ def mark_reachable(repo_root: Path, roots: Iterable[str]) -> Set[str]:
             for entry in parse_tree(data):
                 if entry.is_dir:
                     stack.append(entry.sha1)
-                else:
+                elif entry.sha1 not in reachable:
+                    _require_object(repo_root, entry.sha1)
                     reachable.add(entry.sha1)
     return reachable
+
+
+def _require_object(repo_root: Path, sha: str) -> None:
+    """Raise ObjectNotFoundError unless the object's file exists. Only its presence is
+    checked: reading every blob would make gc read the whole history's content."""
+    path = get_object_path(repo_root, sha)
+    if not path.is_file():
+        raise ObjectNotFoundError(f"Object {sha} not found at {path}")
 
 
 def find_reachable(repo_root: Path) -> Set[str]:
@@ -77,7 +86,10 @@ def find_reachable(repo_root: Path) -> Set[str]:
     by nothing else, since MERGE_HEAD is not a root).
     """
     reachable = mark_reachable(repo_root, gc_roots(repo_root))
-    reachable.update(entry.sha1 for entry in Index.read_from(repo_root).all_entries())
+    for entry in Index.read_from(repo_root).all_entries():
+        if entry.sha1 not in reachable:
+            _require_object(repo_root, entry.sha1)
+            reachable.add(entry.sha1)
     return reachable
 
 

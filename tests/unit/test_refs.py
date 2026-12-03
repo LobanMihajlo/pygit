@@ -12,6 +12,7 @@ from pygit.core.refs import (
     RefError,
     clear_merge_state,
     get_head,
+    head_branch,
     resolve_ref,
     update_head,
 )
@@ -259,6 +260,26 @@ def test_get_head_reports_a_broken_current_branch(repo: Path):
             get_head(repo)
     finally:
         ref.unlink()
+
+
+@pytest.mark.parametrize(("head", "ref", "expected"), [
+    pytest.param("ref: refs/heads/main\n", None, "main", id="unborn_branch"),
+    pytest.param("ref: refs/heads/feature/x\n", "0" * 40 + "\n", "feature/x", id="hierarchical_branch"),
+    pytest.param("ref: refs/heads/main\n", "garbage\n", "main", id="broken_ref_is_not_read"),
+    pytest.param("0" * 40 + "\n", None, None, id="detached"),
+])
+def test_head_branch_names_the_branch_without_reading_its_ref(repo: Path, head: str, ref, expected):
+    (repo / ".pygit" / "HEAD").write_text(head)
+    ref_path = repo / ".pygit" / head.removeprefix("ref: ").strip()
+    if ref is not None:
+        ref_path.parent.mkdir(parents=True, exist_ok=True)
+        ref_path.write_text(ref)
+    try:
+        assert head_branch(repo) == expected
+    finally:  # leave a repository git fsck accepts
+        (repo / ".pygit" / "HEAD").write_text("ref: refs/heads/main\n")
+        if ref is not None:
+            ref_path.unlink()
 
 
 def test_resolve_commit(repo_with_commit: tuple[Path, str]):

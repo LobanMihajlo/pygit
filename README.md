@@ -32,11 +32,11 @@ Production code is classified into **Core** (named algorithms and data formats),
 
 > [!NOTE]
 > **Line Count Breakdown**:
-> - **Core**: 2,576 code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/merge.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `core/gc.py`, `storage/objects.py`, `storage/lockfile.py`.
-> - **Judgment**: 638 code lines across `core/log.py`, `core/commands/log.py`, `core/worktree.py`, `core/branch.py`, `core/identity.py`, `core/add.py`, `storage/fs.py`.
-> - **Core + Judgment**: **3,214 code lines**.
-> - **Excluded**: 866 code lines (`cli.py`, `core/commands/*` except `log.py`, `core/init.py`, package `__init__.py`/`__main__.py`).
-> - **Total production code**: **4,080 code lines**.
+> - **Core**: 2,578 code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/merge.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `core/gc.py`, `storage/objects.py`, `storage/lockfile.py`.
+> - **Judgment**: 540 code lines across `core/log.py`, `core/worktree.py`, `core/branch.py`, `core/identity.py`, `core/add.py`, `storage/fs.py`.
+> - **Core + Judgment**: **3,118 code lines**.
+> - **Excluded**: 974 code lines (`cli.py`, `core/commands/*`, `core/init.py`, package `__init__.py`/`__main__.py`).
+> - **Total production code**: **4,092 code lines**.
 
 #### Detailed Code Classification by File
 
@@ -47,24 +47,24 @@ Production code is classified into **Core** (named algorithms and data formats),
 | `pygit/algo/merge.py` | 206 | **Core** | Three-way line merge over two Myers diffs; conflicts narrowed by a diff of ours against theirs and joined when close, like `git merge`; conflict markers (DD Section 5.3) |
 | `pygit/core/diff.py` | 285 | **Core** | Tree/index/worktree comparison (stat fast path), one change type per file, binary detection, git patch and `--numstat` output, revision/path argument parsing |
 | `pygit/core/index.py` | 328 | **Core** | Git index v2 binary codec (stages 0–3, padding, canonical order, SHA-1 trailer; optional extensions skipped, required ones refused); file/directory rule via per-directory entry counts; `update_index` read-modify-write under `index.lock` with racy-entry smudging |
-| `pygit/core/checkout.py` | 290 | **Core** | Two-tree switch planner (git's `read-tree -m` rules: carry local changes, refuse conflicts, untracked-file checks) and executor under `index.lock` |
-| `pygit/core/merge.py` | 403 | **Core** | Pure 3-way tree-merge planner (file/directory, mode and type conflicts), stage 1/2/3 indexing, fast-forward as a switch, merge state, `--abort` as `reset --merge` |
-| `pygit/core/refs.py` | 166 | **Core** | Ref name rules and resolution order, compare-and-swap ref/HEAD updates under `LockFile`, merge-state files |
+| `pygit/core/checkout.py` | 291 | **Core** | Two-tree switch planner (git's `read-tree -m` rules: carry local changes, refuse conflicts, untracked-file checks) and executor under `index.lock` |
+| `pygit/core/merge.py` | 393 | **Core** | Pure 3-way tree-merge planner (file/directory, mode and type conflicts), stage 1/2/3 indexing, fast-forward as a switch, merge state, `--abort` as `reset --merge` |
+| `pygit/core/refs.py` | 169 | **Core** | Ref name rules and resolution order, compare-and-swap ref/HEAD updates under `LockFile`, merge-state files |
 | `pygit/core/tree.py` | 103 | **Core** | Tree codec with git canonical sort order and safe-name checks; bottom-up Merkle tree construction |
 | `pygit/core/commit.py` | 222 | **Core** | Commit serialization/parsing, `commit()` orchestration under `index.lock`, 2-parent merge commits, MERGE_HEAD validation |
-| `pygit/core/gc.py` | 80 | **Core** | Mark and sweep (DD 4.3): reachability from refs, HEAD and every index stage by iterative DFS; sweep of unreachable objects and stale temporary files past a 2-week grace period, with a re-check of each file's age before deleting it |
+| `pygit/core/gc.py` | 88 | **Core** | Mark and sweep (DD 4.3): reachability from refs, HEAD and every index stage by iterative DFS; sweep of unreachable objects and stale temporary files past a 2-week grace period, with a re-check of each file's age before deleting it |
 | `pygit/storage/objects.py` | 77 | **Core** | Content-addressed loose object store, atomic object write, typed read errors (missing, unreadable, corrupt) |
 | `pygit/storage/lockfile.py` | 73 | **Core** | Lock-file protocol (`O_EXCL`, atomic rename commit point, stale-lock error, `read_existing`) |
-| `pygit/core/log.py` | 65 | **Judgment** | Loading the commit graph from storage; date-ordered history traversal; unreadable parents are errors |
-| `pygit/core/commands/log.py` | 134 | **Judgment** | Log orchestration, git date formatting, full and oneline formats |
+| `pygit/core/log.py` | 96 | **Judgment** | Loading the commit graph from storage; date-ordered history traversal; unreadable parents are errors; git's log formats (full and oneline, git date format) |
 | `pygit/core/worktree.py` | 202 | **Judgment** | Worktree rules: path conversion, scanning, disk → index entry, stat-based change check with racy-git handling, paths beyond a symlink, materialization |
-| `pygit/core/branch.py` | 94 | **Judgment** | Branch listing, creation (name rules, refs in the way, existence re-checked under the lock), deletion (refuses an unmerged branch unless forced) |
+| `pygit/core/branch.py` | 99 | **Judgment** | Branch listing, creation (name rules, refs in the way, existence re-checked under the lock, never force-moving the current branch), deletion (refuses an unmerged branch unless forced) |
 | `pygit/core/identity.py` | 66 | **Judgment** | Author/committer identity and date resolution (flags, config, timezone rules) |
 | `pygit/core/add.py` | 22 | **Judgment** | `add`: stat before read, stage files and deletions inside `update_index` |
 | `pygit/storage/fs.py` | 55 | **Judgment** | `write_all` short-write loop, `write_file`, `atomic_write`, `fsync` helpers |
 | `pygit/core/commands/branch.py` | 150 | Excluded | `BranchCommand` CLI adapter (listing, `-v`, create, delete) |
 | `pygit/core/commands/merge.py` | 135 | Excluded | `MergeCommand` CLI adapter with typed `MergeOptions` |
 | `pygit/core/commands/commit.py` | 113 | Excluded | `CommitCommand` CLI adapter with typed `CommitOptions` |
+| `pygit/core/commands/log.py` | 108 | Excluded | `LogCommand` CLI adapter with typed `LogOptions` (start revision, error messages) |
 | `pygit/core/commands/diff.py` | 90 | Excluded | `DiffCommand` CLI adapter with typed `DiffOptions` |
 | `pygit/core/commands/checkout.py` | 93 | Excluded | `CheckoutCommand` CLI adapter with typed `CheckoutOptions` |
 | `pygit/core/commands/add.py` | 43 | Excluded | `AddCommand` CLI adapter with typed `AddOptions` |
@@ -74,8 +74,8 @@ Production code is classified into **Core** (named algorithms and data formats),
 | `pygit/core/init.py` | 12 | Excluded | Repository directory layout |
 | `pygit/cli.py` | 52 | Excluded | Top-level parser, subcommand registry, exit codes |
 | Package boilerplate & exports | 67 | Excluded | `__init__.py`, `__main__.py`, package re-exports |
-| **Total Core + Judgment** | **3,214** | | |
-| **Total Production Code** | **4,080** | | |
+| **Total Core + Judgment** | **3,118** | | |
+| **Total Production Code** | **4,092** | | |
 
 ---
 
