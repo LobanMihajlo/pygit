@@ -15,6 +15,7 @@ Every test also checks that the result is right, against an oracle that does not
 depend on the code under test: a fast wrong answer must fail too.
 """
 
+import gc
 import random
 import subprocess
 import time
@@ -210,10 +211,12 @@ def test_merge3_of_10000_lines_with_scattered_changes(tmp_path: Path):
 # Merge base: a DAG of 5,000 commits with many merges
 # ---------------------------------------------------------------------------
 
-def _branchy_history(seed: int) -> Tuple[Dict[str, List[str]], str, str, str]:
+def _branchy_history(
+    seed: int, shared_count: int = 2_000, line_count: int = 1_500
+) -> Tuple[Dict[str, List[str]], str, str, str]:
     """
-    A commit graph (commit -> parents) of 5,000 commits: 2,000 shared commits, then
-    two lines of 1,500 commits each. Every commit has the previous commit of its
+    A commit graph (commit -> parents) of 5,000 commits by default: 2,000 shared
+    commits, then two lines of 1,500 commits each. Every commit has the previous commit of its
     line as first parent, and one in three is a merge whose second parent is a
     random earlier commit of its own line or of the shared history.
 
@@ -231,7 +234,10 @@ def _branchy_history(seed: int) -> Tuple[Dict[str, List[str]], str, str, str]:
             sha = f"{next(counter):040x}"
             parents = [first_parent] if first_parent else []
             if parents and rng.random() < 1 / 3:
-                second = rng.choice(merge_from + line)
+                # A random earlier commit of either list, without building their concatenation
+                # (that copy per merge made generating a large history quadratic).
+                pick = rng.randrange(len(merge_from) + len(line))
+                second = merge_from[pick] if pick < len(merge_from) else line[pick - len(merge_from)]
                 if second != first_parent:
                     parents.append(second)
             graph[sha] = parents
@@ -239,11 +245,11 @@ def _branchy_history(seed: int) -> Tuple[Dict[str, List[str]], str, str, str]:
             first_parent = sha
         return line
 
-    shared = grow(None, 2_000, [])
+    shared = grow(None, shared_count, [])
     fork = shared[-1]
-    line_a = grow(fork, 1_500, shared)
-    line_b = grow(fork, 1_500, shared)
-    assert len(graph) == 5_000
+    line_a = grow(fork, line_count, shared)
+    line_b = grow(fork, line_count, shared)
+    assert len(graph) == shared_count + 2 * line_count
     return graph, line_a[-1], line_b[-1], fork
 
 
@@ -275,3 +281,110 @@ def test_reading_1000_objects(tmp_path: Path):
 
     assert objects == [("blob", content) for content in contents]
     assert seconds < 2.0
+
+
+# ---------------------------------------------------------------------------
+# Scaling (DD 6.5): doubling the input of a linear step at most ~2.5x the time
+# ---------------------------------------------------------------------------
+# A budget alone can miss an O(n^2) step whose input is still small. Each step runs
+# on an input of size n and of size 2n: linear work takes about twice as long,
+# quadratic work four times, so the ratio must stay under 2.5. Each time is the best
+# of five runs, and n is large enough for the small run to take about 0.1 s or
+# more, so timer noise does not decide the result. End-to-end add + commit
+# is left out: its time is mostly fsync, which varies too much for a ratio; its
+# algorithmic part, Index.add, is measured here.
+
+def _best_seconds(run, repeats: int = 5) -> float:
+    """
+    The best of `repeats` runs, with Python's cyclic garbage collector off (as
+    timeit does): a full collection walks every live object, so with a larger input
+    its cost grows faster than the work measured, and the ratio would then measure
+    the collector rather than the algorithm.
+    """
+    gc.collect()
+    gc.disable()
+    try:
+        return min(_timed(run)[1] for _ in range(repeats))
+    finally:
+        gc.enable()
+
+
+def _index_add_input(n: int):
+    entries = [
+        IndexEntry.for_conflict(f"dir{i % 100:02}/sub{i % 7}/file{i:06}.txt", "0" * 40, MODE_REGULAR, stage=0)
+        for i in range(n)
+    ]
+
+    def run():
+        index = Index()
+        for entry in entries:
+            index.add(entry)
+        assert len(index.entries) == n
+
+    return run
+
+
+def _myers_input(n: int):
+    a, b, inserted, deleted = _scattered_changes(lines=n, changes=100, seed=5)
+    return lambda: compute_numstat(myers_diff(a, b)) == (inserted, deleted) or pytest.fail("wrong diff")
+
+
+def _merge3_input(n: int):
+    rng = random.Random(6)
+    base = [f"base line {i:06}\n".encode() for i in range(n)]
+    spots = rng.sample(range(0, n, 10), 200)
+    ours, theirs = list(base), list(base)
+    for i in spots[:100]:
+        ours[i] = f"ours changed line {i}\n".encode()
+    for i in spots[100:]:
+        theirs[i] = f"theirs changed line {i}\n".encode()
+    base_b, ours_b, theirs_b = b"".join(base), b"".join(ours), b"".join(theirs)
+    return lambda: merge3(base_b, ours_b, theirs_b, "HEAD", "feature").conflict_count == 0 or pytest.fail("conflict")
+
+
+def _merge_base_input(n: int):
+    """
+    80 searches per run: one takes only a millisecond or so at this size, too short to
+    time reliably. n stays small on purpose: with tens of thousands of commits and more,
+    even a plain BFS slows down more than 2x when its input doubles, because its sets
+    and dicts outgrow the CPU caches; the ratio would measure the hardware.
+    """
+    graph, tip_a, tip_b, fork = _branchy_history(seed=7, shared_count=2 * n // 5, line_count=3 * n // 10)
+
+    def run():
+        for _ in range(80):
+            if find_merge_base(graph, tip_a, tip_b) != fork:
+                pytest.fail("wrong merge base")
+
+    return run
+
+
+def _reading_input(tmp_path: Path):
+    rng = random.Random(8)
+    assert main(["init", str(tmp_path)]) == 0
+
+    def make(n: int):
+        contents = [rng.randbytes(4096).hex().encode() for _ in range(n)]
+        shas = [write_object(tmp_path, "blob", content) for content in contents]
+        return lambda: [read_object(tmp_path, sha)[1] for sha in shas] == contents or pytest.fail("wrong content")
+
+    return make
+
+
+@pytest.mark.parametrize(
+    "step, n",
+    [("index_add", 40_000), ("myers_diff", 160_000), ("merge3", 80_000), ("merge_base", 5_000), ("reading", 400)],
+)
+def test_linear_steps_scale_linearly(tmp_path: Path, step: str, n: int):
+    make = {
+        "index_add": _index_add_input,
+        "myers_diff": _myers_input,
+        "merge3": _merge3_input,
+        "merge_base": _merge_base_input,
+        "reading": _reading_input(tmp_path) if step == "reading" else None,
+    }[step]
+    small, large = make(n), make(2 * n)
+
+    t_small, t_large = _best_seconds(small), _best_seconds(large)
+
+    assert t_large / t_small < 2.5, f"{step}: {t_small:.3f} s at n={n}, {t_large:.3f} s at 2n"

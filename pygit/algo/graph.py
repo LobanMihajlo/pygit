@@ -71,10 +71,11 @@ def find_merge_bases(graph: Dict[str, List[str]], sha_a: str, sha_b: str) -> Lis
          of another candidate.
       5. The remaining candidates are the LCAs, sorted deterministically.
 
-    Complexity, with V = commits in the graph, E = parent links, C = candidates found in
-    step 3: steps 1 and 3 are one BFS each, O(V + E); step 4 runs one BFS per candidate,
-    O(C * (V + E)). Usually C = 1 (one fork point), so O(V + E); C > 1 only when the
-    history has criss-cross merges.
+    Complexity, with V = commits in the graph and E = parent links: steps 1, 3 and 4
+    are one BFS each, so O(V + E) in total. Step 4 is a single BFS started from the
+    parents of all candidates at once, not one per candidate: there can be many
+    candidates (a branch that merged the shared history in again and again reaches
+    many shared commits), and one search per candidate would be O(C * (V + E)).
     """
     if sha_a == sha_b:
         return [sha_a]
@@ -102,13 +103,16 @@ def find_merge_bases(graph: Dict[str, List[str]], sha_a: str, sha_b: str) -> Lis
     if not candidates:
         return []
 
-    # Minimality filtering:
-    # If candidate Ci is an ancestor of candidate Cj (Ci != Cj), Ci is not an LCA.
+    # Minimality filtering: a candidate that is an ancestor of another candidate is not
+    # an LCA. The strict ancestors of all candidates are exactly the commits reachable
+    # from their parents, so one BFS from all those parents together finds them.
     strict_ancestors: Set[str] = set()
-    for cand in candidates:
-        anc = get_ancestors(graph, cand)
-        anc.discard(cand)
-        strict_ancestors.update(anc)
+    queue = deque(parent for cand in candidates for parent in graph.get(cand, []))
+    while queue:
+        curr = queue.popleft()
+        if curr not in strict_ancestors:
+            strict_ancestors.add(curr)
+            queue.extend(graph.get(curr, []))
 
     lcas = [c for c in candidates if c not in strict_ancestors]
     return sorted(lcas)
