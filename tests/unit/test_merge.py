@@ -16,7 +16,7 @@ from pygit.core.commands.commit import CommitCommand
 from pygit.core.commands.merge import MergeCommand, MergeOptions
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index
-from pygit.core.refs import get_head
+from pygit.core.refs import get_head, resolve_ref
 from pygit.storage.objects import read_object
 
 
@@ -515,3 +515,19 @@ def test_merge_refuses_while_index_lock_is_taken(repo: Path):
 def test_merge_abort_refuses_while_index_lock_is_taken(conflicted: tuple[Path, str]):
     repo, _ = conflicted
     _refused_while_index_locked(repo, ["merge", "--abort"])
+
+
+def test_merge_of_a_corrupt_commit_reports_the_damage(
+    two_branches: Path, corrupt_object, repo_state, capsys: pytest.CaptureFixture
+):
+    """A corrupt target commit is a damaged repository, not something that cannot be
+    merged: like git, merge says what is wrong with the object, exits 128 (not 1) and
+    writes no merge state."""
+    repo = two_branches
+    feat = resolve_ref(repo, "feat")
+    before = repo_state(repo)
+    capsys.readouterr()
+    with corrupt_object(repo, feat) as message:
+        assert main(["merge", "feat"]) == 128
+    assert capsys.readouterr().err == f"fatal: {message}\n"
+    assert repo_state(repo) == before

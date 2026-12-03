@@ -133,6 +133,9 @@ class BranchCommand(BaseCommand):
             except RefError as e:  # every creation error is fatal in git: exit 128
                 print(str(e), file=sys.stderr)
                 return 128
+            except ObjectError as e:  # the start point's object is corrupt or unreadable
+                print(f"fatal: {e}", file=sys.stderr)
+                return 128
 
         # 3. Listing Mode (default when no branch name is given)
         try:

@@ -26,7 +26,7 @@ from pygit.core.refs import (
 )
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import is_modified, materialize_entry, remove_worktree_path
-from pygit.storage.objects import ObjectError, read_object
+from pygit.storage.objects import ObjectNotFoundError, read_object
 
 
 class CheckoutConflictError(RefError):
@@ -328,10 +328,12 @@ class NotACommitError(RefError):
 
 def _verify_commit(repo_root: Path, sha: str, rev: str) -> None:
     """The resolved object must exist and be a commit (git's checkout messages)."""
+    # Only a missing object is a bad name: a corrupt or unreadable one is a damaged
+    # repository and propagates with its own message (fatal, exit 128, as in git).
     try:
         obj_type, _ = read_object(repo_root, sha)
-    except ObjectError:
-        raise NotACommitError(f"fatal: reference is not a tree: {rev}")
+    except ObjectNotFoundError:
+        raise NotACommitError(f"fatal: reference is not a tree: {rev}") from None
     if obj_type == "tree":
         raise NotACommitError(f"fatal: Cannot switch branch to a non-commit '{rev}'")
     if obj_type != "commit":

@@ -15,7 +15,7 @@ from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, checkout
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
 from pygit.core.index import Index
-from pygit.core.refs import RefError, get_head, write_merge_state
+from pygit.core.refs import RefError, get_head, resolve_ref, write_merge_state
 from pygit.core.worktree import remove_worktree_path
 
 
@@ -693,3 +693,22 @@ def test_checkout_force_refuses_a_corrupt_index_and_recovers_once_it_is_deleted(
     assert main(["checkout", "--force", "main"]) == 0
     assert git_listing.staged(repo) == git_listing.tree(repo, "HEAD")
     assert (repo / "file1.txt").read_text(encoding="utf-8") == "initial version\n"
+
+
+@pytest.mark.parametrize("by_sha", [False, True], ids=["branch", "sha"])
+@pytest.mark.parametrize("new_branch", [False, True], ids=["switch", "dash_b"])
+def test_checkout_of_a_corrupt_commit_reports_the_damage(
+    two_branches: Path, corrupt_object, repo_state, capsys: pytest.CaptureFixture, by_sha: bool, new_branch: bool
+):
+    """A corrupt target commit is a damaged repository, not a bad name: like git, checkout
+    says what is wrong with the object, exits 128 and changes nothing."""
+    repo = two_branches
+    feat = resolve_ref(repo, "feat")
+    target = feat if by_sha else "feat"
+    args = ["checkout", "-b", "x", target] if new_branch else ["checkout", target]
+    before = repo_state(repo)
+    capsys.readouterr()
+    with corrupt_object(repo, feat) as message:
+        assert main(args) == 128
+    assert capsys.readouterr().err == f"fatal: {message}\n"
+    assert repo_state(repo) == before

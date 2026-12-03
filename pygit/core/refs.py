@@ -10,6 +10,7 @@ from typing import Callable, Dict, Optional, Tuple
 
 from pygit.storage.fs import atomic_write, fsync_dir
 from pygit.storage.lockfile import LockFile
+from pygit.storage.objects import ObjectNotFoundError, read_object
 
 
 class RefError(Exception):
@@ -296,17 +297,16 @@ def resolve_commit(repo_root: Path, rev: str) -> str:
     Resolve a revision string (branch name, HEAD, or 40-hex SHA) to a verified commit SHA.
     Verifies that the object exists in storage and is of type 'commit'.
     Raises RefError if the revision cannot be resolved, does not exist, or is not a commit object.
+    A corrupt or unreadable object is not a bad revision: its ObjectError propagates.
     """
-    from pygit.storage.objects import ObjectError, read_object
-
     target_sha = resolve_ref(repo_root, rev)
     if not target_sha:
         raise RefError(f"fatal: not a valid object name: '{rev}'")
 
     try:
         obj_type, _ = read_object(repo_root, target_sha)
-    except ObjectError:
-        raise RefError(f"fatal: not a valid branch point: '{rev}'")
+    except ObjectNotFoundError:
+        raise RefError(f"fatal: not a valid branch point: '{rev}'") from None
 
     if obj_type != "commit":
         raise RefError(f"fatal: not a valid branch point: '{rev}'")

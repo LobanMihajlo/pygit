@@ -216,6 +216,52 @@ def two_branches(repo_with_commit: tuple[Path, str]) -> Path:
 
 
 @pytest.fixture
+def corrupt_object():
+    """
+    A context manager that replaces an object's file with a well-formed zlib stream
+    whose content does not hash to the object's SHA (the empty blob), then puts the
+    original back, so the repository passes the fsck at teardown.
+    Yields the read error's exact message.
+    """
+    from contextlib import contextmanager
+    import zlib
+    from pygit.storage.objects import get_object_path
+
+    @contextmanager
+    def _corrupt(repo: Path, sha: str):
+        path = get_object_path(repo, sha)
+        saved = path.read_bytes()
+        path.unlink()  # objects are written read-only
+        path.write_bytes(zlib.compress(b"blob 0\x00"))
+        try:
+            yield f"Object SHA-1 mismatch for {sha}: computed e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        finally:
+            path.unlink()
+            path.write_bytes(saved)
+
+    return _corrupt
+
+
+@pytest.fixture
+def repo_state(git_listing: GitListing):
+    """
+    A snapshot function: every file under .pygit except objects/ (HEAD, refs, index,
+    merge state) with its bytes, plus `git status --porcelain`. Two equal snapshots
+    mean a command changed nothing a user could see.
+    """
+    def _state(repo: Path) -> tuple[dict[str, bytes], str]:
+        git_dir = repo / ".pygit"
+        files = {
+            str(p.relative_to(git_dir)): p.read_bytes()
+            for p in sorted(git_dir.rglob("*"))
+            if p.is_file() and p.relative_to(git_dir).parts[0] != "objects"
+        }
+        return files, git_listing.status(repo)
+
+    return _state
+
+
+@pytest.fixture
 def compat_repo(repo: Path) -> Path:
     """
     Repository configured for bidirectional native Git compatibility.

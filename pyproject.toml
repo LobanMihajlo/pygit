@@ -53,6 +53,5 @@ only_mutate = ["pygit/algo/*.py", "pygit/storage/objects.py", "pygit/storage/loc
 target-version = "py312"
 
 [tool.ruff.lint]
-# Pyflakes only for now (unused imports/variables, undefined names).
-# Bugbear ("B") is planned once the swallowed-exception fixes land.
+# Pyflakes: unused imports and variables, undefined names.
 select = ["F"]

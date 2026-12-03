@@ -3,7 +3,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Zero Runtime Dependencies](https://img.shields.io/badge/dependencies-standard--library--only-brightgreen.svg)](#architecture-overview)
-[![Tests](https://img.shields.io/badge/tests-827%20%2B%2012%20performance-success.svg)](#results-at-a-given-commit)
+[![Tests](https://img.shields.io/badge/tests-853%20%2B%2012%20performance-success.svg)](#results-at-a-given-commit)
 
 **PyGit** is a clean-room, Git-compatible version control engine written in pure Python 3.12 using **only the Python standard library for runtime execution** (zero external runtime dependencies).
 
@@ -35,8 +35,8 @@ Production code is classified into **Core** (named algorithms and data formats),
 > - **Core**: 2,578 code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/merge.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `core/gc.py`, `storage/objects.py`, `storage/lockfile.py`.
 > - **Judgment**: 540 code lines across `core/log.py`, `core/worktree.py`, `core/branch.py`, `core/identity.py`, `core/add.py`, `storage/fs.py`.
 > - **Core + Judgment**: **3,118 code lines**.
-> - **Excluded**: 974 code lines (`cli.py`, `core/commands/*`, `core/init.py`, package `__init__.py`/`__main__.py`).
-> - **Total production code**: **4,092 code lines**.
+> - **Excluded**: 977 code lines (`cli.py`, `core/commands/*`, `core/init.py`, package `__init__.py`/`__main__.py`).
+> - **Total production code**: **4,095 code lines**.
 
 #### Detailed Code Classification by File
 
@@ -61,7 +61,7 @@ Production code is classified into **Core** (named algorithms and data formats),
 | `pygit/core/identity.py` | 66 | **Judgment** | Author/committer identity and date resolution (flags, config, timezone rules) |
 | `pygit/core/add.py` | 22 | **Judgment** | `add`: stat before read, stage files and deletions inside `update_index` |
 | `pygit/storage/fs.py` | 55 | **Judgment** | `write_all` short-write loop, `write_file`, `atomic_write`, `fsync` helpers |
-| `pygit/core/commands/branch.py` | 150 | Excluded | `BranchCommand` CLI adapter (listing, `-v`, create, delete) |
+| `pygit/core/commands/branch.py` | 153 | Excluded | `BranchCommand` CLI adapter (listing, `-v`, create, delete) |
 | `pygit/core/commands/merge.py` | 135 | Excluded | `MergeCommand` CLI adapter with typed `MergeOptions` |
 | `pygit/core/commands/commit.py` | 113 | Excluded | `CommitCommand` CLI adapter with typed `CommitOptions` |
 | `pygit/core/commands/log.py` | 108 | Excluded | `LogCommand` CLI adapter with typed `LogOptions` (start revision, error messages) |
@@ -75,7 +75,7 @@ Production code is classified into **Core** (named algorithms and data formats),
 | `pygit/cli.py` | 52 | Excluded | Top-level parser, subcommand registry, exit codes |
 | Package boilerplate & exports | 67 | Excluded | `__init__.py`, `__main__.py`, package re-exports |
 | **Total Core + Judgment** | **3,118** | | |
-| **Total Production Code** | **4,092** | | |
+| **Total Production Code** | **4,095** | | |
 
 ---
 
@@ -152,7 +152,7 @@ pygit --help
 
 ## Usage Guide & Command Examples
 
-PyGit commands mirror standard Git commands and operate directly on the `.pygit` directory (interoperable with `.git`).
+PyGit commands mirror standard Git commands and operate on the `.pygit` directory, which git reads too: `git --git-dir=.pygit log`, `git --git-dir=.pygit fsck`.
 
 ### Repository Initialization
 ```bash
@@ -295,11 +295,11 @@ mutmut run && mutmut results   # mutation testing, about 10 minutes
 
 ### Results at a Given Commit
 
-Measured at commit `55bb889` on 2026-12-03 (Linux, Python 3.12, 22 CPU cores). They are a record of that run, not a guarantee for later commits: re-run the commands above to check.
+Measured on 2026-12-03 at the commit that follows `4c500fb`, the one that added these numbers (Linux, Python 3.12, 22 CPU cores). They are a record of that run, not a guarantee for later commits: re-run the commands above to check.
 
-**Tests.** 827 passed in the default run: 496 unit, 291 compat, 24 fault, 16 property; plus 12 performance tests, all passed.
+**Tests.** 853 passed in the default run: 516 unit, 297 compat, 24 fault, 16 property; plus 12 performance tests, all passed.
 
-**Mutation testing.** 1,146 mutants; 1,107 killed and 5 timed out (a timeout counts as caught: the mutant made a loop run until mutmut's limit), so 1,112 caught (97.0%). All 34 survivors are equivalent mutants: no input makes the mutated program behave differently, so no test can catch them.
+**Mutation testing.** 1,146 mutants; 1,106 killed and 6 timed out (a timeout counts as caught: the mutant made a loop run until mutmut's limit), so 1,112 caught (97.0%). All 34 survivors are equivalent mutants: no input makes the mutated program behave differently, so no test can catch them.
 
 | Module | Survivors | Why each one is equivalent |
 | :--- | :---: | :--- |
@@ -313,14 +313,14 @@ Measured at commit `55bb889` on 2026-12-03 (Linux, Python 3.12, 22 CPU cores). T
 
 | Scenario | Budget | Whole test |
 | :--- | :--- | :---: |
-| `add` + `commit` of 2,000 files | add < 30 s, commit < 2 s | 4.02 s |
-| Reading 1,000 objects of 8–32 KB | < 2 s | 3.37 s |
-| Myers diff of 1 MB, 400 changes | < 2 s; peak memory < 150 MB | 0.09 s; 0.48 s |
+| `add` + `commit` of 2,000 files | add < 30 s, commit < 2 s | 4.03 s |
+| Reading 1,000 objects of 8–32 KB | < 2 s | 3.22 s |
+| Myers diff of 1 MB, 400 changes | < 2 s; peak memory < 150 MB | 0.09 s; 0.47 s |
 | `merge3` of 10,000 lines | < 2 s | 0.11 s |
-| Merge base in a 5,000-commit DAG | < 2 s | 0.01 s |
-| Index of 50,000 entries | < 2 s | 0.35 s |
+| Merge base in a 5,000-commit DAG | < 2 s | < 0.01 s |
+| Index of 50,000 entries | < 2 s | 0.34 s |
 
-Scaling ($t(2n) / t(n)$, must stay below 2.5): `Index.add` 2.13, Myers diff 1.97, `merge3` 2.02, merge base 2.10, reading objects 1.60.
+Scaling ($t(2n) / t(n)$, must stay below 2.5): `Index.add` 2.09, Myers diff 2.01, `merge3` 2.02, merge base 2.10, reading objects 1.91.
 
 ---
 

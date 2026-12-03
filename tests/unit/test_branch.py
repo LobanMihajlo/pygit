@@ -378,3 +378,19 @@ def test_create_branch_rechecks_the_name_under_the_lock(
         create_branch(repo, "feat", start_point=sha)
     assert ref.read_text() == f"{other}\n"
     ref.unlink()  # git fsck (run at teardown) would reject a ref to a missing commit
+
+
+@pytest.mark.parametrize("by_sha", [False, True], ids=["branch", "sha"])
+def test_create_branch_from_a_corrupt_commit_reports_the_damage(
+    two_branches: Path, corrupt_object, repo_state, capsys: pytest.CaptureFixture, by_sha: bool
+):
+    """A corrupt start point is a damaged repository, not an invalid branch point: like
+    git, branch says what is wrong with the object, exits 128 and creates nothing."""
+    repo = two_branches
+    feat = resolve_ref(repo, "feat")
+    before = repo_state(repo)
+    capsys.readouterr()
+    with corrupt_object(repo, feat) as message:
+        assert main(["branch", "x", feat if by_sha else "feat"]) == 128
+    assert capsys.readouterr().err == f"fatal: {message}\n"
+    assert repo_state(repo) == before
