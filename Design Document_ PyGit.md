@@ -17,7 +17,7 @@
 | :---- | :---- | :---- |
 | Об'єкти | `blob`, `tree`, `commit`; SHA-1 | Packfiles, annotated tags, формат SHA-256 |
 | Стан | `HEAD`, `refs/heads/*`, `index` v2 | `packed-refs`, reflog, `index` v3/v4 та його розширення |
-| Команди | `init`, `add`, `commit`, `log`, `checkout`, `branch`, `merge`, `gc` | `remote`, `push`/`fetch`, `rebase`, `stash`, submodules, hooks |
+| Команди | `init`, `add`, `commit`, `log`, `checkout`, `branch`, `merge`, `gc` | `remote`, `push`/`fetch`, `rebase`, `stash`, submodules, hooks, відновлення окремих файлів (`checkout <ревізія> <шлях>`) — повідомляється помилкою |
 | Merge | 3-way merge на рівні рядків, один merge base | Rename detection, кілька merge base (criss-cross) — повідомляється помилкою |
 | Ревізії | ім'я гілки, `HEAD`, повний SHA-1 (40 hex) | `HEAD~n`, `HEAD^`, скорочені SHA, `@`, `A..B` — повідомляється помилкою «revision syntax is not supported» |
 | Робоча директорія | звичайні й виконувані файли, symlinks, імена файлів з будь-якими байтами (див. 3.4) | `.gitignore` і `info/exclude` (`add .` додає всі файли), submodules (вкладений репозиторій — помилка) |
@@ -42,7 +42,7 @@
 `pygit/`  
   `cli.py        	# argparse, мапінг команд на core, коди виходу`  
   `core/`  
-	`commands/   	# тонкі CLI-адаптери, по модулю на команду (типізовані *Options)`  
+	`commands/   	# тонкі CLI-адаптери, по модулю на команду (типізовані записи опцій, по одному на режим команди)`  
 	`add.py, commit.py, branch.py, checkout.py, diff.py, merge.py, init.py  # доменна логіка команд`  
 	`log.py      	# завантаження графа комітів зі сховища, обхід історії, формат виводу log`  
 	`identity.py 	# автор, комітер і дата (прапорці, config)`  

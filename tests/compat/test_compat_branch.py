@@ -169,6 +169,12 @@ DELETE_CASES = [
     pytest.param(_detach, ["-d", "side"], id="detached_head_unmerged_is_refused"),
     pytest.param(_detach, ["-d", "merged"], id="detached_head_merged"),
     pytest.param(_write("HEAD", "ref: refs/heads/orphan\n"), ["-d", "merged"], id="unborn_head_merges_nothing"),
+    pytest.param(_none, ["-d", "merged", "sub/x"], id="several_branches"),
+    pytest.param(_none, ["-d", "nosuch", "merged"], id="a_failed_name_does_not_stop_the_next"),
+    pytest.param(_none, ["-d", "side", "merged"], id="an_unmerged_name_does_not_stop_the_next"),
+    pytest.param(_none, ["-d"], id="no_name"),
+    pytest.param(_none, ["-D"], id="no_name_with_force"),
+    pytest.param(_none, ["-d", "-a", "merged"], id="all_with_delete"),
 ]
 
 
@@ -178,6 +184,11 @@ CREATE_CASES = [
     pytest.param(_none, ["-f", "main", "side"], id="force_refuses_the_current_branch"),
     pytest.param(_detach, ["-f", "main", "side"], id="detached_head_force_moves_the_branch_it_was_on"),
     pytest.param(_write("HEAD", "ref: refs/heads/orphan\n"), ["-f", "orphan", "side"], id="unborn_current_branch_is_created"),
+    pytest.param(_none, ["-v", "new"], id="verbose_with_a_name_creates"),
+    pytest.param(_none, ["new", "side", "extra"], id="three_names_is_a_usage_error"),
+    pytest.param(_none, ["-a", "new"], id="all_with_a_name"),
+    pytest.param(_none, ["--", "-x"], id="name_with_a_leading_dash"),
+    pytest.param(_none, ["-f"], id="force_alone_lists"),
 ]
 
 
@@ -226,3 +237,12 @@ def test_branch_refused_by_a_ref_in_the_way_matches_git(
     repo, _ = repo_with_commit
     assert main(["branch", existing]) == 0
     _same_run(tmp_path, repo, ["branch", new])
+
+
+@pytest.mark.parametrize("args", [[], ["-a"], ["--all"], ["-f"]], ids=["plain", "all", "all_long", "force_alone"])
+def test_branch_listing_matches_git(repo: Path, capsys: pytest.CaptureFixture, args: list[str]):
+    """Every form that lists prints what git prints (no remotes: -a adds nothing)."""
+    _two_branches_and_a_side_commit(repo)
+    capsys.readouterr()
+    assert main(["branch", *args]) == 0
+    assert capsys.readouterr().out == run_git(repo, "branch", *args).stdout

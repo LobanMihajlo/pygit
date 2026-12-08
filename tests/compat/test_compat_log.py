@@ -92,6 +92,10 @@ def test_compat_pygit_log_matches_native_git_log_oneline(repo: Path, capsys: pyt
 @pytest.mark.parametrize("args", [
     pytest.param([], id="default"),
     pytest.param(["--oneline"], id="oneline"),
+    pytest.param(["-n", "2"], id="count"),
+    pytest.param(["-n", "0"], id="count_zero"),
+    pytest.param(["-n", "-1"], id="negative_count_is_no_limit"),
+    pytest.param(["--max-count=-3"], id="negative_count_long_form"),
 ])
 def test_log_of_a_merge_history_made_by_git_matches_git(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, args: list[str]):

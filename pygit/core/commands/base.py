@@ -3,6 +3,20 @@ import argparse
 from typing import Any
 
 
+class CommandLineError(Exception):
+    """
+    A command line that selects no mode the command supports: a flag that does not
+    belong with the others, a missing or extra argument. Raised while the parsed
+    arguments are turned into a command's options record, before anything is read or
+    written. exit_code is git's for the same command line: 129 for a usage error, and
+    git's own code where git refuses it otherwise (128 for fatal:, 1 for error:).
+    """
+
+    def __init__(self, message: str, exit_code: int = 129):
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
 class BaseCommand(ABC):
     """Abstract base class for all PyGit commands."""
 
@@ -21,7 +35,7 @@ class BaseCommand(ABC):
     def run(cls, args: Any) -> int:
         """
         Execute the command logic.
-        
+
         Returns:
             int: Exit code (0 for success, non-zero for errors/conflicts).
         """

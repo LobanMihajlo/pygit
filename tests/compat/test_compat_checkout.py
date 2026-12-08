@@ -337,8 +337,11 @@ def test_checkout_matches_native_git_on_generated_states(state, force, repositor
         ["checkout", "-b", "nb", "{tree}"],
         ["checkout", "-b", "nb", "{missing}"],
         ["checkout", "-b", "nb", "nosuch"],
+        ["checkout", "main", "nosuch.txt"],
+        ["checkout", "-b", "nb", "main", "f.txt"],
     ],
-    ids=["tree", "blob", "missing_sha", "unknown_name", "b_from_tree", "b_from_missing_sha", "b_from_unknown_name"],
+    ids=["tree", "blob", "missing_sha", "unknown_name", "b_from_tree", "b_from_missing_sha", "b_from_unknown_name",
+         "a_path_after_the_target", "b_with_a_path_after_the_start_point"],
 )
 def test_checkout_rejects_targets_that_are_not_commits_like_git(
     compat_repo: Path, args: list

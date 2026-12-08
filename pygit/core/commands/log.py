@@ -21,6 +21,11 @@ from pygit.core.worktree import find_repo_root
 from pygit.storage.objects import ObjectError
 
 
+def _max_count(value: Optional[int]) -> Optional[int]:
+    """-n/--max-count as git reads it: a negative count means no limit."""
+    return None if value is None or value < 0 else value
+
+
 @dataclass(frozen=True)
 class LogOptions:
     """Typed options for 'pygit log' execution."""
@@ -34,7 +39,7 @@ class LogOptions:
         return cls(
             revision=getattr(args, "revision", "HEAD") or "HEAD",
             oneline=bool(getattr(args, "oneline", False)),
-            max_count=getattr(args, "max_count", None),
+            max_count=_max_count(getattr(args, "max_count", None)),
             first_parent=bool(getattr(args, "first_parent", False)),
         )
 

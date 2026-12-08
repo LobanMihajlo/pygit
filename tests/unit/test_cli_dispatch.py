@@ -8,25 +8,140 @@ import pytest
 
 from pygit.cli import build_parser, main
 from pygit.core.commands.add import AddCommand, AddOptions
-from pygit.core.commands.branch import BranchOptions
-from pygit.core.commands.checkout import CheckoutOptions
+from pygit.core.commands.base import CommandLineError
+from pygit.core.commands.branch import CreateBranch, DeleteBranches, ListBranches, branch_options
+from pygit.core.commands.checkout import CreateAndSwitch, SwitchTo, checkout_options
 from pygit.core.commands.commit import CommitCommand, CommitOptions
-from pygit.core.commands.diff import DiffOptions
 from pygit.core.commands.init import InitCommand, InitOptions
 from pygit.core.commands.log import LogCommand, LogOptions
-from pygit.core.commands.merge import MergeOptions
+from pygit.core.commands.merge import AbortMerge, MergeTarget, merge_options
 from pygit.core.refs import get_head
 
 
-def test_cli_help_and_unknown_commands(capsys: pytest.CaptureFixture):
-    """Empty argv or unknown command prints help and returns exit code 1 or 2."""
+def test_no_command_prints_the_usage_with_exit_1(capsys: pytest.CaptureFixture):
+    """As git: a bare `pygit` prints how to use it and exits 1."""
     assert main([]) == 1
-    err = capsys.readouterr().err
-    assert "usage: pygit" in err
+    assert capsys.readouterr().err.startswith("usage: pygit")
 
-    assert main(["nonexistent-command"]) == 2
-    err = capsys.readouterr().err
-    assert "usage: pygit" in err or "invalid choice" in err
+
+def test_unknown_command_exits_1(capsys: pytest.CaptureFixture):
+    """As git: an unknown command is an error (exit 1), not a usage error."""
+    assert main(["nonexistent-command"]) == 1
+    assert capsys.readouterr().err == "pygit: 'nonexistent-command' is not a pygit command. See 'pygit --help'.\n"
+
+
+@pytest.mark.parametrize("argv", [
+    pytest.param(["branch", "--bogus"], id="unknown_option"),
+    pytest.param(["checkout"], id="missing_argument"),
+    pytest.param(["checkout", "-b"], id="option_without_its_value"),
+    pytest.param(["log", "-n", "x"], id="not_a_number"),
+    pytest.param(["init", "a", "b"], id="extra_argument"),
+])
+def test_a_command_line_argparse_cannot_parse_exits_129(argv: list, capsys: pytest.CaptureFixture):
+    """git's code for a usage error is 129; argparse's own is 2."""
+    assert main(argv) == 129
+    assert "usage: pygit" in capsys.readouterr().err
+
+
+def test_help_exits_0(capsys: pytest.CaptureFixture):
+    assert main(["branch", "--help"]) == 0
+    assert capsys.readouterr().out.startswith("usage: pygit branch")
+
+
+def _selected(options_of, argv: list):
+    """The options record a command line selects, or the (message, exit code) of its refusal."""
+    try:
+        return options_of(build_parser().parse_args(argv))
+    except CommandLineError as e:
+        return str(e), e.exit_code
+
+
+@pytest.mark.parametrize(("argv", "expected"), [
+    pytest.param(["branch"], ListBranches(), id="list"),
+    pytest.param(["branch", "-v"], ListBranches(verbose=True), id="list_verbose"),
+    pytest.param(["branch", "--verbose"], ListBranches(verbose=True), id="list_verbose_long"),
+    pytest.param(["branch", "-a"], ListBranches(), id="list_all"),
+    pytest.param(["branch", "--all"], ListBranches(), id="list_all_long"),
+    pytest.param(["branch", "-f"], ListBranches(), id="force_alone_lists"),
+    pytest.param(["branch", "x"], CreateBranch("x"), id="create"),
+    pytest.param(["branch", "x", "main"], CreateBranch("x", "main"), id="create_at_start_point"),
+    pytest.param(["branch", "-f", "x", "main"], CreateBranch("x", "main", force=True), id="create_forced"),
+    pytest.param(["branch", "--force", "x"], CreateBranch("x", force=True), id="create_forced_long"),
+    pytest.param(["branch", "-v", "x"], CreateBranch("x"), id="verbose_with_a_name_creates"),
+    pytest.param(["branch", "--", "-x"], CreateBranch("-x"), id="name_after_double_dash"),
+    pytest.param(["branch", "-d", "x"], DeleteBranches(("x",)), id="delete"),
+    pytest.param(["branch", "--delete", "x", "y"], DeleteBranches(("x", "y")), id="delete_several"),
+    pytest.param(["branch", "-D", "x"], DeleteBranches(("x",), force=True), id="delete_forced"),
+    pytest.param(["branch", "-d", "-f", "x"], DeleteBranches(("x",), force=True), id="delete_with_force_flag"),
+    pytest.param(["branch", "-d"], ("fatal: branch name required", 128), id="delete_without_a_name"),
+    pytest.param(["branch", "-D"], ("fatal: branch name required", 128), id="force_delete_without_a_name"),
+    pytest.param(["branch", "-d", "-a", "x"], ("fatal: options '-d' and '-a' cannot be used together", 128),
+                 id="delete_with_all"),
+    pytest.param(["branch", "-a", "x"], ("fatal: the -a option does not take a branch name", 128),
+                 id="all_with_a_name"),
+    pytest.param(["branch", "x", "y", "z"], ("usage: pygit branch [-f] <branch-name> [<start-point>]", 129),
+                 id="three_names"),
+])
+def test_branch_command_line_selects_one_mode(argv: list, expected):
+    assert _selected(branch_options, argv) == expected
+
+
+@pytest.mark.parametrize(("argv", "expected"), [
+    pytest.param(["checkout", "main"], SwitchTo("main"), id="switch"),
+    pytest.param(["checkout", "-f", "main"], SwitchTo("main", force=True), id="switch_forced"),
+    pytest.param(["checkout", "--force", "main"], SwitchTo("main", force=True), id="switch_forced_long"),
+    pytest.param(["checkout", "-b", "n"], CreateAndSwitch("n"), id="create"),
+    pytest.param(["checkout", "--branch", "n"], CreateAndSwitch("n"), id="create_long"),
+    pytest.param(["checkout", "-b", "n", "main"], CreateAndSwitch("n", "main"), id="create_at_start_point"),
+    pytest.param(["checkout", "-f", "-b", "n", "main"], CreateAndSwitch("n", "main", force=True),
+                 id="create_forced"),
+    pytest.param(["checkout", "-b", "n", "main", "x"],
+                 ("fatal: Cannot update paths and switch to branch 'n' at the same time.", 128),
+                 id="create_with_a_path"),
+    pytest.param(["checkout", "main", "a.txt", "b.txt"],
+                 ("error: pygit checkout does not restore paths: 'a.txt' 'b.txt'", 1), id="switch_with_paths"),
+])
+def test_checkout_command_line_selects_one_mode(argv: list, expected):
+    assert _selected(checkout_options, argv) == expected
+
+
+@pytest.mark.parametrize(("argv", "expected"), [
+    pytest.param(["merge", "feat"], MergeTarget("feat"), id="target"),
+    pytest.param(["merge", "-m", "msg", "feat"], MergeTarget("feat", "msg"), id="short_message"),
+    pytest.param(["merge", "--message", "msg", "feat"], MergeTarget("feat", "msg"), id="long_message"),
+    pytest.param(["merge", "--abort"], AbortMerge(), id="abort"),
+    pytest.param(["merge"], ("fatal: No commit specified to merge.", 128), id="no_target"),
+    pytest.param(["merge", "--abort", "feat"], ("fatal: --abort expects no arguments", 129),
+                 id="abort_with_a_target"),
+    pytest.param(["merge", "--abort", "-m", "x"], ("fatal: --abort expects no arguments", 129),
+                 id="abort_with_a_message"),
+])
+def test_merge_command_line_selects_one_mode(argv: list, expected):
+    assert _selected(merge_options, argv) == expected
+
+
+@pytest.mark.parametrize(("argv", "max_count"), [
+    pytest.param(["log"], None, id="no_limit"),
+    pytest.param(["log", "-n", "2"], 2, id="two"),
+    pytest.param(["log", "-n", "0"], 0, id="zero"),
+    pytest.param(["log", "-n", "-1"], None, id="negative_means_no_limit"),
+    pytest.param(["log", "--max-count=-3"], None, id="negative_long_form"),
+])
+def test_log_max_count_like_git(argv: list, max_count):
+    assert LogOptions.from_namespace(build_parser().parse_args(argv)).max_count == max_count
+
+
+@pytest.mark.parametrize("argv", [
+    pytest.param(["branch", "-d"], id="branch"),
+    pytest.param(["checkout", "main", "x"], id="checkout"),
+    pytest.param(["merge"], id="merge"),
+])
+def test_a_refused_command_line_changes_nothing(repo_with_commit, repo_state, argv: list):
+    """The refusal comes from the command line alone, before anything is read or written."""
+    repo, _ = repo_with_commit
+    before = repo_state(repo)
+    assert main(argv) != 0
+    assert repo_state(repo) == before
 
 
 def test_diff_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixture):
@@ -203,68 +318,6 @@ def test_branch_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixture
     capsys.readouterr()
     assert main(["branch", "-D", "topic3"]) == 0
     assert "Deleted branch topic3" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(
-    ("argv", "expected"),
-    [
-        (["merge", "feat"], MergeOptions(branch="feat")),
-        (["merge", "-m", "msg", "feat"], MergeOptions(branch="feat", message="msg")),
-        (["merge", "--message", "msg", "feat"], MergeOptions(branch="feat", message="msg")),
-        (["merge", "--abort"], MergeOptions(abort=True)),
-        (["merge"], MergeOptions()),
-    ],
-    ids=["branch", "short_message", "long_message", "abort", "bare"],
-)
-def test_merge_options_from_cli_forms(argv: list, expected: MergeOptions):
-    """Every advertised form of 'merge' parses into the typed options the command runs with."""
-    assert MergeOptions.from_namespace(build_parser().parse_args(argv)) == expected
-
-
-def test_merge_abort_with_a_branch_is_a_usage_error(repo: Path, capsys: pytest.CaptureFixture):
-    """Like git: --abort takes no arguments (exit 129), and nothing is merged or aborted."""
-    capsys.readouterr()
-    assert main(["merge", "--abort", "feat"]) == 129
-    assert capsys.readouterr().err == "fatal: --abort expects no arguments\n"
-
-
-def test_typed_options_direct_construction():
-    """Verify that typed options objects can be directly instantiated and used with run()."""
-    diff_opts = DiffOptions(cached=True, numstat=True, paths=["a.txt"])
-    assert diff_opts.cached is True
-    assert diff_opts.numstat is True
-    assert diff_opts.paths == ["a.txt"]
-
-    checkout_opts = CheckoutOptions(target="main", start_point="HEAD", branch=True, force=True)
-    assert checkout_opts.target == "main"
-    assert checkout_opts.start_point == "HEAD"
-    assert checkout_opts.branch is True
-    assert checkout_opts.force is True
-
-    branch_opts = BranchOptions(name="feat", delete=True, force=True)
-    assert branch_opts.name == "feat"
-    assert branch_opts.delete is True
-    assert branch_opts.force is True
-
-    init_opts = InitOptions(directory="/tmp/repo")
-    assert init_opts.directory == "/tmp/repo"
-
-    add_opts = AddOptions(paths=["file.txt", "dir/"])
-    assert add_opts.paths == ["file.txt", "dir/"]
-
-    commit_opts = CommitOptions(message="initial commit", author="A <a@b.com>", date="1234567890 +0000")
-    assert commit_opts.message == "initial commit"
-    assert commit_opts.author == "A <a@b.com>"
-    assert commit_opts.date == "1234567890 +0000"
-
-    log_opts = LogOptions(revision="HEAD", oneline=True, max_count=5, first_parent=True)
-    assert log_opts.revision == "HEAD"
-    assert log_opts.oneline is True
-    assert log_opts.max_count == 5
-    assert log_opts.first_parent is True
-
-    merge_opts = MergeOptions(branch="dev")
-    assert merge_opts.branch == "dev"
 
 
 def test_programmatic_typed_options_execution(tmp_path: Path):

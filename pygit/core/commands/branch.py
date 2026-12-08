@@ -6,9 +6,9 @@ Handles branch listing, creation, and deletion via references and LockFile.
 import argparse
 from dataclasses import dataclass
 import sys
-from typing import Optional
+from typing import List, Optional, Tuple, Union
 
-from pygit.core.commands.base import BaseCommand
+from pygit.core.commands.base import BaseCommand, CommandLineError
 from pygit.core.branch import (
     create_branch,
     delete_branch,
@@ -22,27 +22,50 @@ from pygit.storage.objects import ObjectError, read_object
 
 
 @dataclass(frozen=True)
-class BranchOptions:
-    """Typed options for 'pygit branch' execution."""
-    name: Optional[str] = None
-    start_point: Optional[str] = None
-    delete: bool = False
-    force: bool = False
+class ListBranches:
+    """'pygit branch [-v] [-a]': list the branches. -a lists remote-tracking branches
+    too in git; pygit has none, so the list is the same."""
     verbose: bool = False
-    all: bool = False
 
-    @classmethod
-    def from_namespace(cls, args: argparse.Namespace) -> "BranchOptions":
-        delete_flag = bool(getattr(args, "delete", False) or getattr(args, "D", False))
-        force_flag = bool(getattr(args, "force", False) or getattr(args, "D", False))
-        return cls(
-            name=getattr(args, "name", None),
-            start_point=getattr(args, "start_point", None),
-            delete=delete_flag,
-            force=force_flag,
-            verbose=bool(getattr(args, "verbose", False)),
-            all=bool(getattr(args, "all", False)),
-        )
+
+@dataclass(frozen=True)
+class CreateBranch:
+    """'pygit branch [-f] <name> [<start-point>]'."""
+    name: str
+    start_point: Optional[str] = None
+    force: bool = False
+
+
+@dataclass(frozen=True)
+class DeleteBranches:
+    """'pygit branch -d|-D <name>...': each name is deleted in turn, as in git."""
+    names: Tuple[str, ...]
+    force: bool = False
+
+
+BranchOptions = Union[ListBranches, CreateBranch, DeleteBranches]
+
+
+def branch_options(args: argparse.Namespace) -> BranchOptions:
+    """
+    The mode a 'pygit branch' command line selects, with git's refusal for a line that
+    selects none: a flag of one mode cannot carry the arguments of another, so no
+    argument is silently ignored.
+    """
+    names: List[str] = list(args.names)
+    if args.delete or args.D:
+        if args.all:
+            raise CommandLineError("fatal: options '-d' and '-a' cannot be used together", 128)
+        if not names:
+            raise CommandLineError("fatal: branch name required", 128)
+        return DeleteBranches(names=tuple(names), force=bool(args.D or args.force))
+    if not names:
+        return ListBranches(verbose=bool(args.verbose))  # -f alone lists, as in git
+    if args.all:
+        raise CommandLineError("fatal: the -a option does not take a branch name", 128)
+    if len(names) > 2:
+        raise CommandLineError("usage: pygit branch [-f] <branch-name> [<start-point>]")
+    return CreateBranch(names[0], names[1] if len(names) == 2 else None, force=bool(args.force))
 
 
 class BranchCommand(BaseCommand):
@@ -53,16 +76,11 @@ class BranchCommand(BaseCommand):
     @classmethod
     def register_arguments(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
-            "name",
-            nargs="?",
-            default=None,
-            help="Branch name to create or delete (if omitted, list branches)",
-        )
-        parser.add_argument(
-            "start_point",
-            nargs="?",
-            default=None,
-            help="The new branch head will point to this commit (defaults to HEAD)",
+            "names",
+            nargs="*",
+            metavar="name",
+            help="With -d/-D: the branches to delete. Otherwise: the branch to create and "
+            "its start point (default HEAD); none lists the branches",
         )
         parser.add_argument(
             "-d", "--delete",
@@ -91,37 +109,27 @@ class BranchCommand(BaseCommand):
         )
 
     @classmethod
-    def parse_options(cls, args: argparse.Namespace | BranchOptions) -> BranchOptions:
-        if isinstance(args, BranchOptions):
-            return args
-        return BranchOptions.from_namespace(args)
-
-    @classmethod
     def run(cls, args: argparse.Namespace | BranchOptions) -> int:
-        options = cls.parse_options(args)
+        options = branch_options(args) if isinstance(args, argparse.Namespace) else args
         repo_root = find_repo_root()
 
-        is_delete = options.delete
-        is_force_delete = options.force
+        if isinstance(options, DeleteBranches):
+            # Like git: every name is tried; one that fails does not stop the others,
+            # and the exit code is 1 if any failed.
+            exit_code = 0
+            for name in options.names:
+                try:
+                    old_sha = delete_branch(repo_root, name, force=options.force)
+                    print(f"Deleted branch {name} (was {old_sha[:7]}).")
+                except RefError as e:
+                    print(str(e), file=sys.stderr)
+                    exit_code = 1
+                except LockError as e:  # another process is updating this branch
+                    print(f"error: cannot lock ref 'refs/heads/{name}': {e}", file=sys.stderr)
+                    exit_code = 1
+            return exit_code
 
-        # 1. Deletion Mode
-        if is_delete:
-            if not options.name:
-                print("fatal: branch name required", file=sys.stderr)
-                return 1
-            try:
-                old_sha = delete_branch(repo_root, options.name, force=is_force_delete)
-                print(f"Deleted branch {options.name} (was {old_sha[:7]}).")
-                return 0
-            except RefError as e:
-                print(str(e), file=sys.stderr)
-                return 1
-            except LockError as e:  # another process is updating this branch
-                print(f"error: cannot lock ref 'refs/heads/{options.name}': {e}", file=sys.stderr)
-                return 1
-
-        # 2. Creation Mode
-        if options.name:
+        if isinstance(options, CreateBranch):
             try:
                 create_branch(
                     repo_root,
@@ -137,7 +145,7 @@ class BranchCommand(BaseCommand):
                 print(f"fatal: {e}", file=sys.stderr)
                 return 128
 
-        # 3. Listing Mode (default when no branch name is given)
+        # ListBranches
         try:
             branches = list_branches(repo_root)
             if not branches:

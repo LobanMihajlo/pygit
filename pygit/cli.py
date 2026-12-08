@@ -8,6 +8,7 @@ import sys
 from typing import List, Optional
 
 from pygit.core.commands import COMMANDS
+from pygit.core.commands.base import CommandLineError
 from pygit.core.index import IndexCorruptError
 from pygit.core.worktree import WorktreeError
 
@@ -36,13 +37,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# git's exit code for a command line it cannot parse; argparse's own is 2.
+USAGE_ERROR = 129
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Main CLI entrypoint."""
+    argv = sys.argv[1:] if argv is None else argv
+    names = {cmd_cls.name for cmd_cls in COMMANDS}
+    if argv and not argv[0].startswith("-") and argv[0] not in names:
+        sys.stderr.write(f"pygit: '{argv[0]}' is not a pygit command. See 'pygit --help'.\n")
+        return 1  # as git does for an unknown command
+
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
-    except SystemExit as exc:
-        return exc.code if isinstance(exc.code, int) else 2
+    except SystemExit as exc:  # --help exits 0; every parse error exits 2 in argparse
+        code = exc.code if isinstance(exc.code, int) else 2
+        return USAGE_ERROR if code == 2 else code
 
     if not args.command or not hasattr(args, "cmd_cls"):
         parser.print_help(sys.stderr)
@@ -51,6 +63,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         res = args.cmd_cls.run(args)
         return int(res) if isinstance(res, int) else 0
+    except CommandLineError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return exc.exit_code
     except WorktreeError as exc:  # not in a repository, or a path outside it: git exits 128
         sys.stderr.write(f"{exc}\n")
         return 128

@@ -28,7 +28,9 @@ reads it via `git --git-dir=.pygit`.
 
 - Dependency rule (DD 2.3): `cli → core → (algo, storage)`. `algo` must stay pure: no I/O, no
   imports from `core`/`storage`. `storage` knows nothing about commands. `core/commands/` are
-  thin CLI adapters (typed `*Options` dataclasses) with no domain logic.
+  thin CLI adapters with no domain logic: the parsed command line becomes one typed
+  options record per mode (e.g. `ListBranches`/`CreateBranch`/`DeleteBranches`), or a
+  `CommandLineError` with git's exit code; no flag of one mode is silently ignored in another.
 - Every state-file mutation (HEAD, refs, index) goes through `storage.lockfile.LockFile`;
   read-check-write must happen while the lock is held. Write-once merge state (MERGE_HEAD,
   MERGE_MSG) uses `storage.fs.atomic_write`, written while index.lock is held (DD 4.4). Objects are written tmp → fsync → `os.replace`

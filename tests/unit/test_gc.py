@@ -257,5 +257,8 @@ def test_gc_never_touches_files_that_are_not_loose_objects(repo: Path):
         path.unlink()
 
 
-def test_gc_dry_run_and_prune_cannot_be_combined(repo: Path):
-    assert main(["gc", "--dry-run", "--prune"]) == 2
+def test_gc_dry_run_and_prune_cannot_be_combined(repo: Path, capsys):
+    """A usage error: git's exit code 129, and argparse names the clash."""
+    assert main(["gc", "--dry-run", "--prune"]) == 129
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "pygit gc: error: argument --prune: not allowed with argument --dry-run")

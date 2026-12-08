@@ -6,10 +6,10 @@ Thin CLI adapter delegating to pygit.core.merge.
 import argparse
 from dataclasses import dataclass
 import sys
-from typing import Optional
+from typing import Optional, Union
 
 from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError
-from pygit.core.commands.base import BaseCommand
+from pygit.core.commands.base import BaseCommand, CommandLineError
 from pygit.core.log import HistoryError
 from pygit.core.merge import (
     AbortBlockedError,
@@ -30,19 +30,29 @@ from pygit.storage.objects import ObjectError
 
 
 @dataclass(frozen=True)
-class MergeOptions:
-    """Typed options for 'pygit merge' execution."""
-    branch: str = ""
+class MergeTarget:
+    """'pygit merge [-m <message>] <branch|commit>'."""
+    target: str
     message: Optional[str] = None
-    abort: bool = False
 
-    @classmethod
-    def from_namespace(cls, args: argparse.Namespace) -> "MergeOptions":
-        return cls(
-            branch=getattr(args, "branch", "") or "",
-            message=getattr(args, "message", None),
-            abort=bool(getattr(args, "abort", False)),
-        )
+
+@dataclass(frozen=True)
+class AbortMerge:
+    """'pygit merge --abort': takes no other argument."""
+
+
+MergeOptions = Union[MergeTarget, AbortMerge]
+
+
+def merge_options(args: argparse.Namespace) -> MergeOptions:
+    """The mode a 'pygit merge' command line selects, with git's refusals."""
+    if args.abort:
+        if args.branch is not None or args.message is not None:
+            raise CommandLineError("fatal: --abort expects no arguments")  # git: a usage error
+        return AbortMerge()
+    if args.branch is None:  # git looks for a remote here, and pygit has none: fatal either way
+        raise CommandLineError("fatal: No commit specified to merge.", 128)
+    return MergeTarget(args.branch, args.message)
 
 
 class MergeCommand(BaseCommand):
@@ -55,7 +65,7 @@ class MergeCommand(BaseCommand):
         parser.add_argument(
             "branch",
             nargs="?",
-            default="",
+            default=None,
             help="The branch name or commit to merge into current HEAD",
         )
         parser.add_argument(
@@ -70,21 +80,11 @@ class MergeCommand(BaseCommand):
         )
 
     @classmethod
-    def parse_options(cls, args: argparse.Namespace | MergeOptions) -> MergeOptions:
-        if isinstance(args, MergeOptions):
-            return args
-        return MergeOptions.from_namespace(args)
-
-    @classmethod
     def run(cls, args: argparse.Namespace | MergeOptions) -> int:
-        options = cls.parse_options(args)
+        options = merge_options(args) if isinstance(args, argparse.Namespace) else args
         repo_root = find_repo_root()
 
-        # 1. Handle --abort
-        if options.abort:
-            if options.branch:
-                print("fatal: --abort expects no arguments", file=sys.stderr)
-                return 129  # git: a usage error
+        if isinstance(options, AbortMerge):
             try:
                 abort_merge(repo_root)
                 return 0
@@ -101,14 +101,8 @@ class MergeCommand(BaseCommand):
                 print(f"fatal: {e}", file=sys.stderr)
                 return 1
 
-        # 2. Validate branch argument
-        if not options.branch:
-            print("fatal: No commit specified to merge.", file=sys.stderr)
-            return 128  # git exits 128 here too (it would look for a remote; pygit has none)
-
-        # 3. Execute merge orchestration
         try:
-            result = merge(repo_root, options.branch, message=options.message)
+            result = merge(repo_root, options.target, message=options.message)
         except (UnresolvedMergeError, BeyondSymlinkError) as e:
             print(str(e), file=sys.stderr)
             return 128

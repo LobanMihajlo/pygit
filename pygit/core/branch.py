@@ -16,10 +16,16 @@ from pygit.storage.lockfile import LockFile
 
 def is_valid_branch_name(branch_name: str) -> bool:
     """
-    git's rule: refs/heads/<name> must be a valid ref name, and <name> is not 'HEAD'.
-    Checked as the full ref, so '@' is a valid branch (only a ref named '@' alone is not).
+    git's rule: refs/heads/<name> must be a valid ref name, <name> is not 'HEAD', and
+    it does not start with '-' (a valid ref, but on a command line it would read as an
+    option). Checked as the full ref, so '@' is a valid branch (only a ref named '@'
+    alone is not).
     """
-    return branch_name != "HEAD" and is_valid_refname(f"refs/heads/{branch_name}")
+    return (
+        branch_name != "HEAD"
+        and not branch_name.startswith("-")
+        and is_valid_refname(f"refs/heads/{branch_name}")
+    )
 
 
 class BranchCreationError(RefError):

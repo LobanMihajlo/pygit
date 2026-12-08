@@ -5,11 +5,11 @@ CLI checkout command implementation (DD Section 2.3 & 7 M4).
 import argparse
 from dataclasses import dataclass
 import sys
-from typing import Optional
+from typing import List, Optional, Union
 
 from pygit.core.branch import BranchCreationError
 from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, NotACommitError, checkout
-from pygit.core.commands.base import BaseCommand
+from pygit.core.commands.base import BaseCommand, CommandLineError
 from pygit.core.refs import RefError
 from pygit.core.index import IndexCorruptError
 from pygit.core.worktree import find_repo_root
@@ -18,21 +18,42 @@ from pygit.storage.objects import ObjectError
 
 
 @dataclass(frozen=True)
-class CheckoutOptions:
-    """Typed options for 'pygit checkout' execution."""
+class SwitchTo:
+    """'pygit checkout [-f] <branch|commit>'."""
     target: str
-    start_point: Optional[str] = None
-    branch: bool = False
     force: bool = False
 
-    @classmethod
-    def from_namespace(cls, args: argparse.Namespace) -> "CheckoutOptions":
-        return cls(
-            target=getattr(args, "target", ""),
-            start_point=getattr(args, "start_point", None),
-            branch=bool(getattr(args, "branch", False)),
-            force=bool(getattr(args, "force", False)),
+
+@dataclass(frozen=True)
+class CreateAndSwitch:
+    """'pygit checkout [-f] -b <new-branch> [<start-point>]'."""
+    name: str
+    start_point: Optional[str] = None
+    force: bool = False
+
+
+CheckoutOptions = Union[SwitchTo, CreateAndSwitch]
+
+
+def checkout_options(args: argparse.Namespace) -> CheckoutOptions:
+    """
+    The mode a 'pygit checkout' command line selects. git reads the arguments after the
+    target as paths to restore from it, which pygit does not do (DD 1.1), so they are
+    refused instead of ignored: switching the branch while skipping the paths would do
+    something the user did not ask for.
+    """
+    extra: List[str] = list(args.paths)
+    if args.branch:
+        if len(extra) > 1:
+            raise CommandLineError(
+                f"fatal: Cannot update paths and switch to branch '{args.target}' at the same time.", 128
+            )
+        return CreateAndSwitch(args.target, extra[0] if extra else None, force=bool(args.force))
+    if extra:
+        raise CommandLineError(
+            "error: pygit checkout does not restore paths: " + " ".join(f"'{p}'" for p in extra), 1
         )
+    return SwitchTo(args.target, force=bool(args.force))
 
 
 class CheckoutCommand(BaseCommand):
@@ -47,10 +68,10 @@ class CheckoutCommand(BaseCommand):
             help="Branch name or commit SHA to checkout (or new branch name if -b is set)",
         )
         parser.add_argument(
-            "start_point",
-            nargs="?",
-            default=None,
-            help="Commit or branch to start the new branch from (used with -b)",
+            "paths",
+            nargs="*",
+            metavar="start_point",
+            help="With -b: the commit or branch to start the new branch from (default HEAD)",
         )
         parser.add_argument(
             "-b", "--branch",
@@ -64,24 +85,21 @@ class CheckoutCommand(BaseCommand):
         )
 
     @classmethod
-    def parse_options(cls, args: argparse.Namespace | CheckoutOptions) -> CheckoutOptions:
-        if isinstance(args, CheckoutOptions):
-            return args
-        return CheckoutOptions.from_namespace(args)
-
-    @classmethod
     def run(cls, args: argparse.Namespace | CheckoutOptions) -> int:
-        options = cls.parse_options(args)
+        options = checkout_options(args) if isinstance(args, argparse.Namespace) else args
         repo_root = find_repo_root()
 
         try:
-            result = checkout(
-                repo_root=repo_root,
-                target=options.target,
-                start_point=options.start_point,
-                create_branch_flag=options.branch,
-                force=options.force,
-            )
+            if isinstance(options, CreateAndSwitch):
+                result = checkout(
+                    repo_root=repo_root,
+                    target=options.name,
+                    start_point=options.start_point,
+                    create_branch_flag=True,
+                    force=options.force,
+                )
+            else:
+                result = checkout(repo_root=repo_root, target=options.target, force=options.force)
         except (BranchCreationError, NotACommitError, LockExistsError) as e:  # fatal in git
             print(str(e), file=sys.stderr)
             return 128
