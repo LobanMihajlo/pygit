@@ -503,7 +503,7 @@ def _merge_snapshot(repo: Path, git_dir: str) -> dict:
     }
 
 
-def _assert_merge_matches_git(state: MergeState) -> None:
+def _assert_merge_matches_git(state: MergeState, repository_check) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         built, with_git, with_pygit = _built_copies(Path(tmp), state)
 
@@ -518,6 +518,7 @@ def _assert_merge_matches_git(state: MergeState) -> None:
             assert _merge_snapshot(with_pygit, ".pygit") == _merge_snapshot(built, ".git")
         else:
             assert _merge_snapshot(with_pygit, ".pygit") == _merge_snapshot(with_git, ".git")
+        repository_check(with_pygit / ".pygit")
 
 
 # Hand-picked merges, one per rule. Each id says what git does in that case.
@@ -604,13 +605,13 @@ MERGE_SCENARIOS = [
 
 
 @pytest.mark.parametrize("state", MERGE_SCENARIOS)
-def test_merge_matches_native_git_in_chosen_scenarios(state: MergeState):
-    _assert_merge_matches_git(state)
+def test_merge_matches_native_git_in_chosen_scenarios(state: MergeState, repository_check):
+    _assert_merge_matches_git(state, repository_check)
 
 
 @settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(state=merge_states())
-def test_merge_matches_native_git_on_generated_states(state: MergeState):
+def test_merge_matches_native_git_on_generated_states(state: MergeState, repository_check):
     if state.ours is not None:  # a fast-forward merges nothing
         assume(not _git_sees_a_rename(state.base, state.ours, state.theirs))
     if state.index is not None:
@@ -619,7 +620,7 @@ def test_merge_matches_native_git_on_generated_states(state: MergeState):
         # checkout tests and CLAUDE.md).
         assume(not _file_dir_clash(state.index, state.head) and not _file_dir_clash(state.index, state.theirs))
     assume(not _fast_forward_over_an_untracked_link(state))
-    _assert_merge_matches_git(state)
+    _assert_merge_matches_git(state, repository_check)
 
 
 def _fast_forward_over_an_untracked_link(state: MergeState) -> bool:

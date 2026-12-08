@@ -77,8 +77,13 @@ reads it via `git --git-dir=.pygit`.
   2 GB under mutmut (Linux enforces it), so a runaway mutant fails instead of exhausting RAM.
   A surviving mutant is either killed by a new test or shown to be equivalent; don't silence
   one with `# pragma: no mutate` (it disables every mutation on that line).
-- `tests/conftest.py` autouse fixtures pin git config (`GIT_CONFIG_GLOBAL=/dev/null`) and run
-  `git fsck --strict` on every test repo at teardown; tests must leave valid repos.
+- `tests/conftest.py`, when loaded, removes every `GIT_*` variable, blocks git's user and system
+  config and points `HOME` at an empty directory, so neither git nor pygit reads the machine's
+  settings (test modules may copy `os.environ` at import time). At teardown every `.pygit`
+  under `tmp_path` (and in the cwd) must pass `check_repository`: `git fsck --strict`, an index
+  pygit accepts, no file/directory clash. A test that breaks a repo on purpose is marked
+  `leaves_a_broken_repository`; repos built in a `TemporaryDirectory` are checked explicitly
+  through the `repository_check` fixture.
 - Prefer comparing **full** output/state with git (`git diff`, `ls-files --stage`, `status --porcelain`)
   over substrings or summaries. Exact expected text over `in` assertions. One behaviour per test.
 - Compat tests compare exit code, data output (diff, log, listings) and resulting state with git,

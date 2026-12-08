@@ -322,6 +322,20 @@ def test_is_modified_same_stat_edit_is_detected_when_racy(tmp_path: Path):
     assert is_modified(tmp_path, entry, index_mtime_ns=index_mtime) is True
 
 
+def test_is_modified_same_stat_edit_is_detected_when_racy_within_the_second(tmp_path: Path):
+    """
+    The racy rule compares whole seconds, as git does: an index written 0.4 s after the
+    file, in the same second, does not prove the file older, so the file is hashed.
+    """
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"one\n")
+    second = 1_700_000_000 * 10**9
+    os.utime(f, ns=(second + 100_000_000, second + 100_000_000))
+    entry = _stage(tmp_path, "f.txt")
+    _same_size_edit_keeping_mtime(f, b"ONE\n")
+    assert is_modified(tmp_path, entry, index_mtime_ns=second + 500_000_000) is True
+
+
 def test_is_modified_never_trusts_the_stat_of_a_smudged_entry(tmp_path: Path):
     """
     A smudged entry (size 0, content not empty) is always re-hashed: here the file was

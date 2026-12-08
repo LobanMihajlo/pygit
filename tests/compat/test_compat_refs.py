@@ -73,7 +73,8 @@ NAMES = [
     pytest.param(_nothing, "index", id="binary_index_is_not_a_ref"),
     pytest.param(_nothing, "objects", id="directory_is_not_a_ref"),
     pytest.param(_nothing, "refs/heads/../heads/main", id="dotdot_never_matches"),
-    pytest.param(_write("refs/heads/broken", lambda s: "garbage\n"), "broken", id="broken_ref_is_ignored"),
+    pytest.param(_write("refs/heads/broken", lambda s: "garbage\n"), "broken", id="broken_ref_is_ignored",
+                 marks=pytest.mark.leaves_a_broken_repository),
     pytest.param(_write("refs/heads/sub/x", lambda s: f"{s[0]}\n"), "sub", id="ref_directory_is_not_a_ref"),
     pytest.param(_nothing, "nosuch", id="unknown_name"),
 ]

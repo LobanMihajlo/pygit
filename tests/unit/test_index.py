@@ -558,7 +558,10 @@ def _edit_in_the_same_tick(repo: Path, content: bytes) -> None:
 
 
 def _git_unstaged(repo: Path) -> str:
-    git = ["git", "--git-dir", str(repo / ".pygit"), "--work-tree", str(repo)]
+    """Files git sees as changed in the worktree. core.trustctime=false: git then judges an
+    entry by its size and mtime only, as pygit does; the ctime that a real write sets (and
+    os.utime cannot) would otherwise reveal some edits to git by the clock, not by the index."""
+    git = ["git", "--git-dir", str(repo / ".pygit"), "--work-tree", str(repo), "-c", "core.trustctime=false"]
     return subprocess.run(git + ["diff", "--name-only"], capture_output=True, text=True, check=True).stdout
 
 
@@ -590,6 +593,29 @@ def test_racy_edit_stays_visible_after_the_index_is_rewritten(
         b"+edited\n"
     )
     assert Index.read_from(repo).entries["f.txt"].file_size == 0  # git's smudge marker
+
+
+def test_racy_edit_within_the_second_of_the_index_stays_visible_to_git(repo_with_commit: tuple[Path, str]):
+    """
+    git compares modification times in whole seconds (its default build ignores the
+    nanoseconds), so for git an entry is racy when its second is not older than the
+    index's second, even if the entry is 0.4 s older than the index. pygit must smudge
+    such an entry too, or git, reading pygit's index, trusts it and misses the edit.
+    """
+    repo, _ = repo_with_commit
+    f, index = repo / "f.txt", repo / ".pygit" / "index"
+    f.write_bytes(b"staged\n")
+    os.utime(f, ns=(_TICK_NS + 100_000_000, _TICK_NS + 100_000_000))  # second S + 0.1 s
+    assert main(["add", "f.txt"]) == 0
+    os.utime(index, ns=(_TICK_NS + 500_000_000, _TICK_NS + 500_000_000))  # S + 0.5 s
+    f.write_bytes(b"edited\n")  # same size, same second S as the entry
+    os.utime(f, ns=(_TICK_NS + 900_000_000, _TICK_NS + 900_000_000))
+    (repo / "g.txt").write_bytes(b"g\n")
+
+    assert main(["add", "g.txt"]) == 0  # rewrites the index, now in a later second
+
+    assert _git_unstaged(repo) == "f.txt\n"
+    assert Index.read_from(repo).entries["f.txt"].file_size == 0
 
 
 def test_racy_but_unchanged_entry_keeps_its_size(repo_with_commit: tuple[Path, str]):

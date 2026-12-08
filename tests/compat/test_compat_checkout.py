@@ -299,7 +299,7 @@ def _file_dir_clash(t1: dict, t2: dict) -> bool:
 @example(state=({"a": 0, "b": 0, "d": 0}, {}, {}, {"d/x": 0}), force=False)  # ... on untracked dir d/
 @example(state=({"a": 0, "d/x": 0}, {}, {}, {"d": 0}), force=False)  # ... under untracked file d
 @example(state=({"a": 0, "d/y": 0}, {}, {"d/y": 0}, {"d": 0}), force=False)  # d/y's parent became a file
-def test_checkout_matches_native_git_on_generated_states(state, force):
+def test_checkout_matches_native_git_on_generated_states(state, force, repository_check):
     main, feat, index, disk = state
     # Git silently drops a staged file that clashes (file vs dir) with main or feat;
     # pygit refuses or keeps it instead (pinned by named tests in test_checkout.py).
@@ -324,6 +324,7 @@ def test_checkout_matches_native_git_on_generated_states(state, force):
 
         assert (pygit_rc == 0) == (git_rc == 0), f"git rc={git_rc}, pygit rc={pygit_rc}"
         assert _snapshot(with_pygit, ".pygit") == _snapshot(with_git, ".git")
+        repository_check(with_pygit / ".pygit")
 
 
 @pytest.mark.parametrize(

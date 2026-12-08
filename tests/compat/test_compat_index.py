@@ -252,6 +252,7 @@ def _blob(text: str) -> str:
     return hash_object("blob", text.encode())[0]
 
 
+@pytest.mark.leaves_a_broken_repository  # pygit cannot read a split index, and refuses it
 def test_pygit_refuses_a_split_index_written_by_git(compat_repo: Path):
     """A split index holds only changes to a shared index file; read alone, files would be missing."""
     (compat_repo / "a.txt").write_text("a\n")

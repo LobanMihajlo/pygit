@@ -4,17 +4,48 @@ Automatically discovered across tests/unit/, tests/compat/, and tests/fault/.
 """
 
 import argparse
+import atexit
 import os
 from pathlib import Path
 import resource
 import shutil
 import subprocess
+import tempfile
+from typing import Callable
+
 import pytest
 
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand
 from pygit.core.commands.init import InitCommand
+from pygit.core.index import Index
 from pygit.core.refs import get_head
+
+
+def _isolate_from_the_machine() -> None:
+    """
+    Make git, the oracle, and pygit read no settings of the developer's machine.
+
+    This runs when pytest loads this file, before any test module is imported, because
+    test modules copy os.environ into their own git environments at import time (an
+    autouse fixture would come too late for those copies). Three sources are removed:
+    - every GIT_* variable: GIT_AUTHOR_DATE, GIT_DIR, GIT_CONFIG_COUNT/KEY/VALUE and the
+      like change what git writes or reads, and GIT_CONFIG_GLOBAL does not block them;
+    - the user and system config files of git (core.autocrlf, commit.gpgsign,
+      diff.algorithm, ...): GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1;
+    - the home directory: pygit reads its global identity from ~/.pygitconfig, so HOME
+      points at an empty directory.
+    """
+    for name in [n for n in os.environ if n.startswith("GIT_")]:
+        del os.environ[name]
+    os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+    os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+    home = tempfile.mkdtemp(prefix="pygit-test-home-")
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    os.environ["HOME"] = home
+
+
+_isolate_from_the_machine()
 
 # Memory cap for each test process under mutmut. A mutant that breaks a loop condition
 # (an index that never moves, a list that keeps growing) can allocate gigabytes within
@@ -37,16 +68,6 @@ def pytest_configure(config: pytest.Config) -> None:
     limit = MUTMUT_MEMORY_LIMIT if hard == resource.RLIM_INFINITY else min(MUTMUT_MEMORY_LIMIT, hard)
     if soft == resource.RLIM_INFINITY or soft > limit:
         resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
-
-
-@pytest.fixture(autouse=True)
-def isolate_git_environment(monkeypatch: pytest.MonkeyPatch):
-    """
-    Ensure hermetic Git test execution by isolating tests from personal (~/.gitconfig)
-    and system (/etc/gitconfig) Git configurations.
-    """
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 @pytest.fixture
@@ -78,43 +99,68 @@ def make_commit():
     return _factory
 
 
-@pytest.fixture(autouse=True)
-def verify_git_fsck_integrity(tmp_path: Path):
+def check_repository(git_dir: Path) -> None:
     """
-    Global integrity invariant: assert that native Git's 'fsck --strict' passes
-    cleanly on any repository created or modified by a test upon completion.
+    Fail unless the repository in git_dir is valid as git and pygit read it:
+    - `git fsck --strict`: every object well formed and present, every ref valid;
+    - the index (if any) is one pygit accepts: checksum, order by (path, stage), no
+      duplicate, no stage 0 next to conflict stages, safe paths (Index.from_bytes
+      checks all of these);
+    - no file/directory clash in the index: a path 'd' and a path 'd/x' at once.
+    """
+    res = subprocess.run(["git", f"--git-dir={git_dir}", "fsck", "--strict"], capture_output=True, text=True)
+    if res.returncode != 0:
+        pytest.fail(f"'git fsck --strict' failed on {git_dir}:\n{res.stdout}{res.stderr}")
+
+    index_path = git_dir / "index"
+    if not index_path.is_file():
+        return
+    paths = {e.path for e in Index.from_bytes(index_path.read_bytes()).all_entries()}
+    for path in paths:
+        parts = path.split("/")
+        for i in range(1, len(parts)):
+            parent = "/".join(parts[:i])
+            if parent in paths:
+                pytest.fail(f"index of {git_dir} holds both the file {parent!r} and the path {path!r}")
+
+
+def _repositories_under(root: Path) -> list[Path]:
+    """Every .pygit directory below root that holds a repository (HEAD and objects/)."""
+    found = []
+    for dirpath, dirnames, _ in os.walk(root):  # does not follow symlinks, so each repo is seen once
+        if ".pygit" in dirnames:
+            git_dir = Path(dirpath) / ".pygit"
+            if (git_dir / "HEAD").is_file() and (git_dir / "objects").is_dir():
+                found.append(git_dir)
+        dirnames[:] = [d for d in dirnames if d not in (".pygit", ".git")]  # never search inside a repo
+    return found
+
+
+@pytest.fixture(scope="session")
+def repository_check() -> Callable[[Path], None]:
+    """check_repository, for tests that build repositories outside tmp_path (in a
+    tempfile.TemporaryDirectory, which a Hypothesis example needs), where the autouse
+    check below cannot find them."""
+    return check_repository
+
+
+@pytest.fixture(autouse=True)
+def verify_repositories_at_teardown(request: pytest.FixtureRequest, tmp_path: Path):
+    """
+    Global invariant: every repository a test leaves behind is valid (check_repository).
+    It looks at every .pygit directory under the test's tmp_path and in the current
+    directory. A test that leaves a repository broken on purpose (a forged ref or index)
+    is marked `leaves_a_broken_repository` and is not checked.
     """
     yield
-
-    candidates = [
-        Path.cwd() / ".pygit",
-        tmp_path / ".pygit",
-        tmp_path / "repo" / ".pygit",
-        tmp_path / "native_repo" / ".pygit",
-    ]
-    checked = set()
-
-    for p in candidates:
-        try:
-            abs_p = str(p.resolve())
-        except Exception:
-            continue
-        if abs_p in checked:
-            continue
-        checked.add(abs_p)
-
-        # Only audit initialized repositories containing HEAD and objects directory
-        if p.is_dir() and (p / "HEAD").is_file() and (p / "objects").is_dir():
-            res = subprocess.run(
-                ["git", f"--git-dir={p}", "fsck", "--strict"],
-                capture_output=True,
-                text=True,
-            )
-            if res.returncode != 0:
-                pytest.fail(
-                    f"Global invariant violation: 'git fsck --strict' failed on {p}:\n"
-                    f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-                )
+    if request.node.get_closest_marker("leaves_a_broken_repository"):
+        return
+    git_dirs = _repositories_under(tmp_path)
+    cwd_repo = Path.cwd() / ".pygit"
+    if (cwd_repo / "HEAD").is_file() and cwd_repo.resolve() not in {d.resolve() for d in git_dirs}:
+        git_dirs.append(cwd_repo)
+    for git_dir in git_dirs:
+        check_repository(git_dir)
 
 
 @pytest.fixture

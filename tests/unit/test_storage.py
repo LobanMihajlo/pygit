@@ -4,8 +4,6 @@ Unit tests for storage utilities, object store, and repository initialization.
 
 import hashlib
 import re
-import shutil
-import tempfile
 import time
 import zlib
 from pathlib import Path
@@ -31,11 +29,9 @@ from pygit.storage.objects import (
 
 
 @pytest.fixture
-def temp_repo():
-    """Create a temporary directory for repository tests."""
-    temp_dir = tempfile.mkdtemp()
-    yield Path(temp_dir)
-    shutil.rmtree(temp_dir, ignore_errors=True)
+def temp_repo(tmp_path: Path) -> Path:
+    """An empty directory for repository tests (tmp_path, so the teardown check sees its repository)."""
+    return tmp_path
 
 
 def test_hash_object_blob():

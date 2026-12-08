@@ -41,6 +41,7 @@ addopts = "-m 'not performance'"
 testpaths = ["tests"]  # not mutants/, mutmut's working copy of the sources and tests
 markers = [
     "performance: time and memory budgets of DD 6.5 (run with -m performance)",
+    "leaves_a_broken_repository: the test breaks a repository on purpose; the teardown check skips it",
 ]
 
 [tool.mutmut]
