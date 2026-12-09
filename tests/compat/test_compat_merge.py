@@ -50,6 +50,14 @@ def _pygit_in(repo: Path, *args: str) -> int:
         os.chdir(cwd)
 
 
+def _nul_at(at: int, first: bytes = b"1") -> bytes:
+    """Lines of text, the first one `first`, with a NUL byte at offset `at` and a line after it."""
+    head = first + b"\n"
+    data = head + b"a\n" * ((at - len(head)) // 2) + b"a" * ((at - len(head)) % 2) + b"\0\nend\n"
+    assert data.index(b"\0") == at
+    return data
+
+
 # ---------------------------------------------------------------------------
 # Merge base: pygit's graph algorithms against `git merge-base` on commit graphs
 # written as git commits. Two branches grow side by side; a step commits on one of them,
@@ -142,6 +150,13 @@ MERGE_FILE_CASES = [
                  id="a_change_both_sides_made_is_common_text_between_conflicts"),
     pytest.param(b"base", b"ours", b"theirs", id="no_final_newline"),
     pytest.param(b"x\n", b"o\nx", b"t\nx", id="no_final_newline_after_a_conflict"),
+    # text in any encoding is merged line by line; git calls a file binary only for a NUL
+    # byte in its first 8,000 bytes (git merge-file refuses binary files: see MERGE_SCENARIOS)
+    pytest.param(b"caf\xe9\nmid\nna\xefve\n", b"CAF\xc9\nmid\nna\xefve\n", b"caf\xe9\nmid\nNA\xcfVE\n",
+                 id="latin1_edits_of_two_lines_merge_cleanly"),
+    pytest.param("а\nсвіт\nя\n".encode("cp1251"), "а\nмир\nя\n".encode("cp1251"), "а\nсвет\nя\n".encode("cp1251"),
+                 id="cp1251_edits_of_one_line_conflict"),
+    pytest.param(_nul_at(8000), _nul_at(8000, b"X"), _nul_at(8000) + b"more\n", id="nul_at_8000_is_text"),
 ]
 
 
@@ -178,7 +193,7 @@ def test_merge3_keeps_conflicts_apart_by_lines_without_letters_like_git_merge(tm
 # git's diff heuristics, which only choose between equally good ones, never come in.
 # Both sides edit around the same spots: overlapping edits, conflicts and conflicts
 # close together are common.
-NEW_LINES = [b"x\n", b"y\n", b"z\n", b"w\n"]
+NEW_LINES = [b"x\n", b"y\n", b"z\n", b"w\n", b"caf\xe9\n", b"\xff\xfe\n"]  # the last two are not UTF-8
 
 
 @st.composite
@@ -369,8 +384,22 @@ MERGE_VERSIONS = [  # (git mode, blob content); edits on lines 1, 3 and 5 of the
     (0o120000, b"t2"),  # 8
     (0o120000, b"t3"),  # 9
     (0o100644, b"other\n"),  # 10: shares no line with 0-6
+    # Latin-1 text (not UTF-8): merged line by line like any text
+    (0o100644, b"caf\xe9\nb\xe4r\nm\xfcde\nk\xf6ln\nna\xefve\n"),  # 11
+    (0o100644, b"CAF\xc9\nb\xe4r\nm\xfcde\nk\xf6ln\nna\xefve\n"),  # 12: line 1 edited
+    (0o100644, b"caf\xe9\nb\xe4r\nM\xdcDE\nk\xf6ln\nna\xefve\n"),  # 13: line 3 edited
+    (0o100644, b"caf\xe9\nb\xe4r\n\xec\xe8\xf0\nk\xf6ln\nna\xefve\n"),  # 14: line 3 edited differently
+    # a NUL at offset 8,000 is text, at 7,999 binary (git looks at the first 8,000 bytes)
+    (0o100644, _nul_at(8000)),  # 15
+    (0o100644, _nul_at(8000, b"X")),  # 16: line 1 edited
+    (0o100644, _nul_at(8000) + b"more\n"),  # 17: a line added at the end
+    (0o100644, _nul_at(7999)),  # 18
+    (0o100644, _nul_at(7999, b"X")),  # 19: line 1 edited
+    (0o100644, _nul_at(7999) + b"more\n"),  # 20: a line added at the end
 ]
-SIMILAR_TEXT = set(range(7))  # versions 0-6 share most of their lines
+# Versions git finds similar enough to pair as a rename; versions of different groups
+# share no line.
+SIMILAR_GROUPS = [set(range(7)), set(range(11, 15)), set(range(15, 21))]
 
 
 @dataclass(frozen=True)
@@ -445,7 +474,7 @@ def _git_sees_a_rename(base: dict, ours: dict, theirs: dict) -> bool:
             added_in_directory = bool(directory) and any(
                 r.startswith(directory + "/") and r not in base for r in other)
             for q in [q for q in side if q not in base]:
-                similar = (base[p] in SIMILAR_TEXT and side[q] in SIMILAR_TEXT) or (
+                similar = any(base[p] in group and side[q] in group for group in SIMILAR_GROUPS) or (
                     MERGE_VERSIONS[base[p]][1] == MERGE_VERSIONS[side[q]][1]
                 )
                 if similar and (other.get(p) != base[p] or q in other or added_in_directory):
@@ -564,6 +593,17 @@ MERGE_SCENARIOS = [
                  id="add_add_similar_files_conflict_only_on_the_line_that_differs"),
     pytest.param(MergeState({"a": 10}, {"a": 1}, {"a": 2}),
                  id="similar_rewrites_conflicts_3_lines_apart_join"),
+    # text or binary: only a NUL in the first 8,000 bytes makes a file binary
+    pytest.param(MergeState({"a": 11}, {"a": 12}, {"a": 13}),
+                 id="latin1_edits_of_two_lines_merge_cleanly"),
+    pytest.param(MergeState({"a": 11}, {"a": 13}, {"a": 14}),
+                 id="latin1_edits_of_one_line_conflict_with_markers"),
+    pytest.param(MergeState({"a": 15}, {"a": 16}, {"a": 17}),
+                 id="nul_at_8000_edits_merge_cleanly_as_text"),
+    pytest.param(MergeState({"a": 18}, {"a": 19}, {"a": 20}),
+                 id="nul_at_7999_edits_conflict_as_binary_keeping_ours"),
+    pytest.param(MergeState({"a": 15}, {"a": 16}, {"a": 18}),
+                 id="theirs_binary_makes_the_merge_binary"),
     # modes
     pytest.param(MergeState({}, {"a": 0}, {"a": 5}),
                  id="add_add_same_content_different_modes_conflicts"),

@@ -261,6 +261,44 @@ def test_unified_diff_lone_cr_is_not_a_line_break(compat_repo: Path, capsysbinar
     assert pygit_out == git_out
 
 
+def _nul_at(at: int, first: bytes = b"1") -> bytes:
+    """Lines of text, the first one `first`, with a NUL byte at offset `at` and a line after it."""
+    head = first + b"\n"
+    data = head + b"a\n" * ((at - len(head)) // 2) + b"a" * ((at - len(head)) % 2) + b"\0\nend\n"
+    assert data.index(b"\0") == at
+    return data
+
+
+# git's one rule for binary: a NUL byte in the first 8,000 bytes. Text in any other
+# encoding (Latin-1, CP1251, bytes that are not UTF-8) is text: it gets a patch.
+TEXT_OR_BINARY_CASES = [
+    pytest.param(b"caf\xe9\nna\xefve\n", b"caf\xe9\nna\xefve!\n", id="latin1"),
+    pytest.param("привіт\nсвіт\n".encode("cp1251"), "привіт\nмир\n".encode("cp1251"), id="cp1251"),
+    pytest.param(b"\xff\xfe\n", b"\xff\n", id="bytes_that_are_not_utf8"),
+    pytest.param(_nul_at(7999), _nul_at(7999, b"X"), id="nul_at_7999_is_binary"),
+    pytest.param(_nul_at(8000), _nul_at(8000, b"X"), id="nul_at_8000_is_text"),
+    pytest.param(_nul_at(8000), _nul_at(7999), id="text_becomes_binary"),
+    pytest.param(_nul_at(7999), _nul_at(8000), id="binary_becomes_text"),
+]
+
+
+@pytest.mark.parametrize("args", [[], ["--numstat"]], ids=["patch", "numstat"])
+@pytest.mark.parametrize(("old", "new"), TEXT_OR_BINARY_CASES)
+def test_diff_tells_text_from_binary_like_git(compat_repo: Path, capsysbinary, old: bytes, new: bytes,
+                                               args: list[str]):
+    (compat_repo / "f").write_bytes(old)
+    assert main(["add", "f"]) == 0
+    _commit(compat_repo, "old")
+    (compat_repo / "f").write_bytes(new)
+
+    capsysbinary.readouterr()
+    assert main(["diff", *args]) == 0
+    pygit_out = capsysbinary.readouterr().out
+    git = subprocess.run(["git", "diff", *args], cwd=compat_repo, env=GIT_ENV, capture_output=True, check=True)
+
+    assert pygit_out == git.stdout
+
+
 def test_unified_diff_reports_mode_change(compat_repo: Path, capsysbinary):
     """chmod +x on a tracked file: git diff prints 'old mode'/'new mode'; pygit diff must match."""
     f = compat_repo / "run.sh"
