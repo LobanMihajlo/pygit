@@ -276,7 +276,29 @@ def resolve_ref(repo_root: Path, ref_name: str) -> Optional[str]:
     looking a name up: 'config' or 'index' name files in .pygit, but not refs. A name
     that breaks the ref name rules ('..', ...) never matches, so it cannot reach a file
     outside .pygit.
+
+    A word that matches nothing but is revision syntax git would read (HEAD~1, A..B, a
+    short SHA; see is_revision_syntax) raises UnsupportedRevisionError (DD 1.1): every
+    command that takes a revision refuses it the same way, naming the real cause.
     """
+    if ref_name == "@":  # git's HEAD, even where a branch '@' exists
+        raise UnsupportedRevisionError(ref_name)
+    sha = _lookup(repo_root, ref_name)
+    if sha is None and is_revision_syntax(repo_root, ref_name):
+        raise UnsupportedRevisionError(ref_name)
+    return sha
+
+
+class UnsupportedRevisionError(RefError):
+    """A revision form pygit does not implement (DD 1.1): fatal (128)."""
+
+    def __init__(self, rev: str):
+        super().__init__(
+            f"revision syntax is not supported: '{rev}' (pygit takes a branch name, HEAD or a full 40-hex SHA)")
+
+
+def _lookup(repo_root: Path, ref_name: str) -> Optional[str]:
+    """resolve_ref without the revision-syntax check: None if nothing matches."""
     if ref_name == "HEAD":
         _, sha = get_head(repo_root)
         return sha
@@ -290,6 +312,47 @@ def resolve_ref(repo_root: Path, ref_name: str) -> Optional[str]:
         if sha is not None:
             return sha
     return None
+
+
+# Where a suffix operator starts: ~n, ^n, ^{type}, @{...}, :path.
+_REV_OPERATOR = re.compile(r"[~^:]|@\{")
+_SHORT_SHA = re.compile(r"[0-9a-fA-F]{4,39}")
+
+
+def is_revision_syntax(repo_root: Path, word: str) -> bool:
+    """
+    True if git would read word as a revision form pygit does not implement. Only the
+    form is not enough: git reads a word as one only when its parts name revisions,
+    and otherwise as a path or a name (a file 'notes~' is a path). So:
+    - '@' alone (HEAD);
+    - A..B or A...B, each side empty (HEAD) or a revision ('..' alone is a path);
+    - a base followed by ~, ^, :, @{, where the base is empty, '@' or a revision
+      (HEAD~1, main^{commit}, HEAD@{0}, HEAD:a.txt, :a.txt);
+    - 4 to 39 hex digits that begin the SHA of a stored object (a short SHA).
+    """
+    if word == "@":
+        return True
+    for separator in ("...", ".."):
+        if separator in word and word != "..":
+            left, right = word.split(separator, 1)
+            return all(side == "" or _is_revision(repo_root, side) for side in (left, right))
+    operator = _REV_OPERATOR.search(word)
+    if operator:
+        base = word[:operator.start()]
+        return base in ("", "@") or _is_revision(repo_root, base)
+    return _is_short_sha(repo_root, word)
+
+
+def _is_revision(repo_root: Path, word: str) -> bool:
+    return _lookup(repo_root, word) is not None or is_revision_syntax(repo_root, word)
+
+
+def _is_short_sha(repo_root: Path, word: str) -> bool:
+    if not _SHORT_SHA.fullmatch(word):
+        return False
+    fan_out = repo_root / ".pygit" / "objects" / word[:2].lower()
+    rest = word[2:].lower()
+    return fan_out.is_dir() and any(p.name.startswith(rest) for p in fan_out.iterdir())
 
 
 def missing_object(rev: str, sha: str) -> str:

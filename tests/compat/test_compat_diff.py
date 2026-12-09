@@ -522,3 +522,18 @@ def test_diff_arguments_select_the_same_comparison_as_git(
 
     git = subprocess.run(["git", "diff", *args], cwd=cwd, env=GIT_ENV, capture_output=True)
     assert (code, capsysbinary.readouterr().out) == (git.returncode, git.stdout)
+
+
+@pytest.mark.parametrize("path", ["notes~", "a^b", "x:y"], ids=["tilde", "caret", "colon"])
+def test_a_path_that_looks_like_revision_syntax_is_a_path_like_git(repo: Path, capsysbinary, path: str):
+    """'notes~' is revision syntax to git only if 'notes' names a revision; it does not,
+    so both tools read it as the path of a tracked file and print its diff."""
+    (repo / path).write_text("old\n")
+    assert main(["add", path]) == 0
+    assert main(["commit", "-m", "c", "--author", "A <a@example.com>", "--date", "1700000000 +0000"]) == 0
+    (repo / path).write_text("new\n")
+    capsysbinary.readouterr()
+    assert main(["diff", path]) == 0
+    git = subprocess.run(["git", "--git-dir=.pygit", "--work-tree=.", "diff", path], cwd=repo, capture_output=True)
+    assert capsysbinary.readouterr().out == git.stdout
+    assert git.stdout  # a real diff, not two empty outputs

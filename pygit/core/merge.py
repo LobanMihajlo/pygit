@@ -30,6 +30,7 @@ from pygit.core.index import MODE_SYMLINK, Index, IndexEntry, update_index
 from pygit.core.log import load_commit_graph
 from pygit.core.refs import (
     RefError,
+    UnsupportedRevisionError,
     clear_merge_state,
     get_head,
     resolve_commit,
@@ -538,6 +539,8 @@ def merge(
 
     try:
         target_sha = resolve_commit(repo_root, branch_or_commit)
+    except UnsupportedRevisionError:
+        raise  # a revision form pygit does not read: not a name that names nothing
     except RefError:
         raise NotSomethingWeCanMergeError(branch_or_commit) from None
 

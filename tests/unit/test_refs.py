@@ -357,3 +357,91 @@ def test_resolve_commit_of_a_typed_sha_that_is_missing_names_only_the_sha(repo_w
     with pytest.raises(RefError) as exc_info:
         resolve_commit(repo, missing)
     assert exc_info.value.report() == f"fatal: not a valid branch point: '{missing}'"
+
+
+# Revision syntax (DD 1.1): pygit takes a branch name, HEAD or a full 40-hex SHA. A word
+# git reads as another revision form is refused in every command with one message that
+# names the cause (it said "pathspec did not match", "not a valid object name", ...).
+
+def _unsupported(rev: str) -> str:
+    return f"fatal: revision syntax is not supported: '{rev}' (pygit takes a branch name, HEAD or a full 40-hex SHA)\n"
+
+
+def _feat_short(repo: Path) -> str:
+    return resolve_ref(repo, "feat")[:7]
+
+
+@pytest.mark.parametrize("rev", [
+    pytest.param("@", id="at_alone"),
+    pytest.param("HEAD~1", id="tilde"),
+    pytest.param("feat^", id="caret"),
+    pytest.param("feat^{commit}", id="caret_brace"),
+    pytest.param("HEAD@{0}", id="reflog"),
+    pytest.param("@{-1}", id="previous_branch"),
+    pytest.param("main..feat", id="two_dots"),
+    pytest.param("main...feat", id="three_dots"),
+    pytest.param("...", id="three_dots_alone"),
+    pytest.param("feat:file1.txt", id="tree_path"),
+    pytest.param(":file1.txt", id="index_path"),
+    pytest.param("SHORT", id="short_sha"),
+])
+def test_every_revision_form_is_refused_by_name(two_branches: Path, repo_state, capsys, rev: str):
+    rev = rev.replace("SHORT", _feat_short(two_branches))
+    before = repo_state(two_branches)
+    capsys.readouterr()
+    assert main(["checkout", rev]) == 128
+    assert capsys.readouterr().err == _unsupported(rev)
+    assert repo_state(two_branches) == before
+
+
+@pytest.mark.parametrize("args", [
+    pytest.param(["checkout", "REV"], id="checkout"),
+    pytest.param(["checkout", "-b", "n", "REV"], id="checkout_new_branch_start"),
+    pytest.param(["branch", "n", "REV"], id="branch_start"),
+    pytest.param(["log", "REV"], id="log"),
+    pytest.param(["diff", "REV"], id="diff"),
+    pytest.param(["merge", "REV"], id="merge"),
+])
+def test_every_command_refuses_a_revision_form(two_branches: Path, repo_state, capsys, args: list[str]):
+    """resolve_ref is where each command reads a revision; merge does not turn the error
+    into its "not something we can merge"."""
+    args = [a.replace("REV", "feat~1") for a in args]
+    before = repo_state(two_branches)
+    capsys.readouterr()
+    assert main(args) == 128
+    assert capsys.readouterr().err == _unsupported("feat~1")
+    assert repo_state(two_branches) == before
+
+
+@pytest.mark.parametrize("target, message", [
+    pytest.param("nope~", "error: pathspec 'nope~' did not match any file(s) known to git\n", id="tilde_after_no_revision"),
+    pytest.param("abcd", "error: pathspec 'abcd' did not match any file(s) known to git\n", id="hex_naming_no_object"),
+    pytest.param("..", "PATH", id="two_dots_alone_is_a_path"),
+])
+def test_a_word_that_only_looks_like_revision_syntax_keeps_its_answer(two_branches: Path, capsys, target, message):
+    """As in git, a form counts only when its parts name revisions: otherwise the word
+    is a name or a path."""
+    capsys.readouterr()
+    code = main(["checkout", target])
+    err = capsys.readouterr().err
+    if message == "PATH":
+        assert (code, err) == (128, f"fatal: ..: '..' is outside repository at '{two_branches}'\n")
+    else:
+        assert (code, err) == (1, message)
+
+
+def test_a_branch_named_like_a_short_sha_is_the_branch(two_branches: Path):
+    """A ref wins over an abbreviated SHA, as in git."""
+    short = _feat_short(two_branches)
+    assert main(["branch", short, "main"]) == 0
+    assert main(["checkout", short]) == 0
+    assert get_head(two_branches)[0] == short
+
+
+def test_at_alone_is_refused_even_where_a_branch_at_exists(two_branches: Path, capsys):
+    """git reads '@' as HEAD before any branch named '@' (a valid branch name)."""
+    assert main(["branch", "@"]) == 0
+    capsys.readouterr()
+    assert main(["checkout", "@"]) == 128
+    assert capsys.readouterr().err == _unsupported("@")
+    assert get_head(two_branches)[0] == "main"
