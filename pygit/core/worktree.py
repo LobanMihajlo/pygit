@@ -20,6 +20,10 @@ class WorktreeError(PygitError):
     pass
 
 
+class UnsupportedRepositoryError(WorktreeError):
+    """The repository holds data in a form pygit does not read (DD 3.5.3)."""
+
+
 class BeyondSymlinkError(WorktreeError):
     """A command needs a path whose parent directory is a symlink on disk (see symlinked_parent)."""
 
@@ -68,6 +72,9 @@ def find_repo_root(start_dir: Optional[Path] = None) -> Path:
     As in git, a .pygit whose HEAD is missing or names neither a branch nor a commit is
     not a repository (exit 128): every command refuses it the same way, before reading
     anything else. A HEAD naming a branch whose ref is broken is still a repository.
+
+    A repository with packed refs or packfiles is refused too (DD 3.5.3), so that no
+    command reads only the loose part of it.
     """
     current = Path(os.path.abspath(start_dir or Path.cwd()))
 
@@ -77,12 +84,33 @@ def find_repo_root(start_dir: Optional[Path] = None) -> Path:
                 read_head(current)
             except RefError as e:
                 raise WorktreeError(f"not a pygit repository: '{current / '.pygit'}' ({e})") from None
+            check_supported(current)
             return current
         parent = current.parent
         if parent == current:
             # Reached filesystem root without finding .pygit
             raise WorktreeError("not a pygit repository (or any of the parent directories): .pygit")
         current = parent
+
+
+def check_supported(repo_root: Path) -> None:
+    """
+    Refuse a repository that keeps refs in packed-refs or objects in packfiles (DD 3.5.3;
+    git gc and git pack-refs create them). pygit reads only loose refs and objects, so
+    such a repository would look like another one: a branch whose ref is packed looks
+    unborn, and commit would start a new root commit on it; a packed object looks
+    missing, and gc would decide what is garbage without it. One check here, before
+    any command reads or writes, covers every command.
+    """
+    git_dir = repo_root / ".pygit"
+    packed_refs = git_dir / "packed-refs"
+    if packed_refs.exists():
+        raise UnsupportedRepositoryError(
+            f"pygit does not read packed refs: '{packed_refs}' exists (created by git gc or git pack-refs)")
+    pack = next((git_dir / "objects" / "pack").glob("*.pack"), None)
+    if pack is not None:
+        raise UnsupportedRepositoryError(
+            f"pygit does not read packfiles: '{pack}' exists (created by git gc or git repack)")
 
 
 def symlinked_parent(repo_root: Path, rel_path: str) -> Optional[str]:

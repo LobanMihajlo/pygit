@@ -5,6 +5,7 @@ Unit tests for worktree <-> blob conversion helpers in pygit.core.worktree.
 import os
 from pathlib import Path
 import stat
+import subprocess
 
 import pytest
 
@@ -385,6 +386,107 @@ def test_find_repo_root_outside_repo_raises(tmp_path: Path, monkeypatch: pytest.
 
     with pytest.raises(WorktreeError, match="not a pygit repository"):
         find_repo_root()
+
+
+# A repository that git has packed (DD 3.5.3). pygit reads only loose refs and objects,
+# so on a packed repository a branch whose ref is packed looks unborn (commit would
+# start a new root commit on it) and a packed object looks missing. Repository
+# discovery refuses it (128), so every command stops before it reads or writes. git
+# packs the repository here, as it does in a user's repository (git gc runs on its own).
+
+PACKED_DATE = "1700000000 +0000"
+
+
+@pytest.fixture
+def packable_history(repo: Path) -> Path:
+    """main: c1 -> c2; other: c1; n.txt staged; u.txt untracked."""
+    with open(repo / ".pygit" / "config", "a") as config:
+        config.write("[user]\n\tname = A\n\temail = a@example.com\n")
+    (repo / "a.txt").write_text("a1\n")
+    assert main(["add", "a.txt"]) == 0
+    assert main(["commit", "-m", "c1", "--date", PACKED_DATE]) == 0
+    assert main(["branch", "other"]) == 0
+    (repo / "a.txt").write_text("a2\n")
+    assert main(["add", "a.txt"]) == 0
+    assert main(["commit", "-m", "c2", "--date", PACKED_DATE]) == 0
+    (repo / "n.txt").write_text("n\n")
+    assert main(["add", "n.txt"]) == 0
+    (repo / "u.txt").write_text("u\n")
+    return repo
+
+
+def _pack(repo: Path, *git_args: str) -> None:
+    subprocess.run(["git", "--git-dir=.pygit", "--work-tree=.", *git_args], cwd=repo, check=True,
+                   capture_output=True)
+
+
+def _snapshot(repo: Path) -> dict[str, bytes]:
+    """Every file of the worktree and of .pygit, with its bytes."""
+    return {
+        os.path.relpath(Path(d) / f, repo): (Path(d) / f).read_bytes()
+        for d, _, files in os.walk(repo) for f in files
+    }
+
+
+def _refused_and_unchanged(repo: Path, capsys: pytest.CaptureFixture, args: list[str], message: str) -> None:
+    before = _snapshot(repo)
+    capsys.readouterr()
+    assert main(args) == 128
+    assert capsys.readouterr().err == f"fatal: {message}\n"
+    assert _snapshot(repo) == before
+
+
+@pytest.mark.parametrize("args", [
+    pytest.param(["add", "u.txt"], id="add"),
+    pytest.param(["commit", "-m", "x", "--date", PACKED_DATE], id="commit"),
+    pytest.param(["log"], id="log"),
+    pytest.param(["branch"], id="branch"),
+    pytest.param(["branch", "new"], id="branch_create"),
+    pytest.param(["branch", "-D", "other"], id="branch_delete"),
+    pytest.param(["checkout", "other"], id="checkout"),
+    pytest.param(["checkout", "-b", "new"], id="checkout_new_branch"),
+    pytest.param(["diff"], id="diff"),
+    pytest.param(["diff", "--cached"], id="diff_cached"),
+    pytest.param(["merge", "other"], id="merge"),
+    pytest.param(["merge", "--abort"], id="merge_abort"),
+    pytest.param(["gc"], id="gc"),
+    pytest.param(["gc", "--prune"], id="gc_prune"),
+])
+def test_every_command_refuses_a_repository_after_git_gc(packable_history: Path, capsys, args: list[str]):
+    """git gc packs both refs and objects; packed-refs is checked first."""
+    _pack(packable_history, "gc", "--quiet")
+    packed_refs = packable_history / ".pygit" / "packed-refs"
+    _refused_and_unchanged(packable_history, capsys, args,
+                           f"pygit does not read packed refs: '{packed_refs}' exists (created by git gc or git pack-refs)")
+
+
+def test_commit_refuses_packed_refs_alone(packable_history: Path, capsys):
+    """Only the refs are packed: before the check, commit made a root commit on main."""
+    _pack(packable_history, "pack-refs", "--all")
+    assert not list((packable_history / ".pygit" / "objects" / "pack").glob("*.pack"))
+    packed_refs = packable_history / ".pygit" / "packed-refs"
+    _refused_and_unchanged(packable_history, capsys, ["commit", "-m", "x", "--date", PACKED_DATE],
+                           f"pygit does not read packed refs: '{packed_refs}' exists (created by git gc or git pack-refs)")
+
+
+def test_commit_refuses_a_packfile_alone(packable_history: Path, capsys):
+    """Only the objects are packed; the refs stay loose."""
+    _pack(packable_history, "repack", "-a", "-d")
+    assert not (packable_history / ".pygit" / "packed-refs").exists()
+    pack = next((packable_history / ".pygit" / "objects" / "pack").glob("*.pack"))
+    _refused_and_unchanged(packable_history, capsys, ["commit", "-m", "x", "--date", PACKED_DATE],
+                           f"pygit does not read packfiles: '{pack}' exists (created by git gc or git repack)")
+
+
+def test_a_repository_git_created_without_packs_is_accepted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """git init makes an empty objects/pack: only a *.pack file in it is refused."""
+    subprocess.run(["git", "init", "-q", "--separate-git-dir", str(tmp_path / ".pygit"), str(tmp_path)], check=True)
+    (tmp_path / ".git").unlink()  # the gitfile that points at .pygit
+    assert (tmp_path / ".pygit" / "objects" / "pack").is_dir()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.txt").write_text("a\n")
+    assert main(["add", "a.txt"]) == 0
+    assert main(["commit", "-m", "c", "--author", "A <a@example.com>", "--date", PACKED_DATE]) == 0
 
 
 # ---------------------------------------------------------------------------
