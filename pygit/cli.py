@@ -8,9 +8,7 @@ import sys
 from typing import List, Optional
 
 from pygit.core.commands import COMMANDS
-from pygit.core.commands.base import CommandLineError
-from pygit.core.index import IndexCorruptError
-from pygit.core.worktree import WorktreeError
+from pygit.errors import PygitError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -60,21 +58,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.print_help(sys.stderr)
         return 1
 
+    # The one place an error becomes output and an exit code (DD Section 2.5): each
+    # error carries git's code and prefix (pygit.errors), so commands only catch what
+    # they print differently (e.g. commit's "nothing to commit" status).
     try:
         res = args.cmd_cls.run(args)
         return int(res) if isinstance(res, int) else 0
-    except CommandLineError as exc:
-        sys.stderr.write(f"{exc}\n")
+    except PygitError as exc:
+        sys.stderr.write(f"{exc.report()}\n")
         return exc.exit_code
-    except WorktreeError as exc:  # not in a repository, or a path outside it: git exits 128
-        sys.stderr.write(f"{exc}\n")
-        return 128
     except KeyboardInterrupt:
         sys.stderr.write("\nOperation aborted by user\n")
         return 130
-    except IndexCorruptError as exc:  # git cannot use such an index either: fatal, exit 128
+    except OSError as exc:  # the disk refused a read or a write: git dies (128)
         sys.stderr.write(f"fatal: {exc}\n")
         return 128
-    except Exception as exc:
+    except Exception as exc:  # a bug: no error pygit expects ends here
         sys.stderr.write(f"pygit error: {exc}\n")
         return 1

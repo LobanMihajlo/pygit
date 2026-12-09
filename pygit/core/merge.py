@@ -21,7 +21,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple, Union
 
-from pygit.algo.graph import find_merge_base
+from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError, find_merge_base
 from pygit.algo.merge import merge3
 from pygit.core.checkout import CheckoutPlan, Version, apply_checkout_plan, plan_checkout
 from pygit.core.commit import commit, parse_commit
@@ -38,20 +38,22 @@ from pygit.core.refs import (
 )
 from pygit.core.worktree import BeyondSymlinkError, is_modified, symlinked_parent
 from pygit.core.tree import flatten_tree
+from pygit.errors import PygitError
 from pygit.storage.objects import read_object, write_object
 
 
-class MergeError(Exception):
+class MergeError(PygitError):
     """Base exception for merge errors."""
     pass
 
 
 class UnresolvedMergeError(MergeError):
     """Raised when attempting to merge while an unresolved merge conflict exists."""
+    prefix = "error"  # git's text: an error line, then a fatal one (exit 128)
 
     def __init__(self) -> None:
         super().__init__(
-            "error: Merging is not possible because you have unmerged files.\n"
+            "Merging is not possible because you have unmerged files.\n"
             "fatal: Exiting because of an unresolved conflict."
         )
 
@@ -67,10 +69,12 @@ class AbortBlockedError(MergeError):
     cleanly, stage 0) also has unstaged edits in the worktree. Nothing is changed.
     """
 
+    prefix = "error"  # git's text: an error line, then a fatal one (exit 128)
+
     def __init__(self, path: str):
         self.path = path
         super().__init__(
-            f"error: Entry '{path}' not uptodate. Cannot merge.\n"
+            f"Entry '{path}' not uptodate. Cannot merge.\n"
             "fatal: Could not reset index file to revision 'HEAD'."
         )
 
@@ -85,7 +89,7 @@ class StagedChangesError(MergeError):
     def __init__(self, paths: List[str]):
         self.paths = paths
         super().__init__(
-            "error: Your local changes to the following files would be overwritten by merge:\n  "
+            "Your local changes to the following files would be overwritten by merge:\n  "
             + " ".join(paths)
         )
 
@@ -97,6 +101,15 @@ class WorkingTreeCollisionError(MergeError):
         super().__init__(message)
         # git exits 1 when a fast-forward refuses, 2 when the merge strategy refuses
         self.exit_code = 1 if fast_forward else 2
+
+
+class NotSomethingWeCanMergeError(RefError):
+    """The argument names no commit (git: "merge: <name> - not something we can merge", exit 1)."""
+    prefix = "merge"
+    exit_code = 1
+
+    def __init__(self, name: str):
+        super().__init__(f"{name} - not something we can merge")
 
 
 class ConflictKind(StrEnum):
@@ -413,7 +426,7 @@ def _apply_tree_merge(
     for path in sorted(head_tree):
         link = symlinked_parent(repo_root, path)
         if link is not None:
-            raise BeyondSymlinkError(f"fatal: cannot merge: '{path}' is beyond a symbolic link ('{link}')")
+            raise BeyondSymlinkError(f"cannot merge: '{path}' is beyond a symbolic link ('{link}')")
     # The merge commit is built from the index, so it must equal HEAD: a staged change
     # would otherwise end up in the merge commit unreviewed (or be overwritten).
     staged = index.staged_changes(head_tree)
@@ -513,9 +526,6 @@ def merge(
     Already up to date, fast-forward (a two-tree switch to the target, like checkout),
     or a 3-way merge with the Lowest Common Ancestor as base.
     """
-    if not branch_or_commit:
-        raise ValueError("No branch or commit specified to merge")
-
     # Guard against starting a merge while an unmerged conflict exists
     merge_head_path = repo_root / ".pygit" / "MERGE_HEAD"
     if merge_head_path.exists() or Index.read_from(repo_root).has_conflicts():
@@ -524,16 +534,21 @@ def merge(
     # Resolve HEAD and Target
     current_branch, head_sha = get_head(repo_root)
     if head_sha is None:
-        raise RefError(f"merge: {branch_or_commit} - not something we can merge")
+        raise NotSomethingWeCanMergeError(branch_or_commit)
 
     try:
         target_sha = resolve_commit(repo_root, branch_or_commit)
     except RefError:
-        raise RefError(f"merge: {branch_or_commit} - not something we can merge")
+        raise NotSomethingWeCanMergeError(branch_or_commit) from None
 
     # Build Commit DAG & Compute Merge Base (LCA)
     graph = load_commit_graph(repo_root, [head_sha, target_sha])
-    merge_base = find_merge_base(graph, head_sha, target_sha)
+    try:
+        merge_base = find_merge_base(graph, head_sha, target_sha)
+    except NoMergeBaseError:
+        raise MergeError("refusing to merge unrelated histories") from None
+    except MultipleMergeBasesError:  # git would merge the bases first (recursive): not in the DD
+        raise MergeError("multiple merge bases found") from None
 
     # Case 1: Already up to date
     if merge_base == target_sha:

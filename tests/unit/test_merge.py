@@ -13,7 +13,6 @@ from pygit.cli import main
 from pygit.core.checkout import checkout
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand, CommitOptions
-from pygit.core.commands.merge import AbortMerge, MergeCommand, MergeTarget
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index
 from pygit.core.refs import get_head, resolve_ref
@@ -104,7 +103,7 @@ def test_merge_no_args(repo: Path, capsys):
 
 def test_merge_unborn_head(repo: Path, capsys):
     """Merging when HEAD has no commits returns 1."""
-    code = MergeCommand.run(MergeTarget("main"))
+    code = main(["merge", "main"])
     assert code == 1
     err = capsys.readouterr().err
     assert "not something we can merge" in err
@@ -115,7 +114,7 @@ def test_merge_nonexistent_branch(repo: Path, capsys):
     (repo / "f.txt").write_text("hello\n", encoding="utf-8")
     _commit_all(repo, "Initial commit")
 
-    code = MergeCommand.run(MergeTarget("nonexistent"))
+    code = main(["merge", "nonexistent"])
     assert code == 1
     err = capsys.readouterr().err
     assert "merge: nonexistent - not something we can merge" in err
@@ -130,7 +129,7 @@ def test_merge_already_up_to_date(repo: Path, capsys):
     branch_ref = repo / ".pygit" / "refs" / "heads" / "feature"
     branch_ref.write_text(f"{c1}\n", encoding="ascii")
 
-    code = MergeCommand.run(MergeTarget("feature"))
+    code = main(["merge", "feature"])
     assert code == 0
     out = capsys.readouterr().out
     assert "Already up to date." in out
@@ -150,7 +149,7 @@ def test_merge_fast_forward(repo: Path, capsys):
     checkout(repo, "main")
     capsys.readouterr()
 
-    code = MergeCommand.run(MergeTarget("feature"))
+    code = main(["merge", "feature"])
 
     assert code == 0
     assert capsys.readouterr().out == f"Updating {c1[:7]}..{c2[:7]}\nFast-forward\n"
@@ -177,7 +176,7 @@ def test_merge_fast_forward_untracked_collision(repo: Path, capsys):
     # Create untracked file colliding with feature's collide.txt
     (repo / "collide.txt").write_text("untracked data\n", encoding="utf-8")
 
-    code = MergeCommand.run(MergeTarget("feature"))
+    code = main(["merge", "feature"])
     assert code == 1
     err = capsys.readouterr().err
     assert "error: The following untracked working tree files would be overwritten by merge:" in err
@@ -209,7 +208,7 @@ def test_merge_3way_clean(repo: Path, capsys):
     c_main = _commit_all(repo, "Main commit", date="1700000200 +0000")
 
     # Perform 3-way merge
-    code = MergeCommand.run(MergeTarget("feature"))
+    code = main(["merge", "feature"])
     assert code == 0
     out = capsys.readouterr().out
     assert "Merge made by the '3way' strategy." in out
@@ -250,7 +249,7 @@ def test_merge_refusal_lists_every_staged_path(repo: Path, capsys):
     AddCommand.run(argparse.Namespace(paths=["n.txt", "a.txt"]))
     capsys.readouterr()
 
-    assert MergeCommand.run(MergeTarget("feature")) == 2
+    assert main(["merge", "feature"]) == 2
 
     assert capsys.readouterr().err == (
         "error: Your local changes to the following files would be overwritten by merge:\n"
@@ -284,7 +283,7 @@ def test_clean_merge_without_an_identity_changes_nothing(
     head_before = get_head(repo)
     capsys.readouterr()
     try:
-        assert MergeCommand.run(MergeTarget("feature")) == 128
+        assert main(["merge", "feature"]) == 128
 
         assert capsys.readouterr().err.startswith(error.format(config=config_path))
         assert get_head(repo) == head_before
@@ -308,7 +307,7 @@ def test_merge_3way_clean_with_custom_message(repo: Path, capsys):
     (repo / "main.txt").write_text("main\n", encoding="utf-8")
     _commit_all(repo, "Main")
 
-    code = MergeCommand.run(MergeTarget("feature", message="My custom merge!"))
+    code = main(["merge", "-m", "My custom merge!", "feature"])
     assert code == 0
 
     _, merge_sha = get_head(repo)
@@ -331,7 +330,7 @@ def conflicted(repo: Path, capsys) -> tuple[Path, str]:
     _commit_all(repo, "Main edit", date="1700000200 +0000")
     capsys.readouterr()
 
-    assert MergeCommand.run(MergeTarget("feature")) == 1
+    assert main(["merge", "feature"]) == 1
     return repo, c_feat
 
 
@@ -360,7 +359,7 @@ def test_merge_during_a_conflicted_merge_is_refused(conflicted: tuple[Path, str]
     repo, c_feat = conflicted
     capsys.readouterr()
 
-    assert MergeCommand.run(MergeTarget("feature")) == 128
+    assert main(["merge", "feature"]) == 128
     assert "Merging is not possible because you have unmerged files" in capsys.readouterr().err
     assert (repo / ".pygit" / "MERGE_HEAD").read_text(encoding="utf-8") == f"{c_feat}\n"
 
@@ -368,7 +367,7 @@ def test_merge_during_a_conflicted_merge_is_refused(conflicted: tuple[Path, str]
 def test_merge_abort_restores_the_pre_merge_state(conflicted: tuple[Path, str]):
     repo, _ = conflicted
 
-    assert MergeCommand.run(AbortMerge()) == 0
+    assert main(["merge", "--abort"]) == 0
 
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
     assert not (repo / ".pygit" / "MERGE_MSG").exists()
@@ -383,14 +382,14 @@ def test_merge_abort_without_active_merge(repo: Path, capsys):
     (repo / "f.txt").write_text("f\n", encoding="utf-8")
     _commit_all(repo, "c1")
 
-    code = MergeCommand.run(AbortMerge())
+    code = main(["merge", "--abort"])
     assert code == 128
     err = capsys.readouterr().err
     assert "fatal: There is no merge to abort (MERGE_HEAD missing)." in err
 
 
 def test_merge_unrelated_histories(repo: Path, capsys):
-    """Merging disconnected histories raises error and exits 1."""
+    """Merging disconnected histories is refused like git: fatal, exit 128."""
     (repo / "f1.txt").write_text("root 1\n", encoding="utf-8")
     _commit_all(repo, "Root 1 on main")
 
@@ -402,10 +401,8 @@ def test_merge_unrelated_histories(repo: Path, capsys):
     _commit_all(repo, "Root 2 on orphan")
 
     checkout(repo, "main")
-    code = MergeCommand.run(MergeTarget("orphan"))
-    assert code == 1
-    err = capsys.readouterr().err
-    assert "fatal: refusing to merge unrelated histories" in err
+    code = main(["merge", "orphan"])
+    assert (code, capsys.readouterr().err) == (128, "fatal: refusing to merge unrelated histories\n")
 
 
 def test_merge_with_an_unreadable_history_fails_and_changes_nothing(repo: Path, capsys):
@@ -427,7 +424,7 @@ def test_merge_with_an_unreadable_history_fails_and_changes_nothing(repo: Path, 
     obj.unlink()
     capsys.readouterr()
     try:
-        code = MergeCommand.run(MergeTarget("feature"))
+        code = main(["merge", "feature"])
     finally:
         obj.write_bytes(saved)
         os.chmod(obj, mode)
@@ -443,7 +440,8 @@ def test_merge_with_an_unreadable_history_fails_and_changes_nothing(repo: Path, 
 def test_merge_multiple_merge_bases_criss_cross(repo: Path, capsys):
     """
     Merging branches with multiple merge bases (criss-cross) outputs
-    'fatal: multiple merge bases found' and returns 1.
+    'fatal: multiple merge bases found' and exits 128 (a fatal refusal: git would merge
+    the bases first, which the DD does not include).
     """
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
     _commit_all(repo, "Base commit")
@@ -461,20 +459,20 @@ def test_merge_multiple_merge_bases_criss_cross(repo: Path, capsys):
 
     # Merge B into A: creates cross commit A with parents [c_a, c_b]
     checkout(repo, "branch_a")
-    code_m1 = MergeCommand.run(MergeTarget("branch_b"))
+    code_m1 = main(["merge", "branch_b"])
     assert code_m1 == 0
     _, c_cross_a = get_head(repo)
 
     # Merge A into B (merging original c_a into branch_b): creates cross commit B with parents [c_b, c_a]
     checkout(repo, "branch_b")
-    code_m2 = MergeCommand.run(MergeTarget(c_a))
+    code_m2 = main(["merge", c_a])
     assert code_m2 == 0
     _, c_cross_b = get_head(repo)
 
     # Now attempt to merge branch_b (c_cross_b) into branch_a (c_cross_a) -> criss cross with 2 LCAs [c_a, c_b]!
     checkout(repo, "branch_a")
-    code_criss = MergeCommand.run(MergeTarget("branch_b"))
-    assert code_criss == 1
+    code_criss = main(["merge", "branch_b"])
+    assert code_criss == 128
     err = capsys.readouterr().err
     assert "fatal: multiple merge bases found" in err
 

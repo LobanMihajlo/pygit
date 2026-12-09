@@ -34,7 +34,7 @@ class BranchCreationError(RefError):
 
 def validate_branch_name(branch_name: str) -> None:
     if not is_valid_branch_name(branch_name):
-        raise BranchCreationError(f"fatal: '{branch_name}' is not a valid branch name")
+        raise BranchCreationError(f"'{branch_name}' is not a valid branch name")
 
 
 def _ref_in_the_way(heads_dir: Path, branch_name: str) -> Optional[str]:
@@ -70,15 +70,15 @@ def check_new_branch(repo_root: Path, branch_name: str, force: bool) -> None:
     in_the_way = _ref_in_the_way(heads_dir, branch_name)
     if in_the_way is not None:
         raise BranchCreationError(
-            f"fatal: cannot lock ref 'refs/heads/{branch_name}': "
+            f"cannot lock ref 'refs/heads/{branch_name}': "
             f"'refs/heads/{in_the_way}' exists; cannot create 'refs/heads/{branch_name}'"
         )
     if (heads_dir / branch_name).is_file():
         if not force:
-            raise BranchCreationError(f"fatal: a branch named '{branch_name}' already exists")
+            raise BranchCreationError(f"a branch named '{branch_name}' already exists")
         if head_branch(repo_root) == branch_name:
             raise BranchCreationError(
-                f"fatal: cannot force update the branch '{branch_name}' used by worktree at '{repo_root}'"
+                f"cannot force update the branch '{branch_name}' used by worktree at '{repo_root}'"
             )
 
 
@@ -131,7 +131,7 @@ def create_branch(
         # Checked again under the lock: another process may have created the branch
         # since check_new_branch, and its value must not be overwritten.
         if lock.read_existing() is not None and not force:
-            raise BranchCreationError(f"fatal: a branch named '{branch_name}' already exists")
+            raise BranchCreationError(f"a branch named '{branch_name}' already exists")
         lock.write(f"{target_sha}\n".encode("ascii"))
         lock.commit()
 
@@ -150,21 +150,22 @@ def delete_branch(
     from HEAD ("not fully merged"): its commits would be left unreachable, and gc would
     eventually delete them. The check and the deletion happen under the branch's lock.
     """
-    not_found = RefError(f"error: branch '{branch_name}' not found")
+    not_found = RefError(f"branch '{branch_name}' not found", exit_code=1)
     if not is_valid_branch_name(branch_name):
         raise not_found  # git: an invalid name names no branch
 
     current_branch, head_sha = get_head(repo_root)
     if current_branch == branch_name:
-        raise RefError(f"error: cannot delete branch '{branch_name}' used by worktree at '{repo_root}'")
+        raise RefError(f"cannot delete branch '{branch_name}' used by worktree at '{repo_root}'", exit_code=1)
 
     def refuse_unless_merged(tip: str) -> None:
         if force:
             return
         if head_sha is None or not is_ancestor(load_commit_graph(repo_root, [head_sha]), tip, head_sha):
             raise RefError(
-                f"error: the branch '{branch_name}' is not fully merged.\n"
-                f"If you are sure you want to delete it, run 'git branch -D {branch_name}'"
+                f"the branch '{branch_name}' is not fully merged.\n"
+                f"If you are sure you want to delete it, run 'git branch -D {branch_name}'",
+                exit_code=1,
             )
 
     old_sha = delete_ref(repo_root, f"refs/heads/{branch_name}", refuse_unless_merged)

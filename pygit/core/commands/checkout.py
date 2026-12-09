@@ -7,14 +7,9 @@ from dataclasses import dataclass
 import sys
 from typing import List, Optional, Union
 
-from pygit.core.branch import BranchCreationError
-from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, NotACommitError, checkout
+from pygit.core.checkout import CheckoutStatus, checkout
 from pygit.core.commands.base import BaseCommand, CommandLineError
-from pygit.core.refs import RefError
-from pygit.core.index import IndexCorruptError
 from pygit.core.worktree import EmptyPathspecError, find_repo_root
-from pygit.storage.lockfile import LockExistsError
-from pygit.storage.objects import ObjectError
 
 
 @dataclass(frozen=True)
@@ -91,29 +86,16 @@ class CheckoutCommand(BaseCommand):
         options = checkout_options(args) if isinstance(args, argparse.Namespace) else args
         repo_root = find_repo_root()
 
-        try:
-            if isinstance(options, CreateAndSwitch):
-                result = checkout(
-                    repo_root=repo_root,
-                    target=options.name,
-                    start_point=options.start_point,
-                    create_branch_flag=True,
-                    force=options.force,
-                )
-            else:
-                result = checkout(repo_root=repo_root, target=options.target, force=options.force)
-        except (BranchCreationError, NotACommitError, LockExistsError) as e:  # fatal in git
-            print(str(e), file=sys.stderr)
-            return 128
-        except (CheckoutConflictError, RefError) as e:
-            print(str(e), file=sys.stderr)
-            return 1
-        except (ObjectError, IndexCorruptError) as e:  # the target's objects or the index cannot be read
-            print(f"fatal: {e}", file=sys.stderr)
-            return 128
-        except Exception as e:
-            print(f"fatal: {e}", file=sys.stderr)
-            return 1
+        if isinstance(options, CreateAndSwitch):
+            result = checkout(
+                repo_root=repo_root,
+                target=options.name,
+                start_point=options.start_point,
+                create_branch_flag=True,
+                force=options.force,
+            )
+        else:
+            result = checkout(repo_root=repo_root, target=options.target, force=options.force)
 
         if result.status == CheckoutStatus.ALREADY_ON:
             print(f"Already on '{result.branch_name}'", file=sys.stderr)

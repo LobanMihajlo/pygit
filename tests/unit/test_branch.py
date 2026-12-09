@@ -151,7 +151,7 @@ def test_create_branch_force_refuses_the_current_branch(repo_with_commit: tuple[
     with pytest.raises(BranchCreationError) as exc_info:
         create_branch(repo, "main", start_point=first_sha, force=True)
 
-    assert str(exc_info.value) == f"fatal: cannot force update the branch 'main' used by worktree at '{repo}'"
+    assert exc_info.value.report() == f"fatal: cannot force update the branch 'main' used by worktree at '{repo}'"
     assert get_head(repo) == ("main", second_sha)
 
 
@@ -208,7 +208,7 @@ def test_delete_current_active_branch_fails(repo_with_commit: tuple[Path, str]):
     repo, _ = repo_with_commit
     with pytest.raises(RefError) as exc_info:
         delete_branch(repo, "main")
-    assert str(exc_info.value) == f"error: cannot delete branch 'main' used by worktree at '{repo}'"
+    assert exc_info.value.report() == f"error: cannot delete branch 'main' used by worktree at '{repo}'"
 
 
 def test_delete_of_a_locked_branch_fails_and_keeps_it(repo_with_commit: tuple[Path, str], capsys):
@@ -374,7 +374,7 @@ def test_create_branch_rechecks_the_name_under_the_lock(
         return real_lockfile(path)
 
     monkeypatch.setattr(branch_module, "LockFile", lock_after_another_process_creates_feat)
-    with pytest.raises(BranchCreationError, match="^fatal: a branch named 'feat' already exists$"):
+    with pytest.raises(BranchCreationError, match="^a branch named 'feat' already exists$"):
         create_branch(repo, "feat", start_point=sha)
     assert ref.read_text() == f"{other}\n"
     ref.unlink()  # git fsck (run at teardown) would reject a ref to a missing commit

@@ -30,13 +30,14 @@ from pygit.core.index import Index
 from pygit.core.refs import BrokenRefError, get_head, resolve_ref
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import is_modified, read_worktree_blob, symlinked_parent, to_repo_path
+from pygit.errors import PygitError
 from pygit.storage.objects import ObjectError, hash_object, read_object
 
 # A path's version on one side of a diff: (git mode, blob SHA). None = absent.
 Version = Tuple[int, str]
 
 
-class DiffError(Exception):
+class DiffError(PygitError):
     """A diff cannot be computed: some content it needs cannot be read."""
     pass
 
@@ -56,6 +57,9 @@ class CannotHashError(DiffError):
         super().__init__(f"cannot hash {path}")
         self.path = path
         self.reason = error.strerror or str(error)
+
+    def report(self) -> str:  # git names the failed open() first, then dies
+        return f'error: open("{self.path}"): {self.reason}\nfatal: {self}'
 
 
 @dataclass(frozen=True)
@@ -320,22 +324,22 @@ def parse_diff_args(
             # lexists: a dangling symlink is a path. '' would name cwd itself, so it is no path.
             if path == "" or not os.path.lexists(cwd / path):
                 raise DiffArgsError(
-                    f"fatal: ambiguous argument '{path}': not a revision or a path in the "
+                    f"ambiguous argument '{path}': not a revision or a path in the "
                     "working tree (use '--' to separate them)"
                 )
 
     if len(revs) > 2:
-        raise DiffArgsError("fatal: more than two revisions are not supported")
+        raise DiffArgsError("more than two revisions are not supported")
     if cached and len(revs) == 2:
-        raise DiffArgsError("fatal: --cached takes at most one revision")
+        raise DiffArgsError("--cached takes at most one revision")
     trees = []
     for rev in revs:
         sha = resolve_ref(repo_root, rev)
         if sha is None:
-            raise DiffArgsError(f"fatal: bad revision '{rev}'")
+            raise DiffArgsError(f"bad revision '{rev}'")
         tree = _tree_of(repo_root, sha)
         if tree is None:
-            raise DiffArgsError(f"fatal: '{rev}' is not a commit or a tree")
+            raise DiffArgsError(f"'{rev}' is not a commit or a tree")
         trees.append(tree)
     pathspecs = tuple(to_repo_path(repo_root, path, cwd) for path in paths)
     return DiffRequest(trees=tuple(trees), cached=cached, pathspecs=pathspecs)

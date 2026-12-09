@@ -13,6 +13,7 @@ from pygit.core.refs import (
     clear_merge_state,
     get_head,
     head_branch,
+    resolve_commit,
     resolve_ref,
     update_head,
 )
@@ -122,7 +123,7 @@ def test_commit_fails_if_ref_moves_between_check_and_lock(
 
     ret = main(["commit", "-m", "A", "--author", "A <a@example.com>", "--date", "1700000200 +0000"])
 
-    assert ret == 1
+    assert ret == 128  # git dies: "cannot lock ref 'HEAD': is at <other> but expected <old>"
     assert get_head(repo)[1] == other_commit[0]
 
 
@@ -328,3 +329,21 @@ def test_clear_merge_state_raises_when_merge_head_cannot_be_removed(repo: Path):
     with pytest.raises(OSError):
         clear_merge_state(repo)
     (repo / ".pygit" / "MERGE_HEAD").rmdir()  # leave a valid repo for the fsck fixture
+
+
+@pytest.mark.parametrize("rev", ["HEAD", "main"])
+def test_resolve_commit_names_the_missing_object_behind_a_valid_name(repo_with_commit, removed_object, rev: str):
+    """The name is valid; the repository is damaged: the message names the object."""
+    repo, sha = repo_with_commit
+    with removed_object(repo, sha), pytest.raises(RefError) as exc_info:
+        resolve_commit(repo, rev)
+    assert exc_info.value.report() == f"fatal: not a valid branch point: '{rev}' (object {sha} is missing)"
+
+
+def test_resolve_commit_of_a_typed_sha_that_is_missing_names_only_the_sha(repo_with_commit):
+    """A SHA the user typed is the object: there is nothing more to name."""
+    repo, _ = repo_with_commit
+    missing = "0123456789abcdef0123456789abcdef01234567"
+    with pytest.raises(RefError) as exc_info:
+        resolve_commit(repo, missing)
+    assert exc_info.value.report() == f"fatal: not a valid branch point: '{missing}'"

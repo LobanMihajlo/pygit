@@ -5,28 +5,15 @@ Thin CLI adapter delegating to pygit.core.merge.
 
 import argparse
 from dataclasses import dataclass
-import sys
 from typing import Optional, Union
 
-from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError
 from pygit.core.commands.base import BaseCommand, CommandLineError
-from pygit.core.log import HistoryError
 from pygit.core.merge import (
-    AbortBlockedError,
     MergeStatus,
-    NoMergeToAbortError,
-    StagedChangesError,
-    UnresolvedMergeError,
-    WorkingTreeCollisionError,
     abort_merge,
     merge,
 )
-from pygit.core.identity import IdentityError
-from pygit.core.refs import RefError
-from pygit.core.index import IndexCorruptError
-from pygit.core.worktree import BeyondSymlinkError, find_repo_root
-from pygit.storage.lockfile import LockError, LockExistsError
-from pygit.storage.objects import ObjectError
+from pygit.core.worktree import find_repo_root
 
 
 @dataclass(frozen=True)
@@ -85,55 +72,10 @@ class MergeCommand(BaseCommand):
         repo_root = find_repo_root()
 
         if isinstance(options, AbortMerge):
-            try:
-                abort_merge(repo_root)
-                return 0
-            except NoMergeToAbortError as e:
-                print(f"fatal: {e}", file=sys.stderr)
-                return 128
-            except AbortBlockedError as e:
-                print(str(e), file=sys.stderr)  # git's text carries its own error:/fatal: lines
-                return 128
-            except (IndexCorruptError, LockExistsError) as e:
-                print(f"fatal: {e}", file=sys.stderr)
-                return 128
-            except Exception as e:
-                print(f"fatal: {e}", file=sys.stderr)
-                return 1
+            abort_merge(repo_root)
+            return 0
 
-        try:
-            result = merge(repo_root, options.target, message=options.message)
-        except (UnresolvedMergeError, BeyondSymlinkError) as e:
-            print(str(e), file=sys.stderr)
-            return 128
-        except (StagedChangesError, WorkingTreeCollisionError) as e:
-            print(str(e), file=sys.stderr)
-            return e.exit_code  # git: 2 if the merge strategy refused, 1 for a fast-forward
-        except NoMergeBaseError:
-            print("fatal: refusing to merge unrelated histories", file=sys.stderr)
-            return 1
-        except MultipleMergeBasesError:
-            print("fatal: multiple merge bases found", file=sys.stderr)
-            return 1
-        except (HistoryError, ObjectError, IndexCorruptError) as e:  # history or index cannot be read
-            print(f"fatal: {e}", file=sys.stderr)
-            return 128
-        except IdentityError as e:
-            print(f"fatal: {e}", file=sys.stderr)
-            return 128
-        except RefError as e:  # also a ref moved by another process (ConcurrencyError)
-            print(str(e), file=sys.stderr)
-            return 1
-        except LockExistsError as e:  # index.lock (or the branch's lock) is taken: fatal in git
-            print(f"fatal: {e}", file=sys.stderr)
-            return 128
-        except LockError as e:
-            print(f"fatal: {e}", file=sys.stderr)
-            return 1
-        except Exception as e:
-            print(f"fatal: {e}", file=sys.stderr)
-            return 1
-
+        result = merge(repo_root, options.target, message=options.message)
         for msg in result.messages:
             print(msg)
 

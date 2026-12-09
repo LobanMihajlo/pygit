@@ -9,6 +9,8 @@ import re
 import time
 from typing import Optional, Tuple
 
+from pygit.errors import PygitError
+
 # Timezone offset as git writes it in commit headers: sign and four ASCII digits.
 # [0-9], not \d: \d also matches non-ASCII digits, which git fsck rejects as a bad time zone.
 TZ_OFFSET = r"[+-][0-9]{4}"
@@ -21,12 +23,12 @@ _UNSAFE_IN_IDENTITY = re.compile(r"[<>\n]")
 _DATE = re.compile(rf"([0-9]+)(?:\s+({TZ_OFFSET}))?")
 
 
-class IdentityError(Exception):
+class IdentityError(PygitError):
     """The author identity cannot be resolved from the flag or the config files."""
     pass
 
 
-class InvalidDateError(Exception):
+class InvalidDateError(PygitError):
     """A --date value is not '<epoch>' or '<epoch> <[+-]HHMM>'."""
     pass
 

@@ -284,6 +284,29 @@ def test_checkout_refuses_while_index_is_unmerged(content_conflict: Path, capsys
     assert (content_conflict / ".pygit" / "MERGE_HEAD").is_file()
 
 
+@pytest.mark.parametrize("start_point", [[], ["HEAD"]], ids=["without_a_start_point", "at_head"])
+def test_checkout_new_branch_during_a_conflict_like_git(tmp_path: Path, content_conflict: Path, start_point):
+    """
+    Without a start point, git's `checkout -b` only creates the branch at HEAD and moves
+    HEAD there: the unmerged index and the conflicted file stay, the merge state goes.
+    With one (even HEAD), it is a full checkout, refused while the index is unmerged.
+    """
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(content_conflict, git_copy, symlinks=True)
+
+    code = main(["checkout", "-b", "x", *start_point])
+    git = subprocess.run(["git", "checkout", "-b", "x", *start_point], cwd=git_copy, capture_output=True)
+
+    def state(repo: Path) -> tuple:
+        return (
+            (repo / ".pygit" / "HEAD").read_text(),
+            _git(repo, "ls-files", "--stage").stdout,
+            (repo / "c.txt").read_text(),
+            (repo / ".pygit" / "MERGE_HEAD").exists(),
+        )
+    assert (code, state(content_conflict)) == (git.returncode, state(git_copy))
+
+
 @pytest.mark.parametrize(
     "leave",
     ["force_switch", "resolve_then_switch", "resolve_then_checkout_current_branch"],

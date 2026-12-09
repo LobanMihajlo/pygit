@@ -451,5 +451,5 @@ def test_remove_worktree_path_never_deletes_through_a_symlink(tmp_path: Path):
 
 def test_to_repo_path_refuses_an_empty_path(tmp_path: Path):
     """'' would otherwise name the current directory: `add ""` would stage everything."""
-    with pytest.raises(worktree.EmptyPathspecError, match="^fatal: empty string is not a valid pathspec"):
+    with pytest.raises(worktree.EmptyPathspecError, match="^empty string is not a valid pathspec"):
         worktree.to_repo_path(tmp_path, "", cwd=tmp_path)

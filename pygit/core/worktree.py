@@ -8,12 +8,14 @@ import shutil
 import stat
 from typing import List, Optional, Set, Tuple
 
+from pygit.errors import PygitError
 from pygit.core.index import MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, IndexEntry, git_mode_from_stat
+from pygit.core.refs import RefError, read_head
 from pygit.storage.fs import remove_empty_parents, write_file
 from pygit.storage.objects import hash_object
 
 
-class WorktreeError(Exception):
+class WorktreeError(PygitError):
     """Raised when repository root cannot be found or path is invalid."""
     pass
 
@@ -26,7 +28,7 @@ class OutsideRepositoryError(WorktreeError):
     """A path given by the user is not inside the repository (git's wording)."""
 
     def __init__(self, user_path: str, repo_root: Path):
-        super().__init__(f"fatal: {user_path}: '{user_path}' is outside repository at '{repo_root}'")
+        super().__init__(f"{user_path}: '{user_path}' is outside repository at '{repo_root}'")
 
 
 class EmptyPathspecError(WorktreeError):
@@ -35,7 +37,7 @@ class EmptyPathspecError(WorktreeError):
 
     def __init__(self) -> None:
         super().__init__(
-            "fatal: empty string is not a valid pathspec. please use . instead if you meant to match all paths"
+            "empty string is not a valid pathspec. please use . instead if you meant to match all paths"
         )
 
 
@@ -62,16 +64,24 @@ def find_repo_root(start_dir: Optional[Path] = None) -> Path:
     """
     Locate the root directory containing '.pygit' by searching upwards
     from start_dir (defaults to current working directory).
+
+    As in git, a .pygit whose HEAD is missing or names neither a branch nor a commit is
+    not a repository (exit 128): every command refuses it the same way, before reading
+    anything else. A HEAD naming a branch whose ref is broken is still a repository.
     """
     current = Path(os.path.abspath(start_dir or Path.cwd()))
 
     while True:
         if (current / ".pygit").is_dir():
+            try:
+                read_head(current)
+            except RefError as e:
+                raise WorktreeError(f"not a pygit repository: '{current / '.pygit'}' ({e})") from None
             return current
         parent = current.parent
         if parent == current:
             # Reached filesystem root without finding .pygit
-            raise WorktreeError("fatal: not a pygit repository (or any of the parent directories): .pygit")
+            raise WorktreeError("not a pygit repository (or any of the parent directories): .pygit")
         current = parent
 
 
@@ -130,7 +140,7 @@ def scan_worktree_paths(
         if any(is_ignored_directory(p) for p in rel_posix.split("/")):
             continue
         if symlinked_parent(repo_root, rel_posix) is not None:
-            raise BeyondSymlinkError(f"fatal: pathspec '{target_str}' is beyond a symbolic link")
+            raise BeyondSymlinkError(f"pathspec '{target_str}' is beyond a symbolic link")
 
         if abs_target.is_symlink() or abs_target.is_file():
             files_to_stage.append(abs_target)
@@ -182,7 +192,7 @@ def scan_worktree_paths(
                     paths_to_remove.append(tracked_path)
                     matched = True
             if not matched:
-                raise WorktreeError(f"fatal: pathspec '{target_str}' did not match any files")
+                raise WorktreeError(f"pathspec '{target_str}' did not match any files")
 
     # Remove duplicates while preserving order
     unique_files: List[Path] = []

@@ -10,15 +10,13 @@ from typing import Optional
 
 from pygit.core.commands.base import BaseCommand
 from pygit.core.log import (
-    HistoryError,
     UnreadableParentError,
     format_commit_oneline,
     format_commit_standard,
     traverse_commits,
 )
-from pygit.core.refs import BrokenRefError, RefError, get_head, resolve_ref
+from pygit.core.refs import BrokenRefError, get_head, resolve_ref
 from pygit.core.worktree import find_repo_root
-from pygit.storage.objects import ObjectError
 
 
 def _max_count(value: Optional[int]) -> Optional[int]:
@@ -88,11 +86,8 @@ class LogCommand(BaseCommand):
         # 1. Resolve the starting revision (git's messages; all exit 128)
         try:
             start_sha = resolve_ref(repo_root, options.revision)
-        except BrokenRefError:  # HEAD's branch holds no SHA: not "no commits yet"
-            sys.stderr.write("fatal: your current branch appears to be broken\n")
-            return 128
-        except RefError as e:
-            sys.stderr.write(f"{e}\n")
+        except BrokenRefError as e:  # HEAD's branch holds no SHA: not "no commits yet"
+            sys.stderr.write(f"fatal: your current branch appears to be broken ({e.refname} holds no commit id)\n")
             return 128
         if not start_sha:
             if options.revision == "HEAD":
@@ -104,7 +99,7 @@ class LogCommand(BaseCommand):
                 sys.stderr.write(
                     f"fatal: ambiguous argument '{options.revision}': unknown revision or path not in the working tree.\n"
                     "Use '--' to separate paths from revisions, like this:\n"
-                    "'git <command> [<revision>...] -- [<file>...]'\n"
+                    "'pygit <command> [<revision>...] -- [<file>...]'\n"
                 )
             return 128
 
@@ -126,9 +121,6 @@ class LogCommand(BaseCommand):
             sys.stderr.write(
                 f"error: Could not read {e.parent}\nfatal: Failed to traverse parents of commit {e.child}\n"
             )
-            return 128
-        except (HistoryError, ObjectError) as e:
-            sys.stderr.write(f"fatal: {e}\n")
             return 128
 
         return 0

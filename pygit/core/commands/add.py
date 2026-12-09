@@ -11,7 +11,6 @@ from typing import List
 from pygit.core.add import add_paths
 from pygit.core.commands.base import BaseCommand
 from pygit.core.worktree import find_repo_root
-from pygit.storage.lockfile import LockError, LockExistsError
 
 
 @dataclass(frozen=True)
@@ -50,12 +49,5 @@ class AddCommand(BaseCommand):
         if not options.paths:  # git: not an error, but nothing is staged
             sys.stderr.write("Nothing specified, nothing added.\nhint: Maybe you wanted to say 'pygit add .'?\n")
             return 0
-        try:
-            add_paths(repo_root, options.paths)
-        except LockExistsError as e:  # index.lock is taken: fatal in git
-            sys.stderr.write(f"fatal: {e}\n")
-            return 128
-        except LockError as e:
-            sys.stderr.write(f"fatal: {e}\n")
-            return 1
+        add_paths(repo_root, options.paths)
         return 0

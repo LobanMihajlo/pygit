@@ -15,10 +15,11 @@ from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from pygit.core.commit import Commit, parse_commit
+from pygit.errors import PygitError
 from pygit.storage.objects import ObjectError, read_object
 
 
-class HistoryError(Exception):
+class HistoryError(PygitError):
     """History cannot be read: a commit or a parent is missing, corrupt or not a commit."""
 
 

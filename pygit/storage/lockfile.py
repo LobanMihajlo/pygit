@@ -7,10 +7,11 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from pygit.errors import PygitError
 from pygit.storage.fs import fsync_dir, fsync_file, write_all
 
 
-class LockError(Exception):
+class LockError(PygitError):
     """Base exception for LockFile operations."""
     pass
 

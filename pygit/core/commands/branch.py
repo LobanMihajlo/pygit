@@ -14,11 +14,11 @@ from pygit.core.branch import (
     delete_branch,
     list_branches,
 )
-from pygit.core.commit import CommitCorruptError, parse_commit
+from pygit.core.commit import parse_commit
 from pygit.core.refs import BrokenRefError, RefError, read_ref
 from pygit.core.worktree import find_repo_root
 from pygit.storage.lockfile import LockError
-from pygit.storage.objects import ObjectError, read_object
+from pygit.storage.objects import ObjectNotFoundError, read_object
 
 
 @dataclass(frozen=True)
@@ -114,15 +114,18 @@ class BranchCommand(BaseCommand):
         repo_root = find_repo_root()
 
         if isinstance(options, DeleteBranches):
-            # Like git: every name is tried; one that fails does not stop the others,
-            # and the exit code is 1 if any failed.
+            # Like git: every name is tried; a refusal of one name (error:, exit 1) does
+            # not stop the others, and the exit code is 1 if any was refused. A fatal
+            # error (HEAD's branch is broken, an object cannot be read) stops the command.
             exit_code = 0
             for name in options.names:
                 try:
                     old_sha = delete_branch(repo_root, name, force=options.force)
                     print(f"Deleted branch {name} (was {old_sha[:7]}).")
                 except RefError as e:
-                    print(str(e), file=sys.stderr)
+                    if e.exit_code != 1:
+                        raise
+                    print(e.report(), file=sys.stderr)
                     exit_code = 1
                 except LockError as e:  # another process is updating this branch
                     print(f"error: cannot lock ref 'refs/heads/{name}': {e}", file=sys.stderr)
@@ -130,58 +133,42 @@ class BranchCommand(BaseCommand):
             return exit_code
 
         if isinstance(options, CreateBranch):
-            try:
-                create_branch(
-                    repo_root,
-                    options.name,
-                    start_point=options.start_point,
-                    force=options.force,
-                )
-                return 0
-            except RefError as e:  # every creation error is fatal in git: exit 128
-                print(str(e), file=sys.stderr)
-                return 128
-            except ObjectError as e:  # the start point's object is corrupt or unreadable
-                print(f"fatal: {e}", file=sys.stderr)
-                return 128
+            create_branch(repo_root, options.name, start_point=options.start_point, force=options.force)
+            return 0
 
         # ListBranches
-        try:
-            branches = list_branches(repo_root)
-            if not branches:
-                return 0
-
-            use_color = sys.stdout.isatty()
-            GREEN = "\033[32m" if use_color else ""
-            RESET = "\033[0m" if use_color else ""
-
-            for branch_name, is_current in branches:
-                if is_current:
-                    prefix = f"{GREEN}* {branch_name}{RESET}"
-                    label_width = len(branch_name) + 2
-                else:
-                    prefix = f"  {branch_name}"
-                    label_width = len(branch_name) + 2
-
-                if options.verbose:
-                    try:
-                        sha = read_ref(repo_root, f"refs/heads/{branch_name}") or ""
-                    except BrokenRefError:  # listed, but there is no commit to describe
-                        sha = ""
-                    subject = ""
-                    if sha:
-                        try:
-                            _, data = read_object(repo_root, sha)
-                            commit_obj = parse_commit(data)
-                            subject = commit_obj.message.split("\n", 1)[0].strip()
-                        except (ObjectError, CommitCorruptError):  # listed without a subject
-                            pass
-                    # Align column output
-                    padding = max(1, 20 - label_width)
-                    print(f"{prefix}{' ' * padding} {sha[:7]} {subject}".rstrip())
-                else:
-                    print(prefix)
+        branches = list_branches(repo_root)
+        if not branches:
             return 0
-        except RefError as e:
-            print(str(e), file=sys.stderr)
-            return 1
+
+        use_color = sys.stdout.isatty()
+        GREEN = "\033[32m" if use_color else ""
+        RESET = "\033[0m" if use_color else ""
+
+        for branch_name, is_current in branches:
+            if is_current:
+                prefix = f"{GREEN}* {branch_name}{RESET}"
+                label_width = len(branch_name) + 2
+            else:
+                prefix = f"  {branch_name}"
+                label_width = len(branch_name) + 2
+
+            if options.verbose:
+                try:
+                    sha = read_ref(repo_root, f"refs/heads/{branch_name}") or ""
+                except BrokenRefError:  # listed, but there is no commit to describe
+                    sha = ""
+                subject = ""
+                if sha:
+                    try:
+                        _, data = read_object(repo_root, sha)
+                        commit_obj = parse_commit(data)
+                        subject = commit_obj.message.split("\n", 1)[0].strip()
+                    except ObjectNotFoundError:  # listed without a subject, as by git
+                        pass  # (a corrupt commit is fatal, as in git)
+                # Align column output
+                padding = max(1, 20 - label_width)
+                print(f"{prefix}{' ' * padding} {sha[:7]} {subject}".rstrip())
+            else:
+                print(prefix)
+        return 0

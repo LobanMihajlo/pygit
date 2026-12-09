@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 from pygit.core.index import Index, is_unsafe_name
-from pygit.storage.objects import ObjectError, read_object, write_object
+from pygit.errors import PygitError
+from pygit.storage.objects import ObjectError, get_object_path, read_object, write_object
 
 
 @dataclass
@@ -103,13 +104,29 @@ class _TreeNode:
         self.subdirs: Dict[str, "_TreeNode"] = {}    # name -> _TreeNode
 
 
+class InvalidIndexObjectError(PygitError):
+    """
+    An index entry names a blob that is not in the object store (git: "invalid object",
+    error, exit 1). A tree written from it would point at nothing: the commit would
+    record content that cannot be read back.
+    """
+    exit_code = 1
+
+    def __init__(self, mode: int, sha: str, path: str):
+        super().__init__(f"invalid object {mode:06o} {sha} for '{path}'\nerror: Error building trees")
+
+
 def build_tree_from_index(repo_root: Path, index: Index) -> str:
     """
     Write the tree objects for the staged (stage 0) entries; returns the root tree SHA.
-    An index with conflicts cannot be written as a tree.
+    An index with conflicts cannot be written as a tree, nor one that names a missing
+    blob (checked as git does: the object file exists; it is not read).
     """
     if index.has_conflicts():
         raise ValueError("Cannot write tree with unmerged index entries")
+    for entry in index.entries.values():
+        if not get_object_path(repo_root, entry.sha1).is_file():
+            raise InvalidIndexObjectError(entry.mode, entry.sha1, entry.path)
     return write_tree(repo_root, {e.path: (e.mode, e.sha1) for e in index.entries.values()})
 
 

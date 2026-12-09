@@ -436,7 +436,7 @@ def test_checkout_with_an_unsafe_index_path_deletes_nothing_outside(repo: Path, 
     capsys.readouterr()
     try:
         assert main(["checkout", "-f", "other"]) == 128  # an unusable index is fatal
-        assert capsys.readouterr().err == "fatal: Index entry has an unsafe path '../victim.txt'\n"
+        assert capsys.readouterr().err == f"fatal: {index_path}: Index entry has an unsafe path '../victim.txt'\n"
         assert victim.read_text() == "keep me\n"
     finally:
         index_path.write_bytes(saved)  # git fsck (run on every test repo) checks the index
@@ -567,8 +567,8 @@ def _git_unstaged(repo: Path) -> str:
 
 @pytest.mark.parametrize(
     "rewrite",
-    [["add", "g.txt"], ["checkout", "-b", "other"]],
-    ids=["add_of_another_file", "checkout_new_branch"],
+    [["add", "g.txt"], ["checkout", "-b", "other", "HEAD"]],
+    ids=["add_of_another_file", "checkout_new_branch_at_a_start_point"],  # without one, the index is not written
 )
 def test_racy_edit_stays_visible_after_the_index_is_rewritten(
     repo_with_commit: tuple[Path, str], capsysbinary, rewrite: list[str]

@@ -11,13 +11,14 @@ from pygit.cli import main
 from pygit.core.index import Index, IndexEntry
 from pygit.core.refs import resolve_ref
 from pygit.core.tree import (
+    InvalidIndexObjectError,
     TreeCorruptError,
     TreeEntry,
     build_tree_from_index,
     parse_tree,
     serialize_tree,
 )
-from pygit.storage.objects import read_object
+from pygit.storage.objects import read_object, write_object
 
 
 def test_empty_tree_build(repo: Path):
@@ -76,6 +77,7 @@ def test_canonical_git_tree_sorting():
 
 
 def test_build_tree_single_file(repo: Path):
+    blob = write_object(repo, "blob", b"test\n")
     idx = Index()
     idx.add(
         IndexEntry(
@@ -89,7 +91,7 @@ def test_build_tree_single_file(repo: Path):
             uid=0,
             gid=0,
             file_size=5,
-            sha1="4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            sha1=blob,
             flags=len("test.txt"),
             path="test.txt",
         )
@@ -104,12 +106,12 @@ def test_build_tree_single_file(repo: Path):
     assert len(entries) == 1
     assert entries[0].name == "test.txt"
     assert entries[0].mode == 0o100644
-    assert entries[0].sha1 == "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    assert entries[0].sha1 == blob
 
 
 def test_build_tree_hierarchical(repo: Path):
     idx = Index()
-    dummy_sha = "aa" * 20
+    dummy_sha = write_object(repo, "blob", b"same content in every file\n")
 
     idx.add(
         IndexEntry(
@@ -160,6 +162,28 @@ def test_build_tree_hierarchical(repo: Path):
     assert len(utils_entries) == 1
     assert utils_entries[0].name == "math.py"
     assert utils_entries[0].sha1 == dummy_sha
+
+
+def test_build_tree_refuses_an_entry_whose_blob_is_missing(repo: Path):
+    """
+    git: "invalid object ... Error building trees" (error, exit 1). A tree naming a blob
+    that is not stored would make a commit whose content cannot be read back; the check
+    comes before any tree is written.
+    """
+    present = write_object(repo, "blob", b"here\n")
+    missing = "ab" * 20
+    idx = Index()
+    for path, sha in [("a.txt", present), ("sub/b.txt", missing)]:
+        idx.add(IndexEntry(ctime_s=0, ctime_ns=0, mtime_s=0, mtime_ns=0, dev=0, ino=0, mode=0o100644,
+                           uid=0, gid=0, file_size=0, sha1=sha, flags=len(path), path=path))
+    objects_before = sorted((repo / ".pygit" / "objects").rglob("*"))
+
+    with pytest.raises(InvalidIndexObjectError) as exc_info:
+        build_tree_from_index(repo, idx)
+
+    assert (exc_info.value.exit_code, exc_info.value.report()) == (
+        1, f"error: invalid object 100644 {missing} for 'sub/b.txt'\nerror: Error building trees")
+    assert sorted((repo / ".pygit" / "objects").rglob("*")) == objects_before
 
 
 _SHA20 = b"\x11" * 20

@@ -8,13 +8,14 @@ from pathlib import Path
 import re
 from typing import Callable, Dict, Optional, Tuple
 
+from pygit.errors import PygitError
 from pygit.storage.fs import atomic_write, fsync_dir
 from pygit.storage.lockfile import LockFile
 from pygit.storage.objects import ObjectNotFoundError, read_object
 
 
-class RefError(Exception):
-    """Base error for reference operations."""
+class RefError(PygitError):
+    """Base error for reference operations (fatal unless raised with exit_code=1)."""
     pass
 
 
@@ -27,7 +28,7 @@ class BrokenRefError(RefError):
     """A ref file exists but does not hold a SHA (git: "reference broken")."""
 
     def __init__(self, refname: str):
-        super().__init__(f"fatal: unable to resolve reference '{refname}': reference broken")
+        super().__init__(f"unable to resolve reference '{refname}': reference broken")
         self.refname = refname
 
 
@@ -49,7 +50,7 @@ def _read_file(path: Path) -> Optional[bytes]:
     except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
         return None
     except OSError as e:
-        raise RefError(f"fatal: cannot read {path}: {e}") from e
+        raise RefError(f"cannot read {path}: {e}") from e
 
 
 def _sha_in(raw: bytes) -> Optional[str]:
@@ -138,8 +139,9 @@ def delete_ref(repo_root: Path, refname: str, may_delete: Callable[[str], None])
     return sha
 
 
-def _read_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
-    """HEAD as (symbolic ref name, None) or (None, detached SHA)."""
+def read_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
+    """HEAD as (symbolic ref name, None) or (None, detached SHA); RefError if HEAD is
+    missing or holds anything else (find_repo_root then sees no repository)."""
     head_file = repo_root / ".pygit" / "HEAD"
     raw = _read_file(head_file)
     if raw is None:
@@ -150,11 +152,11 @@ def _read_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
         except UnicodeDecodeError:
             refname = ""
         if not refname.startswith("refs/") or not is_valid_refname(refname):
-            raise RefError("fatal: HEAD is corrupt: not a valid symbolic ref")
+            raise RefError("HEAD is corrupt: not a valid symbolic ref")
         return refname, None
     sha = _sha_in(raw)
     if sha is None:
-        raise RefError("fatal: HEAD is corrupt: neither a symbolic ref nor a SHA")
+        raise RefError("HEAD is corrupt: neither a symbolic ref nor a SHA")
     return None, sha
 
 
@@ -166,7 +168,7 @@ def get_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
       (None, commit_sha) for a detached HEAD pointing directly to a commit SHA.
     A current branch whose ref is broken raises BrokenRefError (it is not "unborn").
     """
-    refname, detached_sha = _read_head(repo_root)
+    refname, detached_sha = read_head(repo_root)
     if refname is None:
         return None, detached_sha
     return refname.removeprefix("refs/heads/"), read_ref(repo_root, refname)
@@ -177,7 +179,7 @@ def head_branch(repo_root: Path) -> Optional[str]:
     The branch HEAD points at, or None when HEAD is detached. Its ref is not read: the
     branch may have no commits yet, and a broken ref does not change which branch it is.
     """
-    refname, _ = _read_head(repo_root)
+    refname, _ = read_head(repo_root)
     return None if refname is None else refname.removeprefix("refs/heads/")
 
 
@@ -194,7 +196,7 @@ def update_head(
     (DD Section 2.4), so a concurrent update is detected instead of overwritten.
     A broken ref is never overwritten.
     """
-    refname, _ = _read_head(repo_root)
+    refname, _ = read_head(repo_root)
     target = repo_root / ".pygit" / (refname or "HEAD")
     name = refname or "HEAD"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -292,6 +294,16 @@ def resolve_ref(repo_root: Path, ref_name: str) -> Optional[str]:
     return None
 
 
+def missing_object(rev: str, sha: str) -> str:
+    """
+    The cause to add to "not a valid ..." when rev resolved to sha but no object sha is
+    stored. For a SHA the user typed, the name is the object: nothing to add. For a name
+    that went through a ref (HEAD, a branch), the name is valid and the repository is
+    damaged, so the message names the missing object (git names only the ref).
+    """
+    return "" if rev.lower() == sha else f" (object {sha} is missing)"
+
+
 def resolve_commit(repo_root: Path, rev: str) -> str:
     """
     Resolve a revision string (branch name, HEAD, or 40-hex SHA) to a verified commit SHA.
@@ -301,14 +313,14 @@ def resolve_commit(repo_root: Path, rev: str) -> str:
     """
     target_sha = resolve_ref(repo_root, rev)
     if not target_sha:
-        raise RefError(f"fatal: not a valid object name: '{rev}'")
+        raise RefError(f"not a valid object name: '{rev}'")
 
     try:
         obj_type, _ = read_object(repo_root, target_sha)
     except ObjectNotFoundError:
-        raise RefError(f"fatal: not a valid branch point: '{rev}'") from None
+        raise RefError(f"not a valid branch point: '{rev}'{missing_object(rev, target_sha)}") from None
 
     if obj_type != "commit":
-        raise RefError(f"fatal: not a valid branch point: '{rev}'")
+        raise RefError(f"not a valid branch point: '{rev}'")
 
     return target_sha

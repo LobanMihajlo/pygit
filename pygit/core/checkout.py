@@ -12,13 +12,14 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from pygit.core.branch import BranchCreationError, check_new_branch, create_branch
 from pygit.core.commit import parse_commit
-from pygit.core.index import Index, IndexEntry, update_index
+from pygit.core.index import Index, IndexEntry, index_file, update_index
 from pygit.core.refs import (
     BrokenRefError,
     RefError,
     clear_merge_state,
     get_head,
     is_valid_refname,
+    missing_object,
     read_ref,
     resolve_ref,
     set_head_detached,
@@ -26,14 +27,15 @@ from pygit.core.refs import (
 )
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import is_modified, materialize_entry, remove_worktree_path
+from pygit.storage.lockfile import LockFile
 from pygit.storage.objects import ObjectNotFoundError, read_object
 
 
 class CheckoutConflictError(RefError):
-    """Raised when uncommitted or untracked changes collide with target checkout."""
+    """Raised when uncommitted or untracked changes collide with target checkout (git: error, exit 1)."""
 
     def __init__(self, message: str, untracked: Optional[List[str]] = None, dirty: Optional[List[str]] = None):
-        super().__init__(message)
+        super().__init__(message, exit_code=1)
         self.untracked = untracked or []
         self.dirty = dirty or []
 
@@ -77,34 +79,36 @@ class CheckoutPlan:
         """
         git's error text for every refusal category that applies, or None.
         command is "checkout" or "merge" (a merge updates the worktree with these rules too).
+        Each block is one "error: ..." of git; the first block's prefix is added when the
+        error is reported (PygitError.report), so the text starts without it.
         """
         before = "switch branches" if command == "checkout" else command
         blocks = []
         if self.local_changes:
             blocks.append(
-                f"error: Your local changes to the following files would be overwritten by {command}:\n"
+                f"Your local changes to the following files would be overwritten by {command}:\n"
                 + "".join(f"\t{p}\n" for p in self.local_changes)
                 + f"Please commit your changes or stash them before you {before}.\n"
             )
         if self.untracked_dirs:
             blocks.append(
-                "error: Updating the following directories would lose untracked files in them:\n"
+                "Updating the following directories would lose untracked files in them:\n"
                 + "".join(f"\t{p}\n" for p in self.untracked_dirs)
                 + "\n"
             )
         if self.untracked:
             blocks.append(
-                f"error: The following untracked working tree files would be overwritten by {command}:\n"
+                f"The following untracked working tree files would be overwritten by {command}:\n"
                 + "".join(f"\t{p}\n" for p in self.untracked)
                 + f"Please move or remove them before you {before}.\n"
             )
         if self.untracked_removed:
             blocks.append(
-                f"error: The following untracked working tree files would be removed by {command}:\n"
+                f"The following untracked working tree files would be removed by {command}:\n"
                 + "".join(f"\t{p}\n" for p in self.untracked_removed)
                 + f"Please move or remove them before you {before}.\n"
             )
-        return "".join(blocks) + "Aborting" if blocks else None
+        return "error: ".join(blocks) + "Aborting" if blocks else None
 
 
 def _changed_on_disk(repo_root: Path, path: str, entry: Optional[IndexEntry], index_mtime_ns: Optional[int]) -> bool:
@@ -301,7 +305,7 @@ def _checkout_under_index_lock(
         if unmerged:
             needs_merge = "".join(f"{p}: needs merge\n" for p in unmerged)
             raise CheckoutConflictError(
-                f"error: you need to resolve your current index first\n{needs_merge}".rstrip("\n")
+                f"you need to resolve your current index first\n{needs_merge}".rstrip("\n")
             )
 
     plan = plan_checkout(repo_root, index, head_tree, target_tree, force)
@@ -322,6 +326,23 @@ def _checkout_under_index_lock(
     return counts
 
 
+def _new_branch_at_head(repo_root: Path, name: str, head_sha: str) -> CheckoutResult:
+    """
+    `checkout -b <name>` without a start point, as git does it: the new branch starts at
+    HEAD's commit, so the index and the worktree already match it. Neither is read or
+    changed (an unmerged index stays unmerged, an unreadable one stays as it is); only
+    HEAD's commit has to be one. As on every checkout, the merge in progress is
+    forgotten, under index.lock and before HEAD moves (see _checkout_under_index_lock).
+    """
+    check_new_branch(repo_root, name, force=False)
+    _verify_commit(repo_root, head_sha, "HEAD")
+    with LockFile(index_file(repo_root)):  # nothing is written: leaving removes the lock
+        clear_merge_state(repo_root)
+    create_branch(repo_root, name, start_point=head_sha)
+    set_head_to_branch(repo_root, name)
+    return CheckoutResult(CheckoutStatus.NEW_BRANCH, head_sha, name, files_updated=0, files_removed=0)
+
+
 class NotACommitError(RefError):
     """The target names an object that is missing or not a commit (git: fatal, exit 128)."""
 
@@ -333,11 +354,11 @@ def _verify_commit(repo_root: Path, sha: str, rev: str) -> None:
     try:
         obj_type, _ = read_object(repo_root, sha)
     except ObjectNotFoundError:
-        raise NotACommitError(f"fatal: reference is not a tree: {rev}") from None
+        raise NotACommitError(f"reference is not a tree: {rev}{missing_object(rev, sha)}") from None
     if obj_type == "tree":
-        raise NotACommitError(f"fatal: Cannot switch branch to a non-commit '{rev}'")
+        raise NotACommitError(f"Cannot switch branch to a non-commit '{rev}'")
     if obj_type != "commit":
-        raise NotACommitError(f"fatal: reference is not a tree: {rev}")
+        raise NotACommitError(f"reference is not a tree: {rev}")
 
 
 def checkout(
@@ -364,6 +385,8 @@ def checkout(
     while the index is unmerged, and clear merge state, as git does.
     """
     current_branch, current_commit = get_head(repo_root)
+    if create_branch_flag and start_point is None and current_commit is not None:
+        return _new_branch_at_head(repo_root, target, current_commit)
 
     # 1. Target resolution
     if create_branch_flag:
@@ -376,7 +399,7 @@ def checkout(
         target_commit_sha = resolve_ref(repo_root, rev)
         if not target_commit_sha:
             raise BranchCreationError(
-                f"fatal: '{rev}' is not a commit and a branch '{target}' cannot be created from it"
+                f"'{rev}' is not a commit and a branch '{target}' cannot be created from it"
             )
         target_branch: Optional[str] = target
     else:
@@ -389,7 +412,7 @@ def checkout(
                 pass
         resolved = branch_sha or resolve_ref(repo_root, target)
         if not resolved:
-            raise RefError(f"error: pathspec '{target}' did not match any file(s) known to git")
+            raise RefError(f"pathspec '{target}' did not match any file(s) known to git", exit_code=1)
         target_commit_sha = resolved
         target_branch = target if branch_sha else None
     _verify_commit(repo_root, target_commit_sha, rev)

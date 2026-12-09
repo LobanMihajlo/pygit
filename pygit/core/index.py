@@ -12,6 +12,7 @@ import struct
 from collections.abc import Iterator, Mapping
 from typing import Callable, Dict, List, Optional, Set, Tuple, TypeVar
 
+from pygit.errors import PygitError
 from pygit.storage.lockfile import LockFile
 
 INDEX_SIGNATURE = b"DIRC"
@@ -55,7 +56,7 @@ def is_unsafe_name(name: str) -> bool:
     return name in ("", ".", "..") or "/" in name or name.lower() in (".git", ".pygit")
 
 
-class IndexCorruptError(ValueError):
+class IndexCorruptError(PygitError, ValueError):
     """Raised when the index binary format or checksum is invalid."""
     pass
 
@@ -440,7 +441,16 @@ class Index:
             return cls()
 
         data = index_path.read_bytes()
-        return cls.from_bytes(data)
+        return cls.from_file_bytes(data, index_path)
+
+    @classmethod
+    def from_file_bytes(cls, data: bytes, path: Path) -> "Index":
+        """from_bytes for the content of the index file at path: a corrupt index is
+        reported with the file's path, so the user knows which file is damaged."""
+        try:
+            return cls.from_bytes(data)
+        except IndexCorruptError as e:
+            raise IndexCorruptError(f"{path}: {e}") from e
 
     def write_to(self, repo_dir: Path) -> None:
         """
@@ -510,7 +520,7 @@ def update_index(repo_dir: Path, mutate: Callable[[Index], T]) -> T:
 
     with LockFile(index_file(repo_dir)) as lock:
         raw = lock.read_existing()
-        index = Index() if raw is None else Index.from_bytes(raw)
+        index = Index() if raw is None else Index.from_file_bytes(raw, index_file(repo_dir))
         old = {(e.path, e.stage): replace(e) for e in index.all_entries()}  # copies: mutate may edit
         result = mutate(index)
         if raw is not None:

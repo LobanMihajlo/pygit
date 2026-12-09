@@ -9,16 +9,11 @@ from typing import List, Tuple
 
 from pygit.core.commands.base import BaseCommand, CommandLineError
 from pygit.core.diff import (
-    CannotHashError,
-    DiffArgsError,
-    DiffError,
     format_file_diff,
     parse_diff_args,
     run_diff,
 )
-from pygit.core.refs import RefError
 from pygit.core.worktree import find_repo_root
-from pygit.storage.objects import ObjectError
 
 
 def _add_flags(parser: argparse.ArgumentParser) -> None:
@@ -124,31 +119,17 @@ class DiffCommand(BaseCommand):
     def run(cls, args: argparse.Namespace | DiffOptions) -> int:
         options = cls.parse_options(args)
         repo_root = find_repo_root()
-        try:
-            request = parse_diff_args(repo_root, options.paths, cached=options.cached)
-        except DiffArgsError as e:
-            sys.stderr.write(f"{e}\n")
-            return 128
+        request = parse_diff_args(repo_root, options.paths, cached=options.cached)
         _check_late_options(options, revisions=len(request.trees))
 
         # Patches are written one file at a time, as git does: those before a file that
         # cannot be read stay printed. numstat is computed in full before printing.
         file_diffs = run_diff(repo_root, request)
-        try:
-            if options.numstat:
-                _write("".join(format_file_diff(fd, numstat=True) for fd in file_diffs))
-            else:
-                for fd in file_diffs:
-                    _write(format_file_diff(fd))
-        except CannotHashError as e:
-            sys.stderr.write(f'error: open("{e.path}"): {e.reason}\nfatal: {e}\n')
-            return 128
-        except (DiffError, ObjectError) as e:
-            sys.stderr.write(f"fatal: {e}\n")
-            return 128
-        except RefError as e:  # its messages carry git's "fatal: " already
-            sys.stderr.write(f"{e}\n")
-            return 128
+        if options.numstat:
+            _write("".join(format_file_diff(fd, numstat=True) for fd in file_diffs))
+        else:
+            for fd in file_diffs:
+                _write(format_file_diff(fd))
         return 0
 
 

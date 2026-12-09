@@ -712,3 +712,13 @@ def test_checkout_of_a_corrupt_commit_reports_the_damage(
         assert main(args) == 128
     assert capsys.readouterr().err == f"fatal: {message}\n"
     assert repo_state(repo) == before
+
+
+def test_checkout_new_branch_names_the_missing_commit_of_head(repo_with_commit, removed_object, repo_state, capsys):
+    repo, sha = repo_with_commit
+    before = repo_state(repo)  # git status needs the object: snapshots outside the damage
+    with removed_object(repo, sha):
+        capsys.readouterr()
+        assert main(["checkout", "-b", "n"]) == 128
+        assert capsys.readouterr().err == f"fatal: reference is not a tree: HEAD (object {sha} is missing)\n"
+    assert repo_state(repo) == before

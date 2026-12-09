@@ -10,16 +10,12 @@ from typing import Optional
 
 from pygit.core.commands.base import BaseCommand
 from pygit.core.commit import (
-    CorruptMergeHeadError,
-    EmptyCommitMessageError,
     NothingToCommitError,
     UnmergedConflictsError,
     commit,
 )
-from pygit.core.identity import IdentityError, InvalidDateError
-from pygit.core.refs import BrokenRefError, RefError
+from pygit.core.refs import BrokenRefError
 from pygit.core.worktree import find_repo_root
-from pygit.storage.lockfile import LockError, LockExistsError
 
 
 @dataclass(frozen=True)
@@ -92,9 +88,6 @@ class CommitCommand(BaseCommand):
                 "fatal: Exiting because of an unresolved conflict.\n"
             )
             return 128
-        except EmptyCommitMessageError as e:
-            sys.stderr.write(f"error: {e}\n")
-            return 1
         except NothingToCommitError as e:
             if e.is_unborn:
                 sys.stdout.write(
@@ -108,20 +101,11 @@ class CommitCommand(BaseCommand):
                     "nothing to commit, working tree clean\n"
                 )
             return 1
-        except (IdentityError, InvalidDateError, CorruptMergeHeadError) as e:
-            sys.stderr.write(f"fatal: {e}\n")
-            return 128
         except BrokenRefError as e:  # git's wording; the broken ref is left as it is
             sys.stderr.write(
                 f"fatal: cannot lock ref 'HEAD': unable to resolve reference '{e.refname}': reference broken\n"
             )
             return 128
-        except LockExistsError as e:  # index.lock or the branch's lock is taken: fatal in git
-            sys.stderr.write(f"fatal: {e}\n")
-            return 128
-        except (RefError, LockError) as e:
-            sys.stderr.write(f"fatal: Failed to update ref: {e}\n")
-            return 1
 
         # Summary
         first_line = result.message.strip().split("\n")[0]

@@ -11,40 +11,42 @@ from pygit.core.identity import TZ_OFFSET, resolve_identity, resolve_timestamp
 from pygit.core.index import Index, index_file
 from pygit.core.refs import clear_merge_state, get_head, update_head
 from pygit.core.tree import build_tree_from_index
+from pygit.errors import PygitError
 from pygit.storage.lockfile import LockFile
 from pygit.storage.objects import ObjectError, read_object, write_object
 
 
-class CommitCorruptError(Exception):
+class CommitCorruptError(PygitError):
     """Raised when a commit object payload cannot be parsed or is malformed."""
     pass
 
 
-class UnmergedConflictsError(Exception):
+class UnmergedConflictsError(PygitError):
     """Raised when committing is blocked by unresolved index conflict stages."""
     def __init__(self, unmerged_files: List[str]):
         super().__init__(f"Committing is not possible because you have unmerged files: {', '.join(unmerged_files)}")
         self.unmerged_files = unmerged_files
 
 
-class NothingToCommitError(Exception):
+class NothingToCommitError(PygitError):
     """Raised when the working tree and index are clean and there is nothing to commit."""
+    exit_code = 1
     def __init__(self, branch_display: str, is_unborn: bool):
         super().__init__(f"nothing to commit on {branch_display}")
         self.branch_display = branch_display
         self.is_unborn = is_unborn
 
 
-class CorruptMergeHeadError(Exception):
+class CorruptMergeHeadError(PygitError):
     """MERGE_HEAD does not name a commit, so the merge cannot be recorded (git's wording)."""
 
     def __init__(self, content: str):
         super().__init__(f"Corrupt MERGE_HEAD file ({content})")
 
 
-class EmptyCommitMessageError(Exception):
+class EmptyCommitMessageError(PygitError):
     """Raised when no commit message was specified and no merge message exists."""
-    pass
+    exit_code = 1
 
 
 @dataclass(frozen=True)
@@ -274,7 +276,7 @@ def commit(
         resolve_identity(repo_path, author)
     with LockFile(index_file(repo_path)) as lock:
         raw = lock.read_existing()
-        index = Index() if raw is None else Index.from_bytes(raw)
+        index = Index() if raw is None else Index.from_file_bytes(raw, index_file(repo_path))
         return _commit_under_index_lock(repo_path, index, message, author, date)
 
 
@@ -309,16 +311,18 @@ def _commit_under_index_lock(
     # 4. Build root tree from index
     root_tree_sha = build_tree_from_index(repo_path, index)
 
-    # 5. Check 'nothing to commit'
+    # 5. Check 'nothing to commit'. A parent whose commit or root tree cannot be read is
+    # a damaged history, not one to build on (git: "could not parse HEAD", "bad tree
+    # object HEAD"; fatal): its ObjectError propagates.
     if parent_sha is None:
         if len(index.entries) == 0:
             raise NothingToCommitError(branch_display=branch_display, is_unborn=True)
     else:
-        if not is_merge:
-            _, parent_payload = read_object(repo_path, parent_sha)
-            parent_commit = parse_commit(parent_payload)
-            if root_tree_sha == parent_commit.tree_sha:
-                raise NothingToCommitError(branch_display=branch_display, is_unborn=False)
+        _, parent_payload = read_object(repo_path, parent_sha)
+        parent_commit = parse_commit(parent_payload)
+        read_object(repo_path, parent_commit.tree_sha)
+        if not is_merge and root_tree_sha == parent_commit.tree_sha:
+            raise NothingToCommitError(branch_display=branch_display, is_unborn=False)
 
     # 6. Assemble parent list (2 parents if merge)
     parents = [parent_sha] if parent_sha else []

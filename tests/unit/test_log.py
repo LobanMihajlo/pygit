@@ -376,3 +376,16 @@ def test_traverse_commits_raises_on_an_unreadable_parent_before_showing_its_chil
 
     assert (exc.value.parent, exc.value.child) == (root, middle)
     assert shown == [tip]  # middle is not shown: its parents are read first, as in git
+
+
+def test_log_on_a_broken_branch_names_its_ref(repo_with_commit: tuple[Path, str], capsys):
+    repo, sha = repo_with_commit
+    ref = repo / ".pygit" / "refs" / "heads" / "main"
+    ref.write_text("garbage\n")
+    try:
+        capsys.readouterr()
+        assert main(["log"]) == 128
+        assert capsys.readouterr().err == (
+            "fatal: your current branch appears to be broken (refs/heads/main holds no commit id)\n")
+    finally:
+        ref.write_text(f"{sha}\n")

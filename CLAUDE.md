@@ -49,6 +49,10 @@ reads it via `git --git-dir=.pygit`.
   - reading history from storage: `load_commit_graph` / `traverse_commits` (`core/log.py`);
     `algo/graph.py` only works on the in-memory graph.
 - Raise specific errors; don't swallow exceptions into default values or silent empty output.
+  Every error the user sees is a `pygit.errors.PygitError`: it carries git's exit code (128
+  fatal by default, 1 for a refused operation) and its message has no `fatal:`/`error:`
+  prefix (`report()` adds it). `cli.main` is the one handler; a command catches an error
+  only to print something of its own (commit's "nothing to commit" status, log's texts).
 
 ## Commands
 

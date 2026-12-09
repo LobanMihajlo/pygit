@@ -289,6 +289,26 @@ def corrupt_object():
 
 
 @pytest.fixture
+def removed_object():
+    """A context manager that deletes an object's file, then puts it back, so the
+    repository passes the fsck at teardown."""
+    from contextlib import contextmanager
+    from pygit.storage.objects import get_object_path
+
+    @contextmanager
+    def _remove(repo: Path, sha: str):
+        path = get_object_path(repo, sha)
+        saved = path.read_bytes()
+        path.unlink()
+        try:
+            yield
+        finally:
+            path.write_bytes(saved)
+
+    return _remove
+
+
+@pytest.fixture
 def repo_state(git_listing: GitListing):
     """
     A snapshot function: every file under .pygit except objects/ (HEAD, refs, index,

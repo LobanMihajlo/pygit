@@ -10,6 +10,7 @@ import re
 from typing import Tuple
 import zlib
 
+from pygit.errors import PygitError
 from pygit.storage.fs import atomic_write
 
 VALID_OBJECT_TYPES = {"blob", "tree", "commit"}  # git's tag objects are out of scope
@@ -18,8 +19,8 @@ _HEADER = re.compile(rb"(blob|tree|commit) ([0-9]+)")
 OBJECT_TMP_PREFIX = "tmp_obj_"  # temporary files of object writes; gc removes stale ones
 
 
-class ObjectError(Exception):
-    """Base exception for object storage operations."""
+class ObjectError(PygitError):
+    """Base exception for object storage operations: the repository cannot be read, fatal."""
     pass
 
 
