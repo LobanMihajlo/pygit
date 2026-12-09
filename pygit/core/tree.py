@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Tuple
 
+from pygit import names
 from pygit.core.index import Index, is_unsafe_name
 from pygit.errors import PygitError
 from pygit.storage.objects import ObjectError, get_object_path, read_object, write_object
@@ -28,7 +29,7 @@ class TreeEntry:
         Directories are compared as if their name ends with '/' (DD Section 3.4).
         """
         suffix = "/" if self.is_dir else ""
-        return (self.name + suffix).encode("utf-8")
+        return names.to_bytes(self.name + suffix)
 
     def to_bytes(self) -> bytes:
         """
@@ -37,7 +38,7 @@ class TreeEntry:
         """
         mode_str = f"{self.mode:o}"
         raw_sha = bytes.fromhex(self.sha1)
-        return f"{mode_str} {self.name}\x00".encode("utf-8") + raw_sha
+        return f"{mode_str} ".encode("ascii") + names.to_bytes(self.name) + b"\x00" + raw_sha
 
 
 def serialize_tree(entries: List[TreeEntry]) -> bytes:
@@ -77,10 +78,7 @@ def parse_tree(data: bytes) -> List[TreeEntry]:
         null_idx = data.find(b"\x00", space_idx)
         if null_idx == -1:
             raise TreeCorruptError(f"Corrupt tree payload: missing null byte at offset {space_idx}")
-        try:
-            name = data[space_idx + 1 : null_idx].decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise TreeCorruptError(f"Corrupt tree payload: entry name is not UTF-8 at offset {space_idx + 1}") from exc
+        name = names.from_bytes(data[space_idx + 1 : null_idx])  # any bytes, as in git (DD 3.4)
         if is_unsafe_name(name):
             raise TreeCorruptError(f"Corrupt tree: unsafe entry name {name!r}")
 

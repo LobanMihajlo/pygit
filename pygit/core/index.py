@@ -12,6 +12,7 @@ import struct
 from collections.abc import Iterator, Mapping
 from typing import Callable, Dict, List, Optional, Set, Tuple, TypeVar
 
+from pygit import names
 from pygit.errors import PygitError
 from pygit.storage.lockfile import LockFile
 
@@ -85,7 +86,7 @@ class IndexEntry:
     @classmethod
     def from_stat(cls, path: str, sha1: str, stat_res: os.stat_result, stage: int = 0) -> "IndexEntry":
         """Construct an entry from os.stat information and computed blob SHA-1."""
-        path_len = min(len(path.encode("utf-8")), FLAG_NAME_MASK)
+        path_len = min(len(names.to_bytes(path)), FLAG_NAME_MASK)
         flags = ((stage & 0x3) << 12) | path_len
         mode = git_mode_from_stat(stat_res.st_mode)
 
@@ -108,7 +109,7 @@ class IndexEntry:
     @classmethod
     def for_conflict(cls, path: str, sha1: str, mode: int = 0o100644, stage: int = 1) -> "IndexEntry":
         """Construct a minimal index entry for conflict recording (stages 1, 2, 3)."""
-        path_len = min(len(path.encode("utf-8")), FLAG_NAME_MASK)
+        path_len = min(len(names.to_bytes(path)), FLAG_NAME_MASK)
         flags = ((stage & 0x3) << 12) | path_len
         return cls(
             ctime_s=0,
@@ -282,7 +283,7 @@ class Index:
 
     def all_entries(self) -> List[IndexEntry]:
         """All entries across all stages, in index order: by path bytes, then stage."""
-        return sorted(self._entries.values(), key=lambda e: (e.path.encode("utf-8"), e.stage))
+        return sorted(self._entries.values(), key=lambda e: (names.to_bytes(e.path), e.stage))
 
     def to_bytes(self) -> bytes:
         """
@@ -313,7 +314,7 @@ class Index:
             )
             body.extend(fixed_fields)
 
-            path_bytes = entry.path.encode("utf-8")
+            path_bytes = names.to_bytes(entry.path)
             body.extend(path_bytes)
 
             # Padding: 1 to 8 null bytes such that entry length is a multiple of 8
@@ -385,11 +386,9 @@ class Index:
                 raise IndexCorruptError(f"Index corrupted: missing null-byte delimiter for path at offset {curr}")
 
             path_bytes = data[path_start:null_pos]
-            try:
-                # Strict: "replace" would silently turn the path into a different one.
-                path = path_bytes.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise IndexCorruptError(f"Index entry path at offset {curr} is not valid UTF-8: {path_bytes!r}") from exc
+            # Any bytes, as in git (DD 3.4), read without loss: "replace" or a strict
+            # decode would turn the path into another one or refuse a valid index.
+            path = names.from_bytes(path_bytes)
             if any(is_unsafe_name(part) for part in path.split("/")):
                 raise IndexCorruptError(f"Index entry has an unsafe path {path!r}")
 

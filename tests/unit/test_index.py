@@ -372,7 +372,7 @@ def test_directory_file_rule_also_removes_conflicted_paths():
 def _entry_record(path: str, stage: int = 0) -> bytes:
     """The serialized bytes of exactly one entry (header and trailer stripped)."""
     idx = Index()
-    idx.add(IndexEntry.for_conflict(path, _blob_sha(path.encode()), stage=stage))
+    idx.add(IndexEntry.for_conflict(path, _blob_sha(path.encode("utf-8", "surrogateescape")), stage=stage))
     return idx.to_bytes()[12:-20]
 
 
@@ -401,7 +401,6 @@ def test_from_bytes_accepts_well_formed_conflict_entries():
         ([_entry_record("b.txt"), _entry_record("a.txt")], "out of order or duplicated"),
         ([_entry_record("c.txt", 2), _entry_record("c.txt", 1)], "out of order or duplicated"),
         ([_entry_record("c.txt", 0), _entry_record("c.txt", 2)], "stage 0 together with conflict stages"),
-        ([_entry_record("cafX").replace(b"cafX", b"caf\xe9")], "not valid UTF-8"),
         ([_with_flags(_entry_record("a.txt"), 4)], "name length"),
         ([_with_flags(_entry_record("a.txt"), 0x4000 | 5)], "extended flags"),
         ([_entry_record("../x")], "unsafe path '../x'"),
@@ -412,12 +411,30 @@ def test_from_bytes_accepts_well_formed_conflict_entries():
         ([_entry_record("sub/.Git/hooks")], "unsafe path 'sub/.Git/hooks'"),
     ],
     ids=["duplicate", "unsorted_paths", "unsorted_stages", "stage0_with_stage2",
-         "non_utf8_path", "wrong_name_length", "extended_flag",
+         "wrong_name_length", "extended_flag",
          "dotdot", "dotdot_inside", "absolute", "empty_component", "pygit_dir", "git_dir_any_case"],
 )
 def test_from_bytes_rejects_malformed_entries_with_valid_checksum(records, message):
     with pytest.raises(IndexCorruptError, match=message):
         Index.from_bytes(_index_bytes(*records))
+
+
+def test_a_path_that_is_not_utf8_is_read_and_written_back_unchanged():
+    """git allows any bytes in a path (DD 3.4): the entry is read without loss and
+    written back as the same bytes."""
+    data = _index_bytes(_entry_record("cafX").replace(b"cafX", b"caf\xe9"))
+    index = Index.from_bytes(data)
+    assert [e.path for e in index.all_entries()] == ["caf\udce9"]
+    assert index.to_bytes() == data
+
+
+@pytest.mark.parametrize("path, length", [("abc", 3), ("ünï", 5), ("日本", 6), ("🙂", 4), ("b\udcff", 2)],
+                         ids=["ascii", "two_byte", "three_byte", "four_byte", "not_utf8"])
+def test_the_name_length_in_the_flags_counts_bytes(path: str, length: int):
+    """git reads an entry's name by the length in its flags, in bytes: counted in
+    letters, git would read a shorter name (and pygit's own reader would agree)."""
+    record = _entry_record(path)
+    assert int.from_bytes(record[FLAGS_OFFSET:FLAGS_OFFSET + 2], "big") & 0x0FFF == length
 
 
 def test_checkout_with_an_unsafe_index_path_deletes_nothing_outside(repo: Path, capsys: pytest.CaptureFixture):

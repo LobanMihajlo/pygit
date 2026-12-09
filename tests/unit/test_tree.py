@@ -194,7 +194,6 @@ _SHA20 = b"\x11" * 20
     pytest.param(b"100644 filename_without_any_null_bytes", "missing null byte", id="no_null"),
     pytest.param(b"100644 filename\x00short_sha", "truncated SHA-1", id="short_sha"),
     pytest.param(b"10x644 f\x00" + _SHA20, "bad mode", id="mode_not_octal"),
-    pytest.param(b"100644 caf\xe9\x00" + _SHA20, "entry name is not UTF-8", id="name_not_utf8"),
     pytest.param(b"40000 ..\x00" + _SHA20, "unsafe entry name '..'", id="dotdot"),
     pytest.param(b"40000 .\x00" + _SHA20, "unsafe entry name '.'", id="dot"),
     pytest.param(b"100644 \x00" + _SHA20, "unsafe entry name ''", id="empty_name"),
@@ -205,6 +204,14 @@ _SHA20 = b"\x11" * 20
 def test_parse_tree_refuses_a_corrupt_or_unsafe_tree(payload: bytes, error: str):
     with pytest.raises(TreeCorruptError, match=re.escape(error)):
         parse_tree(payload)
+
+
+def test_parse_tree_reads_a_name_that_is_not_utf8_without_loss():
+    """git allows any bytes in a name (DD 3.4): parsed, then written back unchanged."""
+    payload = b"100644 caf\xe9\x00" + _SHA20
+    entries = parse_tree(payload)
+    assert [e.name for e in entries] == ["caf\udce9"]
+    assert b"".join(e.to_bytes() for e in entries) == payload
 
 
 def _commit_with_dotdot_entry(repo: Path) -> list[Path]:

@@ -8,6 +8,7 @@ and binary file conflict detection.
 from dataclasses import dataclass
 from typing import List, Tuple
 
+from pygit import names
 from pygit.algo.diff import Edit, is_binary, myers_diff, split_lines
 
 
@@ -166,11 +167,11 @@ def _join_close_conflicts(chunks: List[Chunk]) -> List[Chunk]:
 def _conflict_lines(conflict: Conflict, ours_label: str, theirs_label: str) -> List[bytes]:
     """The conflict between git's markers."""
     return [
-        f"<<<<<<< {ours_label}\n".encode("utf-8"),
+        names.to_bytes(f"<<<<<<< {ours_label}\n"),  # a label names a branch: any bytes
         *_ending_in_newline(conflict.ours),
         b"=======\n",
         *_ending_in_newline(conflict.theirs),
-        f">>>>>>> {theirs_label}\n".encode("utf-8"),
+        names.to_bytes(f">>>>>>> {theirs_label}\n"),
     ]
 
 

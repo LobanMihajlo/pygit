@@ -422,9 +422,13 @@ def test_generated_branch_names_go_through_branch_and_checkout_like_git(branch_b
       index from it (exit 0); pygit does not restore paths (DD 1.1) and refuses (1);
     - '@' alone, and a name with '...': git reads them as revisions (HEAD, and A...B,
       the merge base of A and B); revision syntax is refused (DD 1.1);
+    - a name A..B whose sides are empty, @ or the branches main and a: a range, which
+      pygit refuses as revision syntax (128); git's checkout reads no range and takes
+      the name as a path ("did not match", 1);
     - '--' alone: git's path mode with no path (exit 0); pygit has no path mode.
     """
     assume(os.path.normpath(name) != "." and name not in ("@", "--") and "..." not in name)
+    assume(not (".." in name and name != ".." and all(side in ("", "@", "a", "main") for side in name.split("..", 1))))
     with tempfile.TemporaryDirectory() as tmp:
         for scenario in ([["branch", name], ["checkout", name]], [["checkout", "-b", name]]):
             pygit_repo, git_repo = Path(tmp) / "pygit", Path(tmp) / "git"
