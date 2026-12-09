@@ -12,7 +12,7 @@ from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, NotACommi
 from pygit.core.commands.base import BaseCommand, CommandLineError
 from pygit.core.refs import RefError
 from pygit.core.index import IndexCorruptError
-from pygit.core.worktree import find_repo_root
+from pygit.core.worktree import EmptyPathspecError, find_repo_root
 from pygit.storage.lockfile import LockExistsError
 from pygit.storage.objects import ObjectError
 
@@ -49,6 +49,8 @@ def checkout_options(args: argparse.Namespace) -> CheckoutOptions:
                 f"fatal: Cannot update paths and switch to branch '{args.target}' at the same time.", 128
             )
         return CreateAndSwitch(args.target, extra[0] if extra else None, force=bool(args.force))
+    if args.target == "":  # not a revision, so git reads it as a path, and refuses it
+        raise CommandLineError(str(EmptyPathspecError()), 128)
     if extra:
         raise CommandLineError(
             "error: pygit checkout does not restore paths: " + " ".join(f"'{p}'" for p in extra), 1

@@ -33,7 +33,7 @@ class AddCommand(BaseCommand):
     def register_arguments(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             "paths",
-            nargs="+",
+            nargs="*",
             help="Files or directories to stage",
         )
 
@@ -47,6 +47,9 @@ class AddCommand(BaseCommand):
     def run(cls, args: argparse.Namespace | AddOptions) -> int:
         options = cls.parse_options(args)
         repo_root = find_repo_root()
+        if not options.paths:  # git: not an error, but nothing is staged
+            sys.stderr.write("Nothing specified, nothing added.\nhint: Maybe you wanted to say 'pygit add .'?\n")
+            return 0
         try:
             add_paths(repo_root, options.paths)
         except LockExistsError as e:  # index.lock is taken: fatal in git

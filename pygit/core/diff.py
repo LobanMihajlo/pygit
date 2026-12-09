@@ -317,7 +317,8 @@ def parse_diff_args(
             n += 1
         revs, paths = args[:n], args[n:]
         for path in paths:
-            if not os.path.lexists(cwd / path):  # lexists: a dangling symlink is a path
+            # lexists: a dangling symlink is a path. '' would name cwd itself, so it is no path.
+            if path == "" or not os.path.lexists(cwd / path):
                 raise DiffArgsError(
                     f"fatal: ambiguous argument '{path}': not a revision or a path in the "
                     "working tree (use '--' to separate them)"

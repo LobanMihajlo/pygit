@@ -219,3 +219,25 @@ def test_log_on_a_branch_without_a_commit_fails_like_git(repo: Path, capsys: pyt
 
     assert (code, capsys.readouterr().out) == (git.returncode, git.stdout)
     assert code == 128
+
+
+@pytest.mark.parametrize("head", [
+    pytest.param("branch", id="on_a_branch_not_named_main"),
+    pytest.param("detached", id="detached_head"),
+])
+def test_log_without_a_revision_starts_at_head_like_git(repo_with_commit: tuple[Path, str], capsys, head: str):
+    """main is not where log starts: HEAD is. A second commit on another branch tells
+    them apart."""
+    repo, _ = repo_with_commit
+    assert main(["checkout", "-b", "topic"]) == 0
+    (repo / "t.txt").write_text("t\n")
+    assert main(["add", "t.txt"]) == 0
+    assert main(["commit", "-m", "on topic", "--author", "A <a@example.com>", "--date", "1700000100 +0000"]) == 0
+    if head == "detached":
+        assert main(["checkout", (repo / ".pygit" / "refs" / "heads" / "topic").read_text().strip()]) == 0
+    capsys.readouterr()
+
+    assert main(["log"]) == 0
+
+    git = subprocess.run(["git", "--git-dir=.pygit", "log"], cwd=repo, capture_output=True, text=True)
+    assert (git.returncode, capsys.readouterr().out) == (0, git.stdout)

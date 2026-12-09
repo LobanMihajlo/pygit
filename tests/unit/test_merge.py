@@ -12,7 +12,7 @@ from pygit.algo.merge import merge3
 from pygit.cli import main
 from pygit.core.checkout import checkout
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.commands.merge import AbortMerge, MergeCommand, MergeTarget
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index
@@ -82,7 +82,7 @@ def _commit_all(repo: Path, message: str, date: str = "1700000000 +0000") -> str
     if files:
         AddCommand.run(argparse.Namespace(paths=files))
     ret = CommitCommand.run(
-        argparse.Namespace(
+        CommitOptions(
             message=message,
             author="Tester <tester@example.com>",
             date=date,

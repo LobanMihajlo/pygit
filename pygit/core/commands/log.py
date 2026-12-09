@@ -37,7 +37,7 @@ class LogOptions:
     @classmethod
     def from_namespace(cls, args: argparse.Namespace) -> "LogOptions":
         return cls(
-            revision=getattr(args, "revision", "HEAD") or "HEAD",
+            revision="HEAD" if getattr(args, "revision", None) is None else args.revision,
             oneline=bool(getattr(args, "oneline", False)),
             max_count=_max_count(getattr(args, "max_count", None)),
             first_parent=bool(getattr(args, "first_parent", False)),
@@ -54,7 +54,7 @@ class LogCommand(BaseCommand):
         parser.add_argument(
             "revision",
             nargs="?",
-            default="HEAD",
+            default=None,
             help="Starting revision or branch (default: HEAD)",
         )
         parser.add_argument(

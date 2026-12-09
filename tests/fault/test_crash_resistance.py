@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.commands.init import InitCommand
 from pygit.core.index import Index
 from pygit.core.refs import get_head
@@ -56,7 +56,7 @@ def test_crash_before_ref_lock_replace_leaves_stale_lock(tmp_path: Path, monkeyp
     # Initial commit
     AddCommand.run(argparse.Namespace(paths=["."]))
     CommitCommand.run(
-        argparse.Namespace(
+        CommitOptions(
             message="Initial commit",
             author="Author <author@example.com>",
             date="1700000000 +0000",
@@ -146,7 +146,7 @@ def test_crash_after_ref_lock_replace_commits_atomically(tmp_path: Path, monkeyp
     (repo / "data.txt").write_text("first\n")
     AddCommand.run(argparse.Namespace(paths=["."]))
     CommitCommand.run(
-        argparse.Namespace(
+        CommitOptions(
             message="Commit 1",
             author="Author <author@example.com>",
             date="1700000000 +0000",
@@ -208,7 +208,7 @@ def test_crash_during_object_write_leaves_orphan_tmp(tmp_path: Path, monkeypatch
     (repo / "doc.txt").write_text("initial\n")
     AddCommand.run(argparse.Namespace(paths=["."]))
     CommitCommand.run(
-        argparse.Namespace(
+        CommitOptions(
             message="Init",
             author="Author <author@example.com>",
             date="1700000000 +0000",

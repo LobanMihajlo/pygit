@@ -11,7 +11,7 @@ import pytest
 
 from pygit.core.checkout import checkout
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.refs import get_head
 
 
@@ -26,7 +26,7 @@ def _commit_pygit(repo: Path, message: str) -> str:
             files.append(rel)
     if files:
         AddCommand.run(argparse.Namespace(paths=files))
-    CommitCommand.run(argparse.Namespace(message=message, author=None, date=None))
+    CommitCommand.run(CommitOptions(message=message, author=None, date=None))
     _, sha = get_head(repo)
     assert sha is not None
     return sha

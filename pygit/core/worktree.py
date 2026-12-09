@@ -29,13 +29,26 @@ class OutsideRepositoryError(WorktreeError):
         super().__init__(f"fatal: {user_path}: '{user_path}' is outside repository at '{repo_root}'")
 
 
+class EmptyPathspecError(WorktreeError):
+    """An empty string given as a path (git's wording). It names no file: read as the
+    current directory, `pygit add "$FILES"` with FILES empty would stage everything."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "fatal: empty string is not a valid pathspec. please use . instead if you meant to match all paths"
+        )
+
+
 def to_repo_path(repo_root: Path, user_path: str, cwd: Optional[Path] = None) -> str:
     """
     The repository-relative POSIX path ('' for the root itself) that a path given by
     the user names. A relative path is taken from the current directory, as git does.
     Lexical (os.path.normpath): '..' is resolved and symlinks are not followed, so a
-    symlink inside the repository is a path inside it.
+    symlink inside the repository is a path inside it. An empty user_path is refused
+    (EmptyPathspecError): the root is named '.', never ''.
     """
+    if user_path == "":
+        raise EmptyPathspecError()
     base = Path(os.path.abspath(cwd or Path.cwd()))
     abs_path = Path(os.path.normpath(base / user_path))  # an absolute user_path replaces base
     try:

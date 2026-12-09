@@ -17,13 +17,13 @@ from pygit.algo.diff import (
 )
 from pygit.cli import main
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.commit import CommitCommand, CommitOptions
 
 
 def _commit(repo: Path, message: str) -> str:
     """Helper to commit staged files."""
     CommitCommand.run(
-        argparse.Namespace(
+        CommitOptions(
             message=message,
             author="Compat Tester <tester@compat.com>",
             date=None,
@@ -495,6 +495,15 @@ ARG_FORMS = [
     pytest.param("sub", ["."], id="subdir-dot"),
     pytest.param("sub", ["../a.txt"], id="subdir-parent_path"),
     pytest.param("sub", ["--numstat", "HEAD", "--", "."], id="subdir-numstat"),
+    # git reads an option anywhere before '--', but not after a path; after '--' every
+    # word is a path
+    pytest.param(".", ["HEAD", "--numstat"], id="option_after_a_revision"),
+    pytest.param(".", ["{c1}", "--cached", "--numstat"], id="two_options_after_a_revision"),
+    pytest.param(".", ["HEAD", "--staged"], id="alias_after_a_revision"),
+    pytest.param(".", ["HEAD", "--bogus"], id="unknown_option_after_a_revision"),
+    pytest.param(".", ["a.txt", "--numstat"], id="option_after_a_path"),
+    pytest.param(".", ["HEAD", "a.txt", "--bogus"], id="unknown_option_after_a_path"),
+    pytest.param(".", ["HEAD", "--", "--numstat"], id="option_name_as_a_path_after_dashdash"),
 ]
 
 

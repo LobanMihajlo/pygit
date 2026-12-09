@@ -21,7 +21,7 @@ from pygit.algo.diff import (
     split_lines,
 )
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.diff import FileDiff, Modified, UnreadableBlobError, diff_unstaged, format_file_diff
 from pygit.core.index import Index
 from pygit.storage.objects import write_object
@@ -389,7 +389,7 @@ def test_no_newline_at_end_of_file():
 def _commit(repo: Path, message: str) -> str:
     """Helper to commit staged changes with test author."""
     CommitCommand.run(
-        argparse.Namespace(
+        CommitOptions(
             message=message,
             author="Tester <tester@example.com>",
             date=None,

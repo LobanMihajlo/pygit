@@ -4,6 +4,8 @@ Validates end-to-end command invocations through main(argv) for diff, checkout, 
 """
 
 from pathlib import Path
+import time
+
 import pytest
 
 from pygit.cli import build_parser, main
@@ -12,10 +14,13 @@ from pygit.core.commands.base import CommandLineError
 from pygit.core.commands.branch import CreateBranch, DeleteBranches, ListBranches, branch_options
 from pygit.core.commands.checkout import CreateAndSwitch, SwitchTo, checkout_options
 from pygit.core.commands.commit import CommitCommand, CommitOptions
+from pygit.core.commands.diff import DiffOptions
 from pygit.core.commands.init import InitCommand, InitOptions
 from pygit.core.commands.log import LogCommand, LogOptions
 from pygit.core.commands.merge import AbortMerge, MergeTarget, merge_options
+from pygit.core.commit import parse_commit
 from pygit.core.refs import get_head
+from pygit.storage.objects import read_object
 
 
 def test_no_command_prints_the_usage_with_exit_1(capsys: pytest.CaptureFixture):
@@ -354,3 +359,54 @@ def test_command_outside_a_repository_fails_with_exit_128(
 
     assert (main(argv), capsys.readouterr().err) == (
         128, "fatal: not a pygit repository (or any of the parent directories): .pygit\n")
+
+
+@pytest.mark.parametrize(("argv", "message"), [
+    pytest.param(["commit"], None, id="none"),
+    pytest.param(["commit", "-m", "a"], "a", id="one"),
+    pytest.param(["commit", "-m", "a", "--message", "b", "-m", "c"], "a\n\nb\n\nc", id="repeated_as_paragraphs"),
+    pytest.param(["commit", "-m", ""], "", id="empty_is_given"),
+])
+def test_commit_message_options(argv: list, message):
+    assert CommitOptions.from_namespace(build_parser().parse_args(argv)).message == message
+
+
+@pytest.mark.parametrize(("argv", "expected"), [
+    pytest.param(["diff"], DiffOptions(), id="none"),
+    pytest.param(["diff", "--staged", "HEAD"], DiffOptions(cached=True, paths=["HEAD"]), id="before"),
+    pytest.param(["diff", "HEAD", "--numstat"],
+                 DiffOptions(numstat=True, paths=["HEAD"], late_options=((1, "--numstat"),)), id="after_a_revision"),
+    pytest.param(["diff", "HEAD", "--cached", "a.txt"],
+                 DiffOptions(cached=True, paths=["HEAD", "a.txt"], late_options=((1, "--cached"),)), id="between"),
+    pytest.param(["diff", "HEAD", "--", "--numstat", "-"], DiffOptions(paths=["HEAD", "--", "--numstat", "-"]),
+                 id="after_dashdash_every_word_is_a_path"),
+    pytest.param(["diff", "HEAD", "--bogus"], DiffOptions(paths=["HEAD"], late_options=((1, "--bogus"),)),
+                 id="unknown_is_kept_for_the_check"),
+])
+def test_diff_options_anywhere_before_dashdash(argv: list, expected: DiffOptions):
+    assert DiffOptions.from_namespace(build_parser().parse_args(argv)) == expected
+
+
+def test_add_without_a_path_stages_nothing_like_git(repo_with_commit, repo_state, capsys: pytest.CaptureFixture):
+    repo, _ = repo_with_commit
+    (repo / "new.txt").write_text("new\n")
+    before = repo_state(repo)
+    capsys.readouterr()
+
+    assert main(["add"]) == 0
+
+    assert capsys.readouterr().err == "Nothing specified, nothing added.\nhint: Maybe you wanted to say 'pygit add .'?\n"
+    assert repo_state(repo) == before
+
+
+def test_commit_without_a_date_is_dated_now(repo: Path):
+    """The default of --date is the clock, for the author and the committer."""
+    (repo / "f.txt").write_text("f\n")
+    assert main(["add", "f.txt"]) == 0
+    before = int(time.time())
+    assert main(["commit", "-m", "x", "--author", "A <a@example.com>"]) == 0
+    after = int(time.time())
+
+    commit = parse_commit(read_object(repo, get_head(repo)[1])[1])
+    assert before <= commit.author_time <= after
+    assert commit.committer_time == commit.author_time

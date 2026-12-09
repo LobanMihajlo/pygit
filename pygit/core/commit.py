@@ -266,6 +266,12 @@ def commit(
     removes it. Moving HEAD stays the single commit point (DD Section 2.4).
     """
     repo_path = Path(repo_root)
+    # Like git, a malformed --date or --author is refused first, as a bad option: before
+    # the index is read, so "nothing to commit" never hides it.
+    if date is not None:
+        resolve_timestamp(date)
+    if author is not None:
+        resolve_identity(repo_path, author)
     with LockFile(index_file(repo_path)) as lock:
         raw = lock.read_existing()
         index = Index() if raw is None else Index.from_bytes(raw)

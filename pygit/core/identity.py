@@ -48,7 +48,7 @@ def resolve_identity(
     inline comments and case-insensitive section names are not supported. A config file
     that exists but cannot be read or parsed is an error, not "no identity".
     """
-    if author_override:
+    if author_override is not None:  # '' is given, and invalid; only None means not given
         match = _AUTHOR.fullmatch(author_override)
         if match and match.group(1).strip() and match.group(2).strip():
             return _checked(match.group(1).strip(), match.group(2).strip())
@@ -105,7 +105,7 @@ def resolve_timestamp(date_override: Optional[str] = None) -> Tuple[int, str]:
     1. date_override: "1700000000 +0000", or "1700000000" with the local offset of that moment.
     2. Otherwise the system clock and the current local offset.
     """
-    if not date_override:
+    if date_override is None:  # '' is given, and invalid; only None means not given
         epoch = int(time.time())
         return epoch, _local_offset(epoch)
     match = _DATE.fullmatch(date_override.strip())

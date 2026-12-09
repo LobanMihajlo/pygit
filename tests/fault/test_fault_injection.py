@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pytest
 
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.commands.init import InitCommand
 from pygit.core.index import Index
 from pygit.core.refs import RefError, get_head
@@ -213,7 +213,7 @@ def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.M
     (template_dir / "nested" / "inner.txt").write_text("initial inner\n")
     AddCommand.run(argparse.Namespace(paths=["."]))
     CommitCommand.run(
-        argparse.Namespace(
+        CommitOptions(
             message="Initial commit",
             author="Author <author@example.com>",
             date="1700000000 +0000",
@@ -237,7 +237,7 @@ def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.M
 
     with SyscallFaultInjector(trace_dir) as tracer:
         res = CommitCommand.run(
-            argparse.Namespace(
+            CommitOptions(
                 message="Second commit",
                 author="Author <author@example.com>",
                 date="1700000001 +0000",
@@ -266,7 +266,7 @@ def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.M
         with injector:
             try:
                 rc = CommitCommand.run(
-                    argparse.Namespace(
+                    CommitOptions(
                         message="Second commit",
                         author="Author <author@example.com>",
                         date="1700000001 +0000",
@@ -469,7 +469,7 @@ def test_read_fault_injection_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     AddCommand.run(argparse.Namespace(paths=["."]))
     CommitCommand.run(
-        argparse.Namespace(
+        CommitOptions(
             message="Commit",
             author="User <user@example.com>",
             date="1700000000 +0000",

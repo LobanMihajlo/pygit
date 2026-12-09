@@ -16,7 +16,7 @@ from typing import Callable
 import pytest
 
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.commands.init import InitCommand
 from pygit.core.index import Index
 from pygit.core.refs import get_head
@@ -185,7 +185,7 @@ def repo_with_commit(repo: Path) -> tuple[Path, str]:
     (repo / "file1.txt").write_text("initial version\n", encoding="utf-8")
     AddCommand.run(argparse.Namespace(paths=["."]))
     CommitCommand.run(
-        argparse.Namespace(
+        CommitOptions(
             message="Initial commit",
             author="Author <author@example.com>",
             date="1700000000 +0000",
@@ -254,7 +254,7 @@ def two_branches(repo_with_commit: tuple[Path, str]) -> Path:
     (repo / "feat.txt").write_text("only on feat\n", encoding="utf-8")
     AddCommand.run(argparse.Namespace(paths=["."]))
     CommitCommand.run(
-        argparse.Namespace(message="feat", author="Author <author@example.com>", date="1700000100 +0000")
+        CommitOptions(message="feat", author="Author <author@example.com>", date="1700000100 +0000")
     )
     checkout(repo, "main")
     (repo / "new.txt").write_text("new\n", encoding="utf-8")

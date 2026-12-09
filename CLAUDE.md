@@ -123,6 +123,11 @@ reads it via `git --git-dir=.pygit`.
 - A merge that refuses touches nothing. When git's merge strategy refuses (exit 2), git then
   restores its pre-merge state with a hard reset plus auto-stash, which can rewrite the worktree
   (even delete untracked files); the differential test compares pygit with the pre-merge state.
+- `commit --author` takes only `Name <email>` (DD 3.4) and refuses anything else (128),
+  `''` included. git, once the repository has commits, reads another value as a pattern
+  and takes the author of the first matching commit (`''` matches any); pygit never guesses
+  the author. The first commit, where git refuses too, is compared with git in
+  `tests/compat/test_compat_cli.py`.
 
 ## Known limitations (accepted; remove an entry if it is ever addressed)
 

@@ -26,6 +26,7 @@ def test_author_flag_gives_name_and_email(repo: Path, flag: str, expected: tuple
     pytest.param("   <a@x>", id="blank_name"),
     pytest.param("A < >", id="blank_email"),
     pytest.param("A <a@x> trailing", id="text_after_email"),
+    pytest.param("", id="empty_is_given_not_absent"),
 ])
 def test_author_flag_in_another_form_is_refused(repo: Path, flag: str):
     with pytest.raises(IdentityError, match=f"^Invalid author format '{re.escape(flag)}'. Expected 'Name <email>'$"):
@@ -158,6 +159,7 @@ def test_date_flag_gives_epoch_and_offset(date: str, expected: tuple[int, str]):
     pytest.param("1_700_000_000 +0000", id="underscores_in_epoch"),
     pytest.param("١٧٠٠٠٠٠٠٠٠ +0000", id="non_ascii_digits_in_epoch"),
     pytest.param("1700000000 +٠٢٠٠", id="non_ascii_digits_in_offset"),  # git fsck: bad time zone
+    pytest.param("", id="empty_is_given_not_absent"),
 ])
 def test_date_flag_in_another_form_is_refused(date: str):
     with pytest.raises(InvalidDateError, match=f"^Invalid date format '{re.escape(date)}'. Expected "):

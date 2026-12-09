@@ -18,7 +18,7 @@ from pygit.core.branch import (
     validate_branch_name,
 )
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.refs import (
     RefError,
     get_head,
@@ -123,7 +123,7 @@ def test_create_branch_overwrite_with_force(repo_with_commit: tuple[Path, str]):
     (repo / "file2.txt").write_text("v2\n")
     AddCommand.run(argparse.Namespace(paths=["."]))
     CommitCommand.run(
-        argparse.Namespace(
+        CommitOptions(
             message="Second commit",
             author="Author <author@example.com>",
             date="1700000001 +0000",
@@ -162,7 +162,7 @@ def test_create_branch_custom_start_point(repo_with_commit: tuple[Path, str]):
     (repo / "file2.txt").write_text("v2\n")
     AddCommand.run(argparse.Namespace(paths=["."]))
     CommitCommand.run(
-        argparse.Namespace(
+        CommitOptions(
             message="Second commit",
             author="Author <author@example.com>",
             date="1700000001 +0000",

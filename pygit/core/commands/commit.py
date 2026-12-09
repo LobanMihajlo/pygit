@@ -31,8 +31,10 @@ class CommitOptions:
 
     @classmethod
     def from_namespace(cls, args: argparse.Namespace) -> "CommitOptions":
+        messages = getattr(args, "message", None)
         return cls(
-            message=getattr(args, "message", None),
+            # git joins repeated -m options as paragraphs, separated by one empty line
+            message=None if messages is None else "\n\n".join(messages),
             author=getattr(args, "author", None),
             date=getattr(args, "date", None),
         )
@@ -47,9 +49,9 @@ class CommitCommand(BaseCommand):
     def register_arguments(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             "-m", "--message",
-            required=False,
+            action="append",
             default=None,
-            help="Commit log message",
+            help="Commit log message; given more than once, each is a paragraph",
         )
         parser.add_argument(
             "--author",

@@ -13,7 +13,7 @@ from pygit.core.branch import create_branch
 import pygit.core.checkout as checkout_module
 from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, checkout
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand
+from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.index import Index
 from pygit.core.refs import RefError, get_head, resolve_ref, write_merge_state
 from pygit.core.worktree import remove_worktree_path
@@ -31,7 +31,7 @@ def _commit(repo: Path, message: str) -> str:
             files.append(rel)
     if files:
         AddCommand.run(argparse.Namespace(paths=files))
-    CommitCommand.run(argparse.Namespace(message=message, author="Tester <test@example.com>", date=None))
+    CommitCommand.run(CommitOptions(message=message, author="Tester <test@example.com>", date=None))
     _, commit_sha = get_head(repo)
     assert commit_sha is not None
     return commit_sha
@@ -200,7 +200,7 @@ def test_checkout_deleted_file_conflict_aborts(repo: Path):
     (repo / "to_delete.txt").unlink()
     # Stage deletion
     AddCommand.run(argparse.Namespace(paths=["to_delete.txt"]))
-    CommitCommand.run(argparse.Namespace(message="c2 delete", author="Tester <test@example.com>", date=None))
+    CommitCommand.run(CommitOptions(message="c2 delete", author="Tester <test@example.com>", date=None))
 
     checkout(repo, "main")
     # Modify to_delete.txt locally
@@ -287,7 +287,7 @@ def test_checkout_cleans_empty_parent_directories(repo: Path):
     checkout(repo, "empty-branch", create_branch_flag=True)
     deep_file.unlink()
     AddCommand.run(argparse.Namespace(paths=["src/deep/nested/mod.py"]))
-    CommitCommand.run(argparse.Namespace(message="remove nested", author="Tester <test@example.com>", date=None))
+    CommitCommand.run(CommitOptions(message="remove nested", author="Tester <test@example.com>", date=None))
 
     checkout(repo, "main")
 
@@ -383,11 +383,11 @@ def test_checkout_restores_symlink(repo: Path):
     (repo / "target.txt").write_text("t\n", encoding="utf-8")
     os.symlink("target.txt", repo / "link")
     AddCommand.run(argparse.Namespace(paths=["target.txt", "link"]))
-    CommitCommand.run(argparse.Namespace(message="with link", author="Tester <test@example.com>", date=None))
+    CommitCommand.run(CommitOptions(message="with link", author="Tester <test@example.com>", date=None))
     checkout(repo, "other", create_branch_flag=True)
     (repo / "link").unlink()
     AddCommand.run(argparse.Namespace(paths=["link"]))
-    CommitCommand.run(argparse.Namespace(message="drop link", author="Tester <test@example.com>", date=None))
+    CommitCommand.run(CommitOptions(message="drop link", author="Tester <test@example.com>", date=None))
 
     checkout(repo, "main")
 

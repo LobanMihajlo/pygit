@@ -6,8 +6,12 @@ Verifies that:
 3. Native 'git fsck --strict' passes with 0 errors on repositories with PyGit commits.
 """
 
+import os
 from pathlib import Path
+import shutil
 import subprocess
+
+import pytest
 
 from pygit.cli import main
 from pygit.core.refs import get_head, resolve_ref
@@ -242,3 +246,30 @@ def test_compat_post_conflict_commit_flow(compat_repo: Path):
     assert not (compat_repo / ".pygit" / "MERGE_HEAD").exists()
     assert not (compat_repo / ".pygit" / "MERGE_MSG").exists()
 
+
+@pytest.mark.parametrize("messages", [
+    pytest.param(["a", "b"], id="two"),
+    pytest.param(["subject", "body line 1\nbody line 2", "trailer: x"], id="three_with_a_multiline_one"),
+])
+def test_repeated_messages_make_the_same_commit_as_git(tmp_path: Path, repo: Path, messages: list[str]):
+    """
+    git joins repeated -m as paragraphs; the commit ids are equal only if the whole
+    message is. (Messages git would clean up, such as an empty -m, come with the
+    message cleanup.)
+    """
+    (repo / "f.txt").write_text("f\n")
+    assert main(["add", "f.txt"]) == 0
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+    date = "1700000500 +0000"
+    args = ["commit", *[w for m in messages for w in ("-m", m)], "--author", "A <a@example.com>", "--date", date]
+
+    assert main(args) == 0
+    git = subprocess.run(
+        ["git", "--git-dir=.pygit", "--work-tree=.", *args], cwd=git_copy, capture_output=True,
+        env={**os.environ, "GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a@example.com",
+             "GIT_COMMITTER_DATE": date},
+    )
+
+    assert git.returncode == 0
+    assert get_head(repo) == get_head(git_copy)  # the same branch and SHA: the same commit
