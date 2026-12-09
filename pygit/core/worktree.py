@@ -93,6 +93,12 @@ def find_repo_root(start_dir: Optional[Path] = None) -> Path:
         current = parent
 
 
+def _lists_a_ref(packed_refs: bytes) -> bool:
+    """True if packed-refs holds a line other than a '#' header: a ref, or a '^' line
+    that peels one (any such line means refs live in the file)."""
+    return any(line.strip() and not line.startswith(b"#") for line in packed_refs.splitlines())
+
+
 def check_supported(repo_root: Path) -> None:
     """
     Refuse a repository that keeps refs in packed-refs or objects in packfiles (DD 3.5.3;
@@ -101,12 +107,15 @@ def check_supported(repo_root: Path) -> None:
     unborn, and commit would start a new root commit on it; a packed object looks
     missing, and gc would decide what is garbage without it. One check here, before
     any command reads or writes, covers every command.
+
+    A packed-refs file that lists no ref is accepted: it hides nothing, and git leaves
+    one with only its header line after deleting a branch (git branch -D).
     """
     git_dir = repo_root / ".pygit"
     packed_refs = git_dir / "packed-refs"
-    if packed_refs.exists():
+    if packed_refs.exists() and _lists_a_ref(packed_refs.read_bytes()):
         raise UnsupportedRepositoryError(
-            f"pygit does not read packed refs: '{packed_refs}' exists (created by git gc or git pack-refs)")
+            f"pygit does not read packed refs: '{packed_refs}' lists refs (created by git gc or git pack-refs)")
     pack = next((git_dir / "objects" / "pack").glob("*.pack"), None)
     if pack is not None:
         raise UnsupportedRepositoryError(

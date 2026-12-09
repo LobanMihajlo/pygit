@@ -457,7 +457,7 @@ def test_every_command_refuses_a_repository_after_git_gc(packable_history: Path,
     _pack(packable_history, "gc", "--quiet")
     packed_refs = packable_history / ".pygit" / "packed-refs"
     _refused_and_unchanged(packable_history, capsys, args,
-                           f"pygit does not read packed refs: '{packed_refs}' exists (created by git gc or git pack-refs)")
+                           f"pygit does not read packed refs: '{packed_refs}' lists refs (created by git gc or git pack-refs)")
 
 
 def test_commit_refuses_packed_refs_alone(packable_history: Path, capsys):
@@ -466,7 +466,7 @@ def test_commit_refuses_packed_refs_alone(packable_history: Path, capsys):
     assert not list((packable_history / ".pygit" / "objects" / "pack").glob("*.pack"))
     packed_refs = packable_history / ".pygit" / "packed-refs"
     _refused_and_unchanged(packable_history, capsys, ["commit", "-m", "x", "--date", PACKED_DATE],
-                           f"pygit does not read packed refs: '{packed_refs}' exists (created by git gc or git pack-refs)")
+                           f"pygit does not read packed refs: '{packed_refs}' lists refs (created by git gc or git pack-refs)")
 
 
 def test_commit_refuses_a_packfile_alone(packable_history: Path, capsys):
@@ -476,6 +476,18 @@ def test_commit_refuses_a_packfile_alone(packable_history: Path, capsys):
     pack = next((packable_history / ".pygit" / "objects" / "pack").glob("*.pack"))
     _refused_and_unchanged(packable_history, capsys, ["commit", "-m", "x", "--date", PACKED_DATE],
                            f"pygit does not read packfiles: '{pack}' exists (created by git gc or git repack)")
+
+
+def test_a_packed_refs_file_without_refs_is_accepted(packable_history: Path):
+    """git branch -D leaves packed-refs with only its header line, even when nothing was
+    ever packed: the repository is an ordinary one."""
+    _pack(packable_history, "branch", "-D", "other")
+    packed_refs = packable_history / ".pygit" / "packed-refs"
+    assert packed_refs.read_bytes().startswith(b"# pack-refs with:")
+    assert main(["commit", "-m", "x", "--date", PACKED_DATE]) == 0
+    count = subprocess.run(["git", "--git-dir=.pygit", "rev-list", "--count", "main"], cwd=packable_history,
+                           check=True, capture_output=True, text=True).stdout
+    assert count == "3\n"  # c1, c2 and the new commit: the history is intact
 
 
 def test_a_repository_git_created_without_packs_is_accepted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
