@@ -511,6 +511,22 @@ def test_checkout_refuses_when_feat_changes_a_file_with_a_staged_edit(repo: Path
     assert get_head(repo)[0] == "main"
 
 
+def test_checkout_lists_the_files_it_refuses_for_in_the_order_of_their_bytes(repo: Path):
+    """git's order. As Python strings the stand-in for the byte \\x80 (U+DC80) comes after
+    é (U+00E9); by bytes \\x80 comes before é's \\xc3\\xa9."""
+    names = ["\u00e9 one", "\udc80 two"]
+    for name in names:
+        (repo / name).write_text("v1\n", encoding="utf-8")
+    _commit(repo, "main")
+    _branch(repo, "feat", {name: "v2\n" for name in names})
+    for name in names:
+        (repo / name).write_text("mine\n", encoding="utf-8")
+
+    with pytest.raises(CheckoutConflictError) as exc:
+        checkout(repo, "feat")
+    assert exc.value.dirty == ["\udc80 two", "\u00e9 one"]
+
+
 def test_checkout_replaces_a_clean_tracked_directory_with_a_file(repo: Path):
     """A directory holding only clean tracked files the switch removes is no obstacle (not untracked)."""
     (repo / "docs").mkdir()

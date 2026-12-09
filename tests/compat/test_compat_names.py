@@ -5,7 +5,8 @@ entry and its name length, the tree entry, the conflict markers); one that encod
 another way stops on a name that is not UTF-8 or writes another name than git would.
 
 The corpus goes through each entry point and is compared with git: the index and the
-trees git lists (-z: the raw bytes), commit ids, and the files in the worktree.
+trees git lists (-z: the raw bytes), commit ids, the files in the worktree, and the
+output of diff, where git quotes a name and lists names by their bytes.
 """
 
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import pytest
 
 from pygit.cli import main
 
@@ -36,6 +38,12 @@ UNUSUAL_NAMES = [
     'quo"te',
     "back\\slash",
     "dir ü/n\udcff",     # a directory with such a name, and a file in it
+    "line\nbreak",       # a control byte: git writes it as \n in quotes
+    "del\x7f",           # DEL: git writes it in octal, \177
+    # By bytes (git's order) \x80 comes before é (\xc3\xa9); as Python strings the
+    # stand-in for \x80 (U+DC80) comes after é (U+00E9).
+    "é one",
+    "\udc80 two",
 ]
 
 
@@ -211,3 +219,120 @@ def test_a_conflict_on_a_name_that_is_not_utf8_matches_git(tmp_path: Path, repo:
     assert _git(git_copy, "merge", "--no-edit", "b\udcff", check=False).returncode == 1
 
     assert (_worktree(repo), _index(repo)) == (_worktree(git_copy), _index(git_copy))
+
+
+def _diff_both(repo: Path, git_copy: Path, capsysbinary, args: list[str]) -> tuple[bytes, bytes]:
+    capsysbinary.readouterr()
+    assert _pygit(repo, "diff", *args) == 0
+    return capsysbinary.readouterr().out, _git(git_copy, "diff", *args).stdout
+
+
+def _diff_state(repo: Path) -> None:
+    """Branch base: the corpus and a binary file. HEAD: every other name edited, one
+    deleted, one added. Index: one more file added. Worktree: other names edited, one
+    deleted. Each header (edit, new file, deleted file, binary) shows unusual names."""
+    _write(repo, [*UNUSUAL_NAMES, "keep"], "v1")
+    (repo / "bin ü").write_bytes(b"\0v1")
+    assert _pygit(repo, "add", ".") == 0
+    assert _pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert _pygit(repo, "branch", "base") == 0
+    _write(repo, UNUSUAL_NAMES[::2], "v2")
+    (repo / "bin ü").write_bytes(b"\0v2")
+    (repo / UNUSUAL_NAMES[1]).unlink()
+    _write(repo, ["new ü.txt"], "v2")
+    assert _pygit(repo, "add", ".") == 0
+    assert _pygit(repo, "commit", "-m", "edits", "--author", "A <a@example.com>", "--date", DATE) == 0
+    _write(repo, ["staged\tü"], "v3")
+    assert _pygit(repo, "add", "staged\tü") == 0
+    _write(repo, UNUSUAL_NAMES[3::2], "v3")
+    (repo / UNUSUAL_NAMES[2]).unlink()
+
+
+@pytest.mark.parametrize("args", [
+    [], ["--numstat"],
+    ["--cached"], ["--cached", "--numstat"],
+    ["base"], ["base", "--numstat"],
+    ["base", "HEAD"], ["base", "HEAD", "--numstat"],
+], ids=" ".join)
+def test_diff_names_every_file_like_git(tmp_path: Path, repo: Path, capsysbinary, args: list[str]):
+    """The whole output. git quotes a name that has a byte outside printable ASCII, a
+    double quote or a backslash (C escapes inside double quotes); ends the --- and +++
+    lines of a name with a space with a tab, so that patch knows where the name ends;
+    and lists the files in the order of their bytes."""
+    _diff_state(repo)
+    git_copy = _copy(repo, tmp_path)
+
+    pygit_out, git_out = _diff_both(repo, git_copy, capsysbinary, args)
+
+    assert pygit_out == git_out
+
+
+def _conflict_on_every_name(repo: Path, names: list[str] = UNUSUAL_NAMES) -> None:
+    """main and side both edit every name (the corpus by default), so that merging side
+    into main conflicts on each."""
+    with open(repo / ".pygit" / "config", "a") as config:  # the merge's identity
+        config.write("[user]\n\tname = A\n\temail = a@example.com\n")
+    _write(repo, names, "base")
+    assert _pygit(repo, "add", ".") == 0
+    assert _pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert _pygit(repo, "checkout", "-b", "side") == 0
+    _write(repo, names, "side")
+    assert _pygit(repo, "add", ".") == 0
+    assert _pygit(repo, "commit", "-m", "side", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert _pygit(repo, "checkout", "main") == 0
+    _write(repo, names, "main")
+    assert _pygit(repo, "add", ".") == 0
+    assert _pygit(repo, "commit", "-m", "main", "--author", "A <a@example.com>", "--date", DATE) == 0
+
+
+@pytest.mark.parametrize("args", [["--cached"], ["--cached", "--numstat"]], ids=" ".join)
+def test_diff_of_conflicted_names_matches_git(tmp_path: Path, repo: Path, capsysbinary, args: list[str]):
+    """Each name is unmerged. git lists them in the order of their bytes, quoted in
+    --numstat and as they are in '* Unmerged path'."""
+    _conflict_on_every_name(repo)
+    assert _pygit(repo, "merge", "side") == 1
+    git_copy = _copy(repo, tmp_path)
+
+    pygit_out, git_out = _diff_both(repo, git_copy, capsysbinary, args)
+
+    assert pygit_out == git_out
+
+
+def test_merge_message_lists_the_conflicts_like_git(tmp_path: Path, repo: Path):
+    """MERGE_MSG becomes the merge commit's message: its '# Conflicts:' list holds each
+    name as it is, in the order of the names' bytes."""
+    _conflict_on_every_name(repo)
+    git_copy = _copy(repo, tmp_path)
+
+    assert _pygit(repo, "merge", "side") == 1
+    _git(git_copy, "merge", "--no-edit", "side", check=False)
+
+    assert (repo / ".pygit" / "MERGE_MSG").read_bytes() == (git_copy / ".pygit" / "MERGE_MSG").read_bytes()
+
+
+def test_merge_message_comments_every_line_of_a_name_like_git(tmp_path: Path, repo: Path):
+    """git writes '#' before each line of a name with a newline, and a space after it
+    unless the line is empty or starts with a tab: no part of the name is left in the
+    message once the comments are removed."""
+    _conflict_on_every_name(repo, ["\nlead", "a\n\nb", "c\n\td"])
+    git_copy = _copy(repo, tmp_path)
+
+    assert _pygit(repo, "merge", "side") == 1
+    _git(git_copy, "merge", "--no-edit", "side", check=False)
+
+    assert (repo / ".pygit" / "MERGE_MSG").read_bytes() == (git_copy / ".pygit" / "MERGE_MSG").read_bytes()
+
+
+def test_commit_lists_the_unmerged_names_like_git(tmp_path: Path, repo: Path, capsysbinary):
+    """A commit with unmerged files is refused (128); its 'U <name>' lines on stdout hold
+    each name as it is, in the order of the names' bytes."""
+    _conflict_on_every_name(repo)
+    assert _pygit(repo, "merge", "side") == 1
+    git_copy = _copy(repo, tmp_path)
+    capsysbinary.readouterr()
+
+    pygit_code = _pygit(repo, "commit", "-m", "x", "--author", "A <a@example.com>", "--date", DATE)
+    pygit_out = capsysbinary.readouterr().out
+    git = _git(git_copy, "commit", "-m", "x", check=False)
+
+    assert (pygit_code, pygit_out) == (git.returncode, git.stdout)

@@ -2,8 +2,9 @@
 Core Diff Engine for PyGit (DD Section 5.1 & 7 M4).
 Computes differences between working tree, index, and commit trees using Myers algorithm.
 
-Each diff function yields one FileDiff per changed path, in path order, as it goes: like
-git, a patch already printed stays printed when a later file cannot be read.
+Each diff function yields one FileDiff per changed path, in the order of the paths'
+bytes (git's order), as it goes: like git, a patch already printed stays printed when a
+later file cannot be read.
 
 Arguments (parse_diff_args): options first, then revisions, then paths. Not supported:
 options after a revision, revision syntax beyond a name or SHA (A..B, HEAD~1), three or
@@ -16,6 +17,7 @@ from pathlib import Path
 import stat
 from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
+from pygit import names
 from pygit.algo.diff import (
     Edit,
     compute_numstat,
@@ -182,7 +184,7 @@ def _diff_maps(
     """Differences between two flattened trees (or a tree and the index). `unmerged`
     paths are reported as Unmerged whatever the two sides hold."""
     unmerged = set(unmerged)
-    for path in sorted(old_files.keys() | new_files.keys() | unmerged):
+    for path in sorted(old_files.keys() | new_files.keys() | unmerged, key=names.to_bytes):
         if not matches_pathspecs(path, pathspecs):
             continue
         if path in unmerged:
@@ -218,7 +220,7 @@ def diff_unstaged(
     index_mtime_ns = index_path.stat().st_mtime_ns
 
     unmerged = set(index.unmerged_paths())
-    for path in sorted(index.all_paths()):
+    for path in sorted(index.all_paths(), key=names.to_bytes):
         if not matches_pathspecs(path, pathspecs):
             continue
         if path in unmerged:
@@ -264,7 +266,7 @@ def diff_tree_worktree(
     """
     tree_files = _tree_files(repo_root, tree_sha)
     index = Index.read_from(repo_root)
-    for path in sorted(tree_files.keys() | index.entries.keys()):
+    for path in sorted(tree_files.keys() | index.entries.keys(), key=names.to_bytes):
         if not matches_pathspecs(path, pathspecs):
             continue
         old = tree_files.get(path)
@@ -376,13 +378,13 @@ def format_file_diff(file_diff: FileDiff, numstat: bool = False) -> str:
     Supports unified diff format and machine-readable numstat format.
     """
     path, change = file_diff.path, file_diff.change
-    if isinstance(change, Unmerged):
-        return f"0\t0\t{path}\n" if numstat else f"* Unmerged path {path}\n"
+    if isinstance(change, Unmerged):  # git quotes the name in --numstat only
+        return f"0\t0\t{names.quote(path)}\n" if numstat else f"* Unmerged path {path}\n"
     if numstat:
         if is_binary(file_diff.old) or is_binary(file_diff.new):
-            return f"-\t-\t{path}\n"
+            return f"-\t-\t{names.quote(path)}\n"
         added, removed = compute_numstat(_edits(file_diff.old, file_diff.new))
-        return f"{added}\t{removed}\t{path}\n"
+        return f"{added}\t{removed}\t{names.quote(path)}\n"
     if isinstance(change, Modified) and _is_type_change(change):
         # git shows a file <-> symlink change as the old path deleted and the new one added.
         return (_format_patch(path, Deleted(mode=change.old_mode, sha=change.old_sha), file_diff.old, b"")
@@ -391,8 +393,9 @@ def format_file_diff(file_diff: FileDiff, numstat: bool = False) -> str:
 
 
 def _format_patch(path: str, change: FileChange, old: bytes, new: bytes) -> str:
-    out: List[str] = [f"diff --git a/{path} b/{path}\n"]
-    a_label, b_label = f"a/{path}", f"b/{path}"
+    # The prefix is quoted with the name, as git does: "a/\303\274".
+    a_label, b_label = names.quote(f"a/{path}"), names.quote(f"b/{path}")
+    out: List[str] = [f"diff --git {a_label} {b_label}\n"]
     match change:
         case Added(mode=mode, sha=sha):
             out += [f"new file mode {mode:o}\n", f"index 0000000..{sha[:7]}\n"]
@@ -414,5 +417,10 @@ def _format_patch(path: str, change: FileChange, old: bytes, new: bytes) -> str:
         out.append(f"Binary files {a_label} and {b_label} differ\n")
     else:
         hunks = generate_unified_hunks(_edits(old, new))
-        out.append(format_unified_diff(a_path=path, b_path=path, hunks=hunks, a_label=a_label, b_label=b_label))
+        # On the --- and +++ lines git ends a name that has a space with a tab, so that
+        # patch knows where the name ends (/dev/null is no name).
+        end = "\t" if " " in path else ""
+        a_line = a_label if a_label == "/dev/null" else a_label + end
+        b_line = b_label if b_label == "/dev/null" else b_label + end
+        out.append(format_unified_diff(a_path=path, b_path=path, hunks=hunks, a_label=a_line, b_label=b_line))
     return "".join(out)

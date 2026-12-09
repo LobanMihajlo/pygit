@@ -319,8 +319,7 @@ def _commit_under_index_lock(
 ) -> CommitResult:
     # 1. Check the index for unresolved conflicts
     if index.has_conflicts():
-        unmerged_files = sorted(index.conflicts().keys())
-        raise UnmergedConflictsError(unmerged_files)
+        raise UnmergedConflictsError(index.unmerged_paths())
 
     # 2. Check for merge state (MERGE_HEAD and MERGE_MSG)
     merge_msg_file = repo_path / ".pygit" / "MERGE_MSG"

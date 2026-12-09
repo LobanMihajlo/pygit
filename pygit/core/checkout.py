@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from pygit import names
 from pygit.core.branch import BranchCreationError, check_new_branch, create_branch
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index, IndexEntry, index_file, update_index
@@ -265,8 +266,8 @@ def plan_checkout(
                 plan.local_changes.append(k)
                 refused.add(k)
 
-    for name in ("local_changes", "untracked", "untracked_removed", "untracked_dirs"):
-        setattr(plan, name, sorted(set(getattr(plan, name))))
+    for name in ("local_changes", "untracked", "untracked_removed", "untracked_dirs"):  # git's order: by bytes
+        setattr(plan, name, sorted(set(getattr(plan, name)), key=names.to_bytes))
     return plan
 
 

@@ -21,6 +21,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple, Union
 
+from pygit import names
 from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError, find_merge_base
 from pygit.algo.merge import merge3
 from pygit.core.checkout import CheckoutPlan, Version, apply_checkout_plan, plan_checkout
@@ -267,7 +268,7 @@ def plan_tree_merge(
     """
     taken = set(base) | set(ours) | set(theirs)  # paths a renamed file must not take
     plans: List[PathPlan] = []
-    for path in sorted(taken):
+    for path in sorted(taken, key=names.to_bytes):
         plans.extend(_plan_path(path, base.get(path), ours.get(path), theirs.get(path), ours_label, theirs_label, taken))
     return _move_files_out_of_directories(plans, ours, ours_label, theirs_label, taken)
 
@@ -517,6 +518,17 @@ def abort_merge(repo_root: Path) -> None:
     update_index(repo_root, lambda index: _reset_merge(repo_root, index, head_tree))
 
 
+def _commented(text: str) -> str:
+    """
+    text as comment lines of a commit message, as git writes them: '#' before every
+    line, then a space unless the line is empty or starts with a tab. A name with a
+    newline in it ("a\\nb") stays a comment on both lines, so no part of it is left in
+    the message when the comments are removed.
+    """
+    return "".join(("#" if line == "" or line.startswith("\t") else "# ") + line + "\n"
+                   for line in text.split("\n"))
+
+
 def merge(
     repo_root: Path,
     branch_or_commit: str,
@@ -598,7 +610,8 @@ def merge(
         resolve_identity(repo_root)
     else:
         title = message.strip() if message else f"Merge branch '{branch_or_commit}'"
-        merge_msg = f"{title}\n\n# Conflicts:\n" + "".join(f"#\t{c}\n" for c in sorted(res.conflicts))
+        conflicts = "".join(_commented(f"\t{path}") for path in sorted(res.conflicts, key=names.to_bytes))
+        merge_msg = f"{title}\n\n# Conflicts:\n{conflicts}"
     update_index(repo_root, lambda index: _apply_tree_merge(repo_root, index, head_tree, res, target_sha, merge_msg))
 
     if not res.clean:
@@ -609,7 +622,7 @@ def merge(
             head_sha=head_sha,
             target_sha=target_sha,
             merge_base=merge_base,
-            conflicts=sorted(res.conflicts),
+            conflicts=sorted(res.conflicts, key=names.to_bytes),
             messages=res.messages,
         )
 
