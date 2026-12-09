@@ -47,14 +47,22 @@ def git_mode_from_stat(st_mode: int) -> int:
     return MODE_REGULAR
 
 
+def is_repository_name(name: str) -> bool:
+    """
+    '.git' or '.pygit' in any case: the name of a repository's own directory. On a file
+    system that ignores case (macOS, Windows), '.GIT/config' is the file '.git/config'.
+    """
+    return name.lower() in (".git", ".pygit")
+
+
 def is_unsafe_name(name: str) -> bool:
     """
     A path component pygit must never write to disk, as git refuses it (fsck: hasDot,
     hasDotdot, hasDotgit): '..' would leave its directory, so checkout would write
-    outside the repository, and '.pygit'/'.git' (any case) would overwrite repository
-    metadata. Checked when trees and the index are read.
+    outside the repository, and a repository name would overwrite repository metadata.
+    Checked when trees and the index are read; `add` refuses such a name too.
     """
-    return name in ("", ".", "..") or "/" in name or name.lower() in (".git", ".pygit")
+    return name in ("", ".", "..") or "/" in name or is_repository_name(name)
 
 
 class IndexCorruptError(PygitError, ValueError):

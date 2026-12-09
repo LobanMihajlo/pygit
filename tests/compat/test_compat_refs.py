@@ -73,6 +73,9 @@ NAMES = [
     pytest.param(_nothing, "index", id="binary_index_is_not_a_ref"),
     pytest.param(_nothing, "objects", id="directory_is_not_a_ref"),
     pytest.param(_nothing, "refs/heads/../heads/main", id="dotdot_never_matches"),
+    # refs/heads/../../ORIG_HEAD is the file .pygit/ORIG_HEAD: a name that is no ref name
+    # must never be joined to a ref directory, even when the file it reaches holds a SHA
+    pytest.param(_write("ORIG_HEAD", lambda s: f"{s[0]}\n"), "../../ORIG_HEAD", id="dotdot_reaching_a_sha_file"),
     pytest.param(_write("refs/heads/broken", lambda s: "garbage\n"), "broken", id="broken_ref_is_ignored",
                  marks=pytest.mark.leaves_a_broken_repository),
     pytest.param(_write("refs/heads/sub/x", lambda s: f"{s[0]}\n"), "sub", id="ref_directory_is_not_a_ref"),

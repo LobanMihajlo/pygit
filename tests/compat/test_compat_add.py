@@ -132,3 +132,76 @@ def test_add_of_a_path_beyond_a_symlink_matches_git(repo: Path, git_listing, pat
 
     assert code == git.returncode
     assert git_listing.staged(repo) == git_listing.staged(with_git)
+
+
+# ---------------------------------------------------------------------------
+# Paths that never enter the index (DD 3.4). The repository's own directory is skipped
+# without an error; any other '.git' (any case) is an invalid path and add refuses (128,
+# nothing staged), even through `add .`; a repository nested in a directory is refused.
+# git runs on a copy whose .pygit is renamed .git, so that both skip their own directory.
+# Where pygit and git differ ('.pygit' in another place, a nested repository git would
+# record), the tests are in tests/unit/test_add.py.
+# ---------------------------------------------------------------------------
+
+def _write_files(repo: Path, *paths: str) -> None:
+    for rel in paths:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(f"{rel}\n")
+
+
+def _nested_repository_without_commits(repo: Path) -> None:
+    _write_files(repo, "ok", "n/f")
+    subprocess.run(["git", "init", "-q", str(repo / "n")], check=True)
+
+
+UNSTAGEABLE_CASES = [
+    pytest.param(lambda repo: _write_files(repo, "ok"), ".pygit/HEAD", id="own_repository_file"),
+    pytest.param(lambda repo: _write_files(repo, "ok"), ".pygit/nosuch", id="own_repository_file_that_does_not_exist"),
+    pytest.param(lambda repo: _write_files(repo, "ok"), ".pygit", id="own_repository_directory"),
+    pytest.param(lambda repo: _write_files(repo, "ok", ".GIT/f"), ".GIT/f", id="dotgit_in_capitals"),
+    pytest.param(lambda repo: _write_files(repo, "ok", ".GIT/f"), ".", id="dotgit_in_capitals_through_dot"),
+    pytest.param(lambda repo: _write_files(repo, "ok", "s/.Git/f"), "s/.Git/f", id="dotgit_in_a_subdirectory"),
+    pytest.param(lambda repo: _write_files(repo, "ok", "s/.Git/f"), "s", id="dotgit_in_a_subdirectory_through_s"),
+    pytest.param(_nested_repository_without_commits, ".", id="nested_repository_through_dot"),
+    pytest.param(_nested_repository_without_commits, "n", id="nested_repository"),
+]
+
+
+@pytest.mark.parametrize(("prepare", "pathspec"), UNSTAGEABLE_CASES)
+def test_add_never_stages_a_repository_path_like_git(repo: Path, git_listing, prepare, pathspec: str):
+    _write_files(repo, "staged")
+    assert main(["add", "staged"]) == 0  # a refusal must leave this entry as it is
+    prepare(repo)
+    with_git = repo.parent / "with_git"
+    shutil.copytree(repo, with_git, symlinks=True)
+    (with_git / ".pygit").rename(with_git / ".git")
+    git_pathspec = ".git" + pathspec[len(".pygit"):] if pathspec.startswith(".pygit") else pathspec
+
+    code = main(["add", pathspec])
+    git = subprocess.run(["git", "add", git_pathspec], cwd=with_git, capture_output=True)
+    (with_git / ".git").rename(with_git / ".pygit")
+
+    assert code == git.returncode
+    assert git_listing.staged(repo) == git_listing.staged(with_git)
+
+
+@pytest.mark.parametrize("pathspec", ["link", ".", "link/f"])
+def test_add_of_a_symlink_to_a_repository_matches_git(repo: Path, git_listing, pathspec: str):
+    """A symlink is staged as a link (its target is its content) and never followed: the
+    repository it points to is not read, so it is no nested repository. A path through
+    the link is beyond a symbolic link (128)."""
+    other = repo.parent / "other"
+    _write_files(other, "f")
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    os.symlink("../other", repo / "link")
+    _write_files(repo, "ok")
+    with_git = repo.parent / "with_git"  # next to repo: ../other is the same directory
+    shutil.copytree(repo, with_git, symlinks=True)
+    (with_git / ".pygit").rename(with_git / ".git")
+
+    code = main(["add", pathspec])
+    git = subprocess.run(["git", "add", pathspec], cwd=with_git, capture_output=True)
+    (with_git / ".git").rename(with_git / ".pygit")
+
+    assert code == git.returncode
+    assert git_listing.staged(repo) == git_listing.staged(with_git)

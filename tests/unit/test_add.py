@@ -263,3 +263,75 @@ def test_add_refuses_a_path_beyond_a_symlink(repo: Path, tmp_path: Path, capsys:
     assert main(["add", "d/x"]) == 128
     assert capsys.readouterr().err == "fatal: pathspec 'd/x' is beyond a symbolic link\n"
     assert Index.read_from(repo).all_entries() == []
+
+
+# Paths that never enter the index (DD 3.4), where pygit is stricter than git: git knows
+# only .git, so it would stage '.PYGIT/f' or a directory's '.pygit'; and it records a
+# nested git repository with a commit as a gitlink (a submodule, not in the DD). The
+# cases git refuses too are compared with git in tests/compat/test_compat_add.py.
+
+def _files(repo: Path, *paths: str) -> None:
+    for rel in paths:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(f"{rel}\n")
+
+
+def _git_repository_with_a_commit(repo: Path) -> None:
+    _files(repo, "n/f")
+    subprocess.run(["git", "init", "-q"], cwd=repo / "n", check=True)
+    subprocess.run(["git", "add", "f"], cwd=repo / "n", check=True)
+    subprocess.run(["git", "-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "-q", "-m", "n"],
+                   cwd=repo / "n", check=True)
+
+
+def _pygit_repository(repo: Path) -> None:
+    _files(repo, "n/f")
+    (repo / "n" / ".pygit").mkdir()
+
+
+@pytest.mark.parametrize(("prepare", "pathspec"), [
+    pytest.param(lambda repo: _files(repo, ".PYGIT/f"), ".PYGIT/f", id="dotpygit_in_capitals"),
+    pytest.param(lambda repo: _files(repo, ".PYGIT/f"), ".", id="dotpygit_in_capitals_through_dot"),
+    pytest.param(lambda repo: _files(repo, "s/.Pygit/f"), "s", id="dotpygit_in_a_subdirectory"),
+    pytest.param(_pygit_repository, ".", id="nested_pygit_repository_through_dot"),
+    pytest.param(_pygit_repository, "n", id="nested_pygit_repository"),
+    pytest.param(_pygit_repository, "n/f", id="file_of_a_nested_pygit_repository"),
+    pytest.param(_git_repository_with_a_commit, ".", id="nested_git_repository_with_a_commit_through_dot"),
+    pytest.param(_git_repository_with_a_commit, "n", id="nested_git_repository_with_a_commit"),
+    pytest.param(_git_repository_with_a_commit, "n/f", id="file_of_a_nested_git_repository"),
+])
+def test_add_refuses_a_path_that_never_enters_the_index(repo: Path, prepare, pathspec: str):
+    """Refused with 128, and the index keeps what was staged before."""
+    _files(repo, "staged", "ok")
+    assert main(["add", "staged"]) == 0
+    prepare(repo)
+
+    assert main(["add", pathspec]) == 128
+    assert list(Index.read_from(repo).entries) == ["staged"]
+
+
+def test_add_stages_a_symlink_to_a_nested_repository_as_a_link(repo: Path):
+    """A symlink is staged as it is (its target as content): nothing of the repository
+    it points to is read, so it is no nested repository."""
+    _pygit_repository(repo)
+    os.symlink("n", repo / "link")
+
+    assert main(["add", "link"]) == 0
+    assert list(Index.read_from(repo).entries) == ["link"]
+
+
+def test_add_names_the_invalid_path(repo: Path, capsys: pytest.CaptureFixture):
+    _files(repo, "s/.GIT/f")
+
+    assert main(["add", "."]) == 128
+    assert capsys.readouterr().err == "fatal: invalid path 's/.GIT'\n"
+
+
+@pytest.mark.parametrize("pathspec", [".", "n", "n/f"])
+def test_add_names_the_nested_repository(repo: Path, capsys: pytest.CaptureFixture, pathspec: str):
+    """Through each way add reaches it: the reason is the repository, not its '.pygit'
+    seen as an invalid path."""
+    _pygit_repository(repo)
+
+    assert main(["add", pathspec]) == 128
+    assert capsys.readouterr().err == "fatal: 'n' is a repository of its own: pygit does not add nested repositories\n"

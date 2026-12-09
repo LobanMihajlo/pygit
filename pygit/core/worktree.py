@@ -9,7 +9,9 @@ import stat
 from typing import List, Optional, Set, Tuple
 
 from pygit.errors import PygitError
-from pygit.core.index import MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, IndexEntry, git_mode_from_stat
+from pygit.core.index import (
+    MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, IndexEntry, git_mode_from_stat, is_repository_name,
+)
 from pygit.core.refs import RefError, read_head
 from pygit.storage.fs import remove_empty_parents, write_file
 from pygit.storage.objects import hash_object
@@ -33,6 +35,24 @@ class OutsideRepositoryError(WorktreeError):
 
     def __init__(self, user_path: str, repo_root: Path):
         super().__init__(f"{user_path}: '{user_path}' is outside repository at '{repo_root}'")
+
+
+class InvalidPathError(WorktreeError):
+    """A path with a repository name ('.git' or '.pygit', any case) below the root or in
+    another case: it never enters the index (DD 3.4). git refuses '.GIT/x' and 'd/.git'
+    the same way (128), and pygit refuses '.pygit' like '.git'."""
+
+    def __init__(self, path: str):
+        super().__init__(f"invalid path '{path}'")
+
+
+class NestedRepositoryError(WorktreeError):
+    """A directory with a '.git' or '.pygit' of its own: another repository (a submodule
+    in git, out of scope, DD 1.1). git records its commit as a gitlink, or refuses (128)
+    if it has none; pygit always refuses rather than add its files to this repository."""
+
+    def __init__(self, path: str):
+        super().__init__(f"'{path}' is a repository of its own: pygit does not add nested repositories")
 
 
 class EmptyPathspecError(WorktreeError):
@@ -144,9 +164,30 @@ def symlinked_parent(repo_root: Path, rel_path: str) -> Optional[str]:
     return None
 
 
-def is_ignored_directory(name: str) -> bool:
-    """Check if directory name matches internal VCS directories to ignore."""
-    return name in {".pygit", ".git"}
+# The repository's own directory at the root: never staged, and skipped without an error
+# (git skips its .git the same way). .git too, for a .pygit used next to a git repository.
+OWN_REPOSITORY_DIRS = (".pygit", ".git")
+
+
+def _holds_a_repository(directory: Path) -> bool:
+    return any(os.path.lexists(directory / name) for name in OWN_REPOSITORY_DIRS)
+
+
+def _check_stageable(repo_root: Path, rel_posix: str) -> None:
+    """
+    Refuse a path given to add that must never enter the index: one with a repository
+    name in it (InvalidPathError), or one in or at a nested repository, a directory
+    below the root that holds a .git or .pygit (NestedRepositoryError).
+    """
+    parts = rel_posix.split("/") if rel_posix else []
+    if any(is_repository_name(part) for part in parts):
+        raise InvalidPathError(rel_posix)
+    for i in range(1, len(parts) + 1):  # each directory from the top, the path itself last
+        directory = repo_root / "/".join(parts[:i])
+        if directory.is_symlink() or not directory.is_dir():
+            break  # a symlink or a file is staged as it is; nothing below it is read
+        if _holds_a_repository(directory):
+            raise NestedRepositoryError("/".join(parts[:i]))
 
 
 def scan_worktree_paths(
@@ -173,9 +214,11 @@ def scan_worktree_paths(
         abs_target = repo_root / rel_posix
         prefix = rel_posix + "/" if rel_posix else ""
 
-        # Do not allow staging internal .pygit or .git files
-        if any(is_ignored_directory(p) for p in rel_posix.split("/")):
+        if rel_posix.split("/")[0] in OWN_REPOSITORY_DIRS:
+            if not os.path.lexists(abs_target):  # as for any path, one that matches nothing
+                raise WorktreeError(f"pathspec '{target_str}' did not match any files")
             continue
+        _check_stageable(repo_root, rel_posix)
         if symlinked_parent(repo_root, rel_posix) is not None:
             raise BeyondSymlinkError(f"pathspec '{target_str}' is beyond a symbolic link")
 
@@ -187,22 +230,25 @@ def scan_worktree_paths(
             if rel_posix in tracked:
                 paths_to_remove.append(rel_posix)
 
-            # Recursively walk directory, pruning .pygit and .git
             for root, dirs, files in os.walk(abs_target):
-                # Prune in-place to prevent os.walk from entering ignored directories
-                dirs[:] = [d for d in dirs if not is_ignored_directory(d)]
-
                 root_path = Path(root)
+                if root_path == repo_root:
+                    dirs[:] = [d for d in dirs if d not in OWN_REPOSITORY_DIRS]
+                    files = [f for f in files if f not in OWN_REPOSITORY_DIRS]
+                for name in dirs + files:
+                    if is_repository_name(name):
+                        raise InvalidPathError((root_path / name).relative_to(repo_root).as_posix())
 
-                # Check for symlinks to directories: os.walk classifies them under dirs
                 remaining_dirs = []
                 for d in dirs:
                     d_path = root_path / d
-                    if d_path.is_symlink():
+                    if d_path.is_symlink():  # os.walk lists a symlink to a directory under dirs
                         files_to_stage.append(d_path)
+                    elif _holds_a_repository(d_path):
+                        raise NestedRepositoryError(d_path.relative_to(repo_root).as_posix())
                     else:
                         remaining_dirs.append(d)
-                dirs[:] = remaining_dirs
+                dirs[:] = remaining_dirs  # in place: os.walk enters only these
 
                 for f in files:
                     file_path = root_path / f
