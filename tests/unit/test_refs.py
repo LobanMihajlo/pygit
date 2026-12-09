@@ -240,7 +240,6 @@ def test_resolve_ref_never_reads_outside_the_git_dir(repo: Path, make_commit, na
 @pytest.mark.parametrize("content", [
     pytest.param(b"garbage\n", id="neither_ref_nor_sha"),
     pytest.param(b"ref: ../../outside\n", id="symbolic_ref_outside_refs"),
-    pytest.param(b"ref: refs/heads/\xff\n", id="non_utf8_ref_name"),
     pytest.param(b"", id="empty"),
 ])
 def test_get_head_rejects_a_corrupt_head(repo: Path, content: bytes):
@@ -249,6 +248,17 @@ def test_get_head_rejects_a_corrupt_head(repo: Path, content: bytes):
     try:
         with pytest.raises(RefError, match="HEAD is corrupt"):
             get_head(repo)
+    finally:
+        head.write_text("ref: refs/heads/main\n")
+
+
+def test_get_head_reads_a_branch_name_that_is_not_utf8(repo: Path):
+    """git allows any bytes in a branch name but a few (git checkout writes this HEAD
+    for the branch b\\xff); pygit holds the byte as its stand-in character."""
+    head = repo / ".pygit" / "HEAD"
+    head.write_bytes(b"ref: refs/heads/b\xff\n")
+    try:
+        assert get_head(repo) == ("b\udcff", None)
     finally:
         head.write_text("ref: refs/heads/main\n")
 

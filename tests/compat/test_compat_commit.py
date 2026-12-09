@@ -273,3 +273,61 @@ def test_repeated_messages_make_the_same_commit_as_git(tmp_path: Path, repo: Pat
 
     assert git.returncode == 0
     assert get_head(repo) == get_head(git_copy)  # the same branch and SHA: the same commit
+
+
+@pytest.mark.parametrize("raw", [
+    pytest.param(b"x\xffy", id="latin1_byte"),
+    pytest.param(b"\xe6\x97x", id="truncated_sequence"),
+    pytest.param(b"\xc0\xaf", id="overlong"),
+    pytest.param(b"\xed\xa0\x80", id="encoded_surrogate"),
+    pytest.param(b"\xf4\x90\x80\x80", id="above_u10ffff"),
+    pytest.param(b"\xef\xbf\xbe", id="noncharacter"),
+    pytest.param("ünï 🙂".encode(), id="valid_utf8_kept"),
+])
+def test_a_message_that_is_not_utf8_makes_the_same_commit_as_git(tmp_path: Path, repo: Path, raw: bytes):
+    """git stores a new commit as UTF-8: each byte that does not start valid UTF-8 is
+    read as Latin-1. The commit ids are equal only if both convert the same bytes."""
+    (repo / "f.txt").write_text("f\n")
+    assert main(["add", "f.txt"]) == 0
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+    date = "1700000500 +0000"
+    message = os.fsdecode(raw)  # as Python reads a command-line argument
+    args = ["commit", "-m", message, "--author", "A <a@example.com>", "--date", date]
+
+    assert main(args) == 0
+    git = subprocess.run(
+        ["git", "--git-dir=.pygit", "--work-tree=.", *args], cwd=git_copy, capture_output=True,
+        env={**os.environ, "GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a@example.com",
+             "GIT_COMMITTER_DATE": date},
+    )
+
+    assert git.returncode == 0
+    assert get_head(repo) == get_head(git_copy)
+
+
+@pytest.mark.parametrize("messages", [
+    pytest.param(["-x"], id="like_a_short_option"),
+    pytest.param(["--amend"], id="like_a_long_option"),
+    pytest.param(["--"], id="dashes"),
+    pytest.param(["-m", "=b"], id="like_the_option_itself_then_an_equals_sign"),
+])
+def test_a_message_that_looks_like_an_option_is_the_message_as_in_git(tmp_path: Path, repo: Path, messages):
+    """An option that takes a value takes the next word, whatever it starts with."""
+    (repo / "f.txt").write_text("f\n")
+    assert main(["add", "f.txt"]) == 0
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+    date = "1700000500 +0000"
+    args = ["commit", *[w for m in messages for w in ("-m", m)], "--author", "A <a@example.com>", "--date", date]
+
+    assert main(args) == 0
+    git = subprocess.run(
+        ["git", "--git-dir=.pygit", "--work-tree=.", *args], cwd=git_copy, capture_output=True,
+        env={**os.environ, "GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a@example.com",
+             "GIT_COMMITTER_DATE": date},
+    )
+
+    assert git.returncode == 0, git.stderr
+    assert get_head(repo) == get_head(git_copy)
+

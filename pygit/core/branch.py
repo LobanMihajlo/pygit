@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from pygit import names
 from pygit.algo.graph import is_ancestor
 from pygit.core.log import load_commit_graph
 from pygit.core.refs import RefError, delete_ref, get_head, head_branch, is_valid_refname, resolve_commit
@@ -50,8 +51,9 @@ def _ref_in_the_way(heads_dir: Path, branch_name: str) -> Optional[str]:
             return prefix  # creating a/b: branch a is in the way
     below = heads_dir / branch_name
     if below.is_dir():  # creating a: a branch a/... is in the way
-        names = sorted(p.relative_to(heads_dir).as_posix() for p in below.rglob("*") if not p.is_dir())
-        return names[0] if names else branch_name
+        inside = sorted((p.relative_to(heads_dir).as_posix() for p in below.rglob("*") if not p.is_dir()),
+                        key=names.to_bytes)
+        return inside[0] if inside else branch_name
     return None
 
 
@@ -105,7 +107,7 @@ def list_branches(repo_root: Path) -> List[Tuple[str, bool]]:
                 is_current = (current_branch == rel_name)
                 branches.append((rel_name, is_current))
 
-    branches.sort(key=lambda b: b[0])
+    branches.sort(key=lambda b: names.to_bytes(b[0]))  # git's order: by the bytes of the name
     return branches
 
 

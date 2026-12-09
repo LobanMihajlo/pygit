@@ -722,3 +722,45 @@ def test_checkout_new_branch_names_the_missing_commit_of_head(repo_with_commit, 
         assert main(["checkout", "-b", "n"]) == 128
         assert capsys.readouterr().err == f"fatal: reference is not a tree: HEAD (object {sha} is missing)\n"
     assert repo_state(repo) == before
+
+
+# A target that names no branch or commit is a path to git (restored from the index).
+# pygit does not restore paths (DD 1.1); the refusal names the cause the path gives.
+
+@pytest.fixture
+def tracked_dir(repo_with_commit, capsys):
+    """d/x tracked (committed), u untracked, besides the fixture's files."""
+    repo, _ = repo_with_commit
+    (repo / "d").mkdir()
+    (repo / "d" / "x").write_text("x\n")
+    assert main(["add", "d/x"]) == 0
+    assert main(["commit", "-m", "d", "--author", "A <a@example.com>", "--date", "1700000000 +0000"]) == 0
+    (repo / "u").write_text("u\n")
+    capsys.readouterr()
+    return repo
+
+
+@pytest.mark.parametrize("target", [".", "d", "d/x", "./d/../d/x", "d/.."], ids=["root", "dir", "file", "dotted", "dir_up"])
+def test_checkout_of_tracked_paths_says_paths_are_not_restored(tracked_dir: Path, repo_state, capsys, target: str):
+    before = repo_state(tracked_dir)
+    assert main(["checkout", target]) == 1
+    assert capsys.readouterr().err == f"error: pygit checkout does not restore paths: '{target}'\n"
+    assert repo_state(tracked_dir) == before
+
+
+@pytest.mark.parametrize("target", ["u", "nope", "d/y"], ids=["untracked_file", "missing", "missing_in_dir"])
+def test_checkout_of_a_path_matching_no_tracked_file_did_not_match(tracked_dir: Path, repo_state, capsys, target: str):
+    """As in git: a path is matched against the index, so an untracked file matches nothing."""
+    before = repo_state(tracked_dir)
+    assert main(["checkout", target]) == 1
+    assert capsys.readouterr().err == f"error: pathspec '{target}' did not match any file(s) known to git\n"
+    assert repo_state(tracked_dir) == before
+
+
+@pytest.mark.parametrize("target", ["/", ".."], ids=["root_dir", "parent"])
+def test_checkout_of_a_path_outside_the_repository_is_fatal(tracked_dir: Path, repo_state, capsys, target: str):
+    before = repo_state(tracked_dir)
+    assert main(["checkout", target]) == 128
+    assert capsys.readouterr().err == f"fatal: {target}: '{target}' is outside repository at '{tracked_dir}'\n"
+    assert repo_state(tracked_dir) == before
+

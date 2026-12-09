@@ -11,6 +11,7 @@ from pygit.core.identity import TZ_OFFSET, resolve_identity, resolve_timestamp
 from pygit.core.index import Index, index_file
 from pygit.core.refs import clear_merge_state, get_head, update_head
 from pygit.core.tree import build_tree_from_index
+from pygit import names
 from pygit.errors import PygitError
 from pygit.storage.lockfile import LockFile
 from pygit.storage.objects import ObjectError, read_object, write_object
@@ -110,7 +111,7 @@ def serialize_commit(commit: Commit) -> bytes:
         msg += "\n"
 
     payload_str = f"{header_block}\n\n{msg}"
-    return payload_str.encode("utf-8")
+    return names.to_bytes(payload_str)
 
 
 def parse_commit(payload: bytes) -> Commit:
@@ -124,11 +125,10 @@ def parse_commit(payload: bytes) -> Commit:
 
     header_bytes, msg_bytes = payload.split(delimiter, 1)
 
-    try:
-        header_text = header_bytes.decode("utf-8")
-        message = msg_bytes.decode("utf-8")
-    except UnicodeDecodeError as e:
-        raise CommitCorruptError(f"Commit payload is not valid UTF-8: {e}") from e
+    # Bytes, not text (DD 3.4): a name or a message that is not UTF-8 is read without
+    # loss, so a commit pygit writes back (or a merge message naming a branch) keeps them.
+    header_text = names.from_bytes(header_bytes)
+    message = names.from_bytes(msg_bytes)
 
     tree_sha = None
     parent_shas: List[str] = []
@@ -210,8 +210,38 @@ def create_commit(
         message=message,  # serialize_commit adds the final newline
         parent_shas=list(parent_shas),
     )
-    payload = serialize_commit(commit)
+    payload = utf8_like_git(serialize_commit(commit))
     return write_object(repo_path, "commit", payload)
+
+
+def utf8_like_git(payload: bytes) -> bytes:
+    """
+    A new commit is stored as UTF-8, as git stores it (its verify_utf8, applied to
+    the whole commit): each byte that does not start valid UTF-8 is read as Latin-1
+    and written as the two UTF-8 bytes of that letter (0xff becomes 'ÿ', c3 bf), and
+    the scan goes on after it. A message or a name given in another encoding (a
+    branch name that is not UTF-8 in "Merge branch '...'") then gives the commit git
+    would write, with the same SHA. Valid UTF-8 is left as it is, except the
+    noncharacters U+xxFFFE and U+xxFFFF, which git treats as invalid too.
+    """
+    out = bytearray()
+    pos = 0
+    while True:
+        chunk = payload[pos:]
+        try:
+            text, bad = chunk.decode("utf-8"), None
+        except UnicodeDecodeError as e:
+            text, bad = chunk[:e.start].decode("utf-8"), e.start
+        nonchar = next((i for i, ch in enumerate(text) if ord(ch) & 0xFFFE == 0xFFFE), None)
+        if nonchar is not None:
+            bad = len(text[:nonchar].encode("utf-8"))
+        if bad is None:
+            out += chunk
+            return bytes(out)
+        out += chunk[:bad]
+        c = chunk[bad]
+        out += bytes([0xC0 | (c >> 6), 0x80 | (c & 0x3F)])
+        pos += bad + 1
 
 
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -300,7 +330,7 @@ def _commit_under_index_lock(
     # 3. Resolve commit message: message -> MERGE_MSG -> error
     commit_msg = message
     if (not commit_msg or not commit_msg.strip()) and is_merge and merge_msg_file.is_file():
-        commit_msg = merge_msg_file.read_text(encoding="utf-8")
+        commit_msg = names.from_bytes(merge_msg_file.read_bytes())
 
     if not commit_msg or not commit_msg.strip():
         raise EmptyCommitMessageError("no commit message specified (use -m or fix conflicts from merge)")

@@ -24,10 +24,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     for cmd_cls in COMMANDS:
+        # No abbreviated long options: pygit knows fewer options than git, so a prefix
+        # unique here ('--f' for --force) can be ambiguous in git, which refuses it (129).
+        # pygit would act where git refuses; it refuses every abbreviation instead.
         sub = subparsers.add_parser(
             cmd_cls.name,
             help=cmd_cls.help,
             description=cmd_cls.description or cmd_cls.help,
+            allow_abbrev=False,
         )
         cmd_cls.register_arguments(sub)
         sub.set_defaults(cmd_cls=cmd_cls)
@@ -39,9 +43,52 @@ def build_parser() -> argparse.ArgumentParser:
 USAGE_ERROR = 129
 
 
+def parse_command_line(parser: argparse.ArgumentParser, argv: List[str]) -> argparse.Namespace:
+    """parser.parse_args, with the values of the command's options attached first
+    (attach_option_values). argparse's SystemExit propagates."""
+    commands = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)).choices
+    if argv and argv[0] in commands:
+        argv = [argv[0], *attach_option_values(commands[argv[0]], argv[1:])]
+    return parser.parse_args(argv)
+
+
+def attach_option_values(parser: argparse.ArgumentParser, args: List[str]) -> List[str]:
+    """
+    An option that takes a value takes the next word as it, as in git, even a word that
+    starts with '-' (`commit -m "-x"`, `checkout -b -x`): argparse would read that word
+    as another option and refuse the command line. Each such pair becomes one word that
+    argparse reads as option and value ('-m=-x', '--message=-x'; an empty value stays
+    given: '-m='). After '--' every word is a plain argument, as before.
+    """
+    takes_value = {
+        opt for action in parser._actions if action.option_strings and action.nargs is None
+        and isinstance(action, (argparse._StoreAction, argparse._AppendAction))
+        for opt in action.option_strings
+    }
+    out: List[str] = []
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if word == "--":
+            return out + args[i:]
+        if word in takes_value and i + 1 < len(args):
+            value = args[i + 1]
+            out.append(f"{word}={value}")  # argparse splits at the first "=", so value keeps its own
+            i += 2
+            continue
+        out.append(word)
+        i += 1
+    return out
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Main CLI entrypoint."""
     argv = sys.argv[1:] if argv is None else argv
+    # A name that is not UTF-8 (a branch, a path) is held with stand-in characters
+    # (pygit.names): print it as its own bytes, as git does, instead of failing.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="surrogateescape")
     names = {cmd_cls.name for cmd_cls in COMMANDS}
     if argv and not argv[0].startswith("-") and argv[0] not in names:
         sys.stderr.write(f"pygit: '{argv[0]}' is not a pygit command. See 'pygit --help'.\n")
@@ -49,7 +96,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     parser = build_parser()
     try:
-        args = parser.parse_args(argv)
+        args = parse_command_line(parser, argv)
     except SystemExit as exc:  # --help exits 0; every parse error exits 2 in argparse
         code = exc.code if isinstance(exc.code, int) else 2
         return USAGE_ERROR if code == 2 else code

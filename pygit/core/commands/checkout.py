@@ -37,13 +37,17 @@ def checkout_options(args: argparse.Namespace) -> CheckoutOptions:
     refused instead of ignored: switching the branch while skipping the paths would do
     something the user did not ask for.
     """
-    extra: List[str] = list(args.paths)
-    if args.branch:
-        if len(extra) > 1:
+    positional: List[str] = ([] if args.target is None else [args.target]) + list(args.paths)
+    if args.new_branch is not None:  # -b <name> [<start-point>]: -b takes its value, as in git
+        if len(positional) > 1:
             raise CommandLineError(
-                f"fatal: Cannot update paths and switch to branch '{args.target}' at the same time.", 128
+                f"fatal: Cannot update paths and switch to branch '{args.new_branch}' at the same time.", 128
             )
-        return CreateAndSwitch(args.target, extra[0] if extra else None, force=bool(args.force))
+        return CreateAndSwitch(args.new_branch, positional[0] if positional else None, force=bool(args.force))
+    if args.target is None:
+        raise CommandLineError("usage: pygit checkout [-f] <branch|commit>\n"
+                               "   or: pygit checkout [-f] -b <new-branch> [<start-point>]", 129)
+    extra = list(args.paths)
     if args.target == "":  # not a revision, so git reads it as a path, and refuses it
         raise CommandLineError(str(EmptyPathspecError()), 128)
     if extra:
@@ -62,17 +66,19 @@ class CheckoutCommand(BaseCommand):
     def register_arguments(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             "target",
-            help="Branch name or commit SHA to checkout (or new branch name if -b is set)",
+            nargs="?",
+            help="Branch name or commit SHA to checkout (with -b: the start point)",
         )
         parser.add_argument(
             "paths",
             nargs="*",
-            metavar="start_point",
-            help="With -b: the commit or branch to start the new branch from (default HEAD)",
+            metavar="path",
+            help="Paths to restore: refused, pygit checkout does not restore paths",
         )
         parser.add_argument(
             "-b", "--branch",
-            action="store_true",
+            dest="new_branch",
+            metavar="NEW_BRANCH",
             help="Create and switch to a new branch",
         )
         parser.add_argument(

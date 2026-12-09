@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import sys
 from typing import List, Optional, Tuple, Union
 
+from pygit import names
 from pygit.core.commands.base import BaseCommand, CommandLineError
 from pygit.core.branch import (
     create_branch,
@@ -145,13 +146,13 @@ class BranchCommand(BaseCommand):
         GREEN = "\033[32m" if use_color else ""
         RESET = "\033[0m" if use_color else ""
 
+        # -v aligns the commits one column after the widest name, as git does.
+        column = max(names.display_width(name) for name, _ in branches)
         for branch_name, is_current in branches:
             if is_current:
                 prefix = f"{GREEN}* {branch_name}{RESET}"
-                label_width = len(branch_name) + 2
             else:
                 prefix = f"  {branch_name}"
-                label_width = len(branch_name) + 2
 
             if options.verbose:
                 try:
@@ -166,9 +167,8 @@ class BranchCommand(BaseCommand):
                         subject = commit_obj.message.split("\n", 1)[0].strip()
                     except ObjectNotFoundError:  # listed without a subject, as by git
                         pass  # (a corrupt commit is fatal, as in git)
-                # Align column output
-                padding = max(1, 20 - label_width)
-                print(f"{prefix}{' ' * padding} {sha[:7]} {subject}".rstrip())
+                padding = " " * (column - names.display_width(branch_name))
+                print(f"{prefix}{padding} {sha[:7]} {subject}".rstrip())
             else:
                 print(prefix)
         return 0

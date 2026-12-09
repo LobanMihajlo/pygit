@@ -2,10 +2,13 @@
 Cross-compatibility tests for branch management against native Git (DD Section 7, M4).
 """
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 
+from hypothesis import assume, given, settings, strategies as st
 import pytest
 
 from pygit.cli import main
@@ -239,10 +242,195 @@ def test_branch_refused_by_a_ref_in_the_way_matches_git(
     _same_run(tmp_path, repo, ["branch", new])
 
 
-@pytest.mark.parametrize("args", [[], ["-a"], ["--all"], ["-f"]], ids=["plain", "all", "all_long", "force_alone"])
+@pytest.mark.parametrize("args", [[], ["-a"], ["--all"], ["-f"], ["-v"]],
+                         ids=["plain", "all", "all_long", "force_alone", "verbose"])
 def test_branch_listing_matches_git(repo: Path, capsys: pytest.CaptureFixture, args: list[str]):
     """Every form that lists prints what git prints (no remotes: -a adds nothing)."""
     _two_branches_and_a_side_commit(repo)
     capsys.readouterr()
     assert main(["branch", *args]) == 0
     assert capsys.readouterr().out == run_git(repo, "branch", *args).stdout
+
+
+# Branch names beyond ASCII. git stores a branch name as bytes: in the ref's path and,
+# for the current branch, in HEAD ("ref: refs/heads/<name>"). Every command that reads
+# or writes a name must use the same bytes: a command that encodes it another way
+# fails halfway (checkout switched the files but not HEAD) or prints another name.
+WIDE_NAMES = [
+    pytest.param("ünï", id="latin_two_bytes"),
+    pytest.param("🙂", id="emoji_four_bytes"),
+    pytest.param("b\udcff", id="not_utf8"),  # the byte 0xff, as Python holds it (surrogateescape)
+]
+DATE = "1700000000 +0000"
+
+
+def _commit_file(name: str, content: str, date: str = DATE) -> None:
+    Path(name).write_text(content)
+    assert main(["add", name]) == 0
+    assert main(["commit", "-m", name, "--author", "A <a@example.com>", "--date", date]) == 0
+
+
+@pytest.fixture
+def forked(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    A function that makes main: c1 -> c2 (adds g) and branch <name> at c1, plus one
+    commit of its own on <name> when diverged (so a merge needs a merge commit).
+    """
+    with open(repo / ".pygit" / "config", "a") as config:
+        config.write("[user]\n\tname = A\n\temail = a@example.com\n")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", DATE)
+
+    def _make(name: str, diverged: bool = False) -> Path:
+        _commit_file("a.txt", "a\n")
+        assert main(["branch", name]) == 0
+        _commit_file("g", "g\n", "1700000100 +0000")
+        if diverged:
+            assert main(["checkout", name]) == 0
+            _commit_file("b.txt", "b\n", "1700000200 +0000")
+            assert main(["checkout", "main"]) == 0
+        return repo
+
+    return _make
+
+
+def _head_and_refs(repo: Path) -> dict[str, bytes]:
+    git_dir = repo / ".pygit"
+    return {p.relative_to(git_dir).as_posix(): p.read_bytes()
+            for p in [git_dir / "HEAD", *(git_dir / "refs").rglob("*")] if p.is_file()}
+
+
+def _same_as_git(tmp_path: Path, repo: Path, capsysbinary, args: list[str], compare_out: bool = False) -> None:
+    """Run `pygit <args>` on repo and `git <args>` on a copy made first; compare the exit
+    code, HEAD and every ref, and the bytes of stdout when it is data (a listing, a log)."""
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+    capsysbinary.readouterr()
+    code = main(args)
+    out = capsysbinary.readouterr().out
+    git = subprocess.run(["git", "--git-dir=.pygit", "--work-tree=.", *args], cwd=git_copy, capture_output=True)
+    assert (code, _head_and_refs(repo)) == (git.returncode, _head_and_refs(git_copy))
+    if compare_out:
+        assert out == git.stdout
+
+
+@pytest.mark.parametrize("name", WIDE_NAMES)
+def test_branch_create_with_a_wide_name_matches_git(tmp_path: Path, repo_with_commit, capsysbinary, name: str):
+    repo, _ = repo_with_commit
+    _same_as_git(tmp_path, repo, capsysbinary, ["branch", name])
+
+
+@pytest.mark.parametrize("args", [["branch"], ["branch", "-v"]], ids=["list", "verbose"])
+def test_branch_listing_of_wide_names_matches_git(tmp_path: Path, forked, capsysbinary, args: list[str]):
+    """All names at once: git sorts by bytes, and pads -v by display width."""
+    repo = forked("ünï")
+    for param in WIDE_NAMES:
+        if param.values[0] != "ünï":
+            assert main(["branch", param.values[0]]) == 0
+    assert main(["branch", "日本"]) == 0  # wide in a terminal: two columns per letter
+    assert main(["branch", "e\u0301"]) == 0  # 'e' and a combining accent: one column
+    _same_as_git(tmp_path, repo, capsysbinary, args, compare_out=True)
+
+
+@pytest.mark.parametrize("name", WIDE_NAMES)
+def test_checkout_of_a_wide_name_matches_git(tmp_path: Path, forked, capsysbinary, name: str):
+    repo = forked(name)
+    _same_as_git(tmp_path, repo, capsysbinary, ["checkout", name])
+    assert not (repo / "g").exists()  # the files switched too
+
+
+@pytest.mark.parametrize("name", WIDE_NAMES)
+def test_checkout_new_branch_with_a_wide_name_matches_git(tmp_path: Path, repo_with_commit, capsysbinary, name: str):
+    repo, _ = repo_with_commit
+    _same_as_git(tmp_path, repo, capsysbinary, ["checkout", "-b", name])
+
+
+@pytest.mark.parametrize("name", WIDE_NAMES)
+def test_log_of_a_wide_name_matches_git(tmp_path: Path, forked, capsysbinary, name: str):
+    repo = forked(name, diverged=True)
+    _same_as_git(tmp_path, repo, capsysbinary, ["log", name], compare_out=True)
+
+
+@pytest.mark.parametrize("name", WIDE_NAMES)
+def test_branch_delete_of_a_wide_name_matches_git(tmp_path: Path, forked, capsysbinary, name: str):
+    repo = forked(name)
+    _same_as_git(tmp_path, repo, capsysbinary, ["branch", "-D", name])
+
+
+@pytest.mark.parametrize("name", WIDE_NAMES)
+def test_merge_of_a_wide_name_records_the_name_like_git(tmp_path: Path, forked, capsysbinary, name: str):
+    """A merge commit's message names the branch ("Merge branch '<name>'"), in its bytes.
+    pygit's merge commit takes the current time, so the commits are compared by their
+    parents and message, not by SHA."""
+    repo = forked(name, diverged=True)
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+    assert main(["merge", name]) == 0
+    subprocess.run(["git", "--git-dir=.pygit", "--work-tree=.", "merge", "--no-edit", name], cwd=git_copy,
+                   check=True, capture_output=True)
+    show = ["git", "--git-dir=.pygit", "log", "-1", "--format=%P%n%B", "main"]
+    assert (subprocess.run(show, cwd=repo, capture_output=True).stdout
+            == subprocess.run(show, cwd=git_copy, capture_output=True).stdout)
+
+
+# Generated names: letters of one, two and four UTF-8 bytes, a byte that is not UTF-8,
+# and the characters git's name rules are about ('/', '@', '-', '.'). Most drawn names
+# are invalid; git's exit code decides each, so the rules are compared too.
+NAME_ALPHABET = ["a", "b", "ü", "я", "日", "🙂", "\udcff", "/", "@", "-", "."]
+
+
+@pytest.fixture(scope="module")
+def branch_base(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """main: c1 -> c2 (adds g); branch a at c1, so a name a/... is refused (a ref is in
+    the way). Built once: each example works on copies."""
+    repo = tmp_path_factory.mktemp("branch_base")
+    cwd = os.getcwd()
+    try:
+        os.chdir(repo)
+        assert main(["init"]) == 0
+        _commit_file("c.txt", "c\n")
+        assert main(["branch", "a"]) == 0
+        _commit_file("g", "g\n", "1700000100 +0000")
+    finally:
+        os.chdir(cwd)
+    return repo
+
+
+def _worktree(repo: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
+
+
+def _run_both(pygit_repo: Path, git_repo: Path, args: list[str]) -> None:
+    """The same command in each; the exit code, HEAD, the refs and the worktree must match."""
+    cwd = os.getcwd()
+    try:
+        os.chdir(pygit_repo)
+        code = main(args)
+    finally:
+        os.chdir(cwd)
+    git = subprocess.run(["git", "--git-dir=.pygit", "--work-tree=.", *args], cwd=git_repo, capture_output=True)
+    assert (code, _head_and_refs(pygit_repo), _worktree(pygit_repo)) == \
+        (git.returncode, _head_and_refs(git_repo), _worktree(git_repo)), git.stderr
+
+
+@settings(max_examples=150, deadline=None)
+@given(name=st.lists(st.sampled_from(NAME_ALPHABET), min_size=1, max_size=6).map("".join))
+def test_generated_branch_names_go_through_branch_and_checkout_like_git(branch_base: Path, repository_check, name: str):
+    """
+    `branch <name>` then `checkout <name>`; and, from the start, `checkout -b <name>`.
+    Three names are not compared, each for a stated reason:
+    - one that is the root as a path ('.', 'a/..'): git restores the files of the
+      index from it (exit 0); pygit does not restore paths (DD 1.1) and refuses (1);
+    - '@' alone, and a name with '...': git reads them as revisions (HEAD, and A...B,
+      the merge base of A and B); revision syntax is refused (DD 1.1);
+    - '--' alone: git's path mode with no path (exit 0); pygit has no path mode.
+    """
+    assume(os.path.normpath(name) != "." and name not in ("@", "--") and "..." not in name)
+    with tempfile.TemporaryDirectory() as tmp:
+        for scenario in ([["branch", name], ["checkout", name]], [["checkout", "-b", name]]):
+            pygit_repo, git_repo = Path(tmp) / "pygit", Path(tmp) / "git"
+            for repo in (pygit_repo, git_repo):
+                shutil.rmtree(repo, ignore_errors=True)
+                shutil.copytree(branch_base, repo, symlinks=True)
+            for args in scenario:
+                _run_both(pygit_repo, git_repo, args)
+            repository_check(pygit_repo / ".pygit")

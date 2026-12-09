@@ -133,6 +133,16 @@ reads it via `git --git-dir=.pygit`.
   the author. The first commit, where git refuses too, is compared with git in
   `tests/compat/test_compat_cli.py`.
 
+- No abbreviated long options (`--forc` for `--force`): git accepts a prefix that is unique
+  among its own options, but pygit knows fewer options, so a prefix unique in pygit can be
+  ambiguous in git (`branch --a`), where git refuses (129). pygit refuses every abbreviation
+  (129) instead of acting where git refuses (test in `tests/unit/test_cli_dispatch.py`).
+- `checkout <path>` does not restore paths (DD 1.1). A target that is no branch or commit
+  but matches tracked files ('.', a directory, a file) is refused with exit 1 and "pygit
+  checkout does not restore paths", where git restores them (exit 0); a path outside the
+  repository and one matching nothing get git's answers (tests in `tests/unit/test_checkout.py`;
+  excluded from the generated branch-name test in `tests/compat/test_compat_branch.py`).
+
 ## Known limitations (accepted; remove an entry if it is ever addressed)
 
 - Not in the DD: myers_diff does not slide a change past equal lines as git's xdiff does: for

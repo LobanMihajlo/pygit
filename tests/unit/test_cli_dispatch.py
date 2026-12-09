@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from pygit.cli import build_parser, main
+from pygit.cli import build_parser, main, parse_command_line
 from pygit.core.commands.add import AddCommand, AddOptions
 from pygit.core.commands.base import CommandLineError
 from pygit.core.commands.branch import CreateBranch, DeleteBranches, ListBranches, branch_options
@@ -39,6 +39,8 @@ def test_unknown_command_exits_1(capsys: pytest.CaptureFixture):
     pytest.param(["branch", "--bogus"], id="unknown_option"),
     pytest.param(["checkout"], id="missing_argument"),
     pytest.param(["checkout", "-b"], id="option_without_its_value"),
+    pytest.param(["branch", "--a"], id="abbreviated_option"),  # git: ambiguous (--all, --abbrev, ...)
+    pytest.param(["branch", "--forc", "x"], id="abbreviation_unique_in_pygit"),
     pytest.param(["log", "-n", "x"], id="not_a_number"),
     pytest.param(["init", "a", "b"], id="extra_argument"),
 ])
@@ -56,7 +58,7 @@ def test_help_exits_0(capsys: pytest.CaptureFixture):
 def _selected(options_of, argv: list):
     """The options record a command line selects, or the (message, exit code) of its refusal."""
     try:
-        return options_of(build_parser().parse_args(argv))
+        return options_of(parse_command_line(build_parser(), argv))
     except CommandLineError as e:
         return str(e), e.exit_code
 
@@ -103,6 +105,11 @@ def test_branch_command_line_selects_one_mode(argv: list, expected):
     pytest.param(["checkout", "-b", "n", "main", "x"],
                  ("fatal: Cannot update paths and switch to branch 'n' at the same time.", 128),
                  id="create_with_a_path"),
+    pytest.param(["checkout", "-b", "-x"], CreateAndSwitch("-x"), id="create_name_like_an_option"),
+    pytest.param(["checkout", "-bn"], CreateAndSwitch("n"), id="create_value_attached"),
+    pytest.param(["checkout", "-b", "n", "--", "main"], CreateAndSwitch("n", "main"), id="create_start_after_dashes"),
+    pytest.param(["checkout"], ("usage: pygit checkout [-f] <branch|commit>\n"
+                                "   or: pygit checkout [-f] -b <new-branch> [<start-point>]", 129), id="no_target"),
     pytest.param(["checkout", "main", "a.txt", "b.txt"],
                  ("error: pygit checkout does not restore paths: 'a.txt' 'b.txt'", 1), id="switch_with_paths"),
 ])
@@ -114,6 +121,8 @@ def test_checkout_command_line_selects_one_mode(argv: list, expected):
     pytest.param(["merge", "feat"], MergeTarget("feat"), id="target"),
     pytest.param(["merge", "-m", "msg", "feat"], MergeTarget("feat", "msg"), id="short_message"),
     pytest.param(["merge", "--message", "msg", "feat"], MergeTarget("feat", "msg"), id="long_message"),
+    pytest.param(["merge", "-m", "-x", "feat"], MergeTarget("feat", "-x"), id="message_like_an_option"),
+    pytest.param(["merge", "--message", "--", "feat"], MergeTarget("feat", "--"), id="message_is_dashes"),
     pytest.param(["merge", "--abort"], AbortMerge(), id="abort"),
     pytest.param(["merge"], ("fatal: No commit specified to merge.", 128), id="no_target"),
     pytest.param(["merge", "--abort", "feat"], ("fatal: --abort expects no arguments", 129),

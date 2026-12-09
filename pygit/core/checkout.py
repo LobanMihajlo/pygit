@@ -26,7 +26,7 @@ from pygit.core.refs import (
     set_head_to_branch,
 )
 from pygit.core.tree import flatten_tree
-from pygit.core.worktree import is_modified, materialize_entry, remove_worktree_path
+from pygit.core.worktree import is_modified, materialize_entry, remove_worktree_path, to_repo_path
 from pygit.storage.lockfile import LockFile
 from pygit.storage.objects import ObjectNotFoundError, read_object
 
@@ -343,6 +343,31 @@ def _new_branch_at_head(repo_root: Path, name: str, head_sha: str) -> CheckoutRe
     return CheckoutResult(CheckoutStatus.NEW_BRANCH, head_sha, name, files_updated=0, files_removed=0)
 
 
+class PathsNotRestoredError(RefError):
+    """A checkout target that names tracked paths, which git would restore (DD 1.1:
+    pygit does not restore paths). git exits 0 there; pygit refuses (1)."""
+    exit_code = 1
+
+
+def _not_a_branch_or_commit(repo_root: Path, target: str) -> RefError:
+    """
+    The refusal for a target that names no branch and no commit. git then reads the
+    target as a path to restore from the index, so the answer depends on the path:
+    - outside the repository ('/', '..'): refused as git refuses it, 128 (raised by
+      to_repo_path);
+    - matching tracked files, as git matches a path (the file itself, or a directory
+      holding one; '.' is the whole tree): pygit does not restore paths and says so,
+      since "did not match" would name a wrong cause;
+    - anything else: git's "did not match" (1). An untracked file matches nothing,
+      as in git: a path is matched against the index, not the disk.
+    """
+    path = to_repo_path(repo_root, target)
+    tracked = [e.path for e in Index.read_from(repo_root).all_entries()]
+    if any(path == "" or p == path or p.startswith(path + "/") for p in tracked):
+        return PathsNotRestoredError(f"pygit checkout does not restore paths: '{target}'")
+    return RefError(f"pathspec '{target}' did not match any file(s) known to git", exit_code=1)
+
+
 class NotACommitError(RefError):
     """The target names an object that is missing or not a commit (git: fatal, exit 128)."""
 
@@ -412,7 +437,7 @@ def checkout(
                 pass
         resolved = branch_sha or resolve_ref(repo_root, target)
         if not resolved:
-            raise RefError(f"pathspec '{target}' did not match any file(s) known to git", exit_code=1)
+            raise _not_a_branch_or_commit(repo_root, target)
         target_commit_sha = resolved
         target_branch = target if branch_sha else None
     _verify_commit(repo_root, target_commit_sha, rev)

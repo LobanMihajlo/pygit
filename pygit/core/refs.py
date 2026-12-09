@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from typing import Callable, Dict, Optional, Tuple
 
+from pygit import names
 from pygit.errors import PygitError
 from pygit.storage.fs import atomic_write, fsync_dir
 from pygit.storage.lockfile import LockFile
@@ -147,10 +148,7 @@ def read_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
     if raw is None:
         raise RefError(f"HEAD file not found at {head_file}")
     if raw.startswith(b"ref:"):
-        try:
-            refname = raw[4:].decode("utf-8").strip()
-        except UnicodeDecodeError:
-            refname = ""
+        refname = names.from_bytes(raw[4:]).strip()
         if not refname.startswith("refs/") or not is_valid_refname(refname):
             raise RefError("HEAD is corrupt: not a valid symbolic ref")
         return refname, None
@@ -220,7 +218,7 @@ def update_head(
 
 def _write_head(repo_root: Path, content: str) -> None:
     with LockFile(repo_root / ".pygit" / "HEAD") as lock:
-        lock.write(content.encode("ascii"))
+        lock.write(names.to_bytes(content))
         lock.commit()
 
 
@@ -246,7 +244,7 @@ def write_merge_state(repo_root: Path, merge_head_sha: str, message: str) -> Non
     reads without MERGE_HEAD.
     """
     git_dir = repo_root / ".pygit"
-    atomic_write(git_dir / "MERGE_MSG", message.encode("utf-8"))
+    atomic_write(git_dir / "MERGE_MSG", names.to_bytes(message))
     atomic_write(git_dir / "MERGE_HEAD", f"{merge_head_sha}\n".encode("ascii"))
 
 
