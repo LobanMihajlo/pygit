@@ -446,7 +446,9 @@ class MergeState:
     What the repository holds before `merge <branch>`. ours and theirs are each a commit
     on top of base; None puts that branch at the base commit itself (ours None: the merge
     is a fast-forward; theirs None: it is already up to date). index None means the index
-    equals HEAD; disk None means the worktree equals the index.
+    equals HEAD; disk None means the worktree equals the index. head_state says what
+    HEAD is: main ("branch"), main's commit detached ("detached"), or a branch with no
+    commit yet ("unborn": HEAD's tree is empty and the merge is a fast-forward from it).
     """
     base: dict
     ours: dict | None
@@ -454,10 +456,17 @@ class MergeState:
     index: dict | None = None
     disk: dict | None = None
     branch: str = "feat"
+    head_state: str = "branch"
 
     @property
     def head(self) -> dict:
+        if self.head_state == "unborn":
+            return {}
         return self.base if self.ours is None else self.ours
+
+    @property
+    def fast_forward(self) -> bool:
+        return self.ours is None or self.head_state == "unborn"
 
 
 def _valid_tree(tree: dict) -> bool:
@@ -491,10 +500,11 @@ def merge_states(draw) -> MergeState:
     base = draw(tree.filter(_valid_tree))
     ours = None if draw(st.integers(0, 4)) == 0 else _edit_tree(draw, base)
     theirs = _edit_tree(draw, base)
-    head = base if ours is None else ours
+    head_state = draw(st.sampled_from(["branch", "branch", "detached", "unborn"]))
+    head = {} if head_state == "unborn" else base if ours is None else ours
     index = _edit_tree(draw, head) if draw(st.integers(0, 4)) == 0 else None
     disk = _edit_tree(draw, head if index is None else index) if draw(st.booleans()) else None
-    return MergeState(base, ours, theirs, index, disk, draw(st.sampled_from(["feat", "f/x"])))
+    return MergeState(base, ours, theirs, index, disk, draw(st.sampled_from(["feat", "f/x"])), head_state)
 
 
 def _git_sees_a_rename(base: dict, ours: dict, theirs: dict) -> bool:
@@ -545,6 +555,10 @@ def _build_merge_repo(repo: Path, state: MergeState) -> None:
     for ref, tree in (("main", state.ours), (state.branch, state.theirs)):
         _git(repo, "update-ref", f"refs/heads/{ref}", base_commit if tree is None else commit(tree, base_commit))
     Path(scratch_index).unlink()
+    if state.head_state == "detached":
+        _git(repo, "update-ref", "--no-deref", "HEAD", _git_out(repo, "rev-parse", "main").strip())
+    elif state.head_state == "unborn":
+        _git(repo, "symbolic-ref", "HEAD", "refs/heads/fresh")
 
     index = state.head if state.index is None else state.index
     fill_index(index)
@@ -585,9 +599,13 @@ def _merge_snapshot(repo: Path, git_dir: str) -> dict:
             else:
                 worktree[rel] = ("file", p.read_bytes(), bool(p.stat().st_mode & 0o100))
     merge_head = repo / git_dir / "MERGE_HEAD"
+    git_dir_arg = f"--git-dir={repo / git_dir}"
     return {
-        "index": _git_out(repo, f"--git-dir={repo / git_dir}", "ls-files", "--stage"),
-        "HEAD tree and parents": _git_out(repo, f"--git-dir={repo / git_dir}", "rev-parse", "HEAD^{tree}", "HEAD^@"),
+        "index": _git_out(repo, git_dir_arg, "ls-files", "--stage"),
+        "HEAD names": _git_out(repo, git_dir_arg, "symbolic-ref", "-q", "HEAD", check=False),
+        # empty while the branch has no commit
+        "HEAD tree and parents": _git_out(repo, git_dir_arg, "rev-parse", "-q", "--verify", "HEAD^{tree}", check=False)
+        + _git_out(repo, git_dir_arg, "rev-parse", "HEAD^@", check=False),
         "MERGE_HEAD": merge_head.read_text() if merge_head.exists() else None,
         "worktree": worktree,
     }
@@ -614,7 +632,23 @@ def _assert_merge_matches_git(state: MergeState, repository_check) -> None:
 # Hand-picked merges, one per rule. Each id says what git does in that case.
 # STAGED: main adds d/x, feat edits b; the 3-way merge is clean when nothing is staged.
 STAGED_BASE, STAGED_OURS, STAGED_THEIRS = {"a": 0, "b": 0}, {"a": 0, "b": 0, "d/x": 0}, {"a": 0, "b": 1}
+# UNBORN: HEAD names a branch with no commit; feat holds a and d/x.
+UNBORN = MergeState({"a": 0}, None, {"a": 0, "d/x": 1}, head_state="unborn")
 MERGE_SCENARIOS = [
+    # a branch with no commit: the merge is a fast-forward from an empty tree
+    pytest.param(UNBORN, id="unborn_branch_fast_forwards_to_the_target"),
+    pytest.param(replace(UNBORN, index={"n": 2}), id="unborn_branch_keeps_a_staged_unrelated_file"),
+    pytest.param(replace(UNBORN, index={"a": 0}), id="unborn_branch_takes_a_staged_file_equal_to_the_target"),
+    pytest.param(replace(UNBORN, index={"a": 2}), id="unborn_branch_refuses_a_staged_file_the_target_changes_128"),
+    pytest.param(replace(UNBORN, disk={"a": 0}), id="unborn_branch_refuses_an_untracked_file_even_if_equal_128"),
+    pytest.param(replace(UNBORN, disk={"d": 2}), id="unborn_branch_refuses_an_untracked_file_where_a_dir_goes_128"),
+    pytest.param(replace(UNBORN, disk={"n": 2}), id="unborn_branch_keeps_an_untracked_unrelated_file"),
+    pytest.param(replace(UNBORN, index={"n": 2}, disk={"n": 3}), id="unborn_branch_keeps_a_staged_file_edited_since"),
+    # a detached HEAD merges like a branch, and the merge commit moves HEAD only
+    pytest.param(MergeState({"a": 0}, {"a": 0, "b": 0}, {"a": 1}, head_state="detached"),
+                 id="detached_head_3way_merge_commits_on_HEAD"),
+    pytest.param(MergeState({"a": 0}, None, {"a": 1}, head_state="detached"),
+                 id="detached_head_fast_forwards"),
     # a conflict in a file with CRLF line ends: the marker lines end with CRLF too
     pytest.param(MergeState({"a": 21}, {"a": 22}, {"a": 23}), id="crlf_content_conflict_crlf_markers"),
     # file/directory conflicts are decided on the merge's outcome
@@ -724,7 +758,7 @@ def test_merge_matches_native_git_in_chosen_scenarios(state: MergeState, reposit
 @settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(state=merge_states())
 def test_merge_matches_native_git_on_generated_states(state: MergeState, repository_check):
-    if state.ours is not None:  # a fast-forward merges nothing
+    if not state.fast_forward:  # a fast-forward merges nothing
         assume(not _git_sees_a_rename(state.base, state.ours, state.theirs))
     if state.index is not None:
         # A fast-forward is a checkout of theirs: git silently drops a staged file that
@@ -742,14 +776,14 @@ def _fast_forward_over_an_untracked_link(state: MergeState) -> bool:
     untracked data (see CLAUDE.md; pinned in tests/unit/test_checkout.py).
     """
     index = state.head if state.index is None else state.index
-    under_d = {p for p in set(state.base) | set(state.theirs) if p == "d" or p.startswith("d/")}
+    under_d = {p for p in set(state.head) | set(state.theirs) if p == "d" or p.startswith("d/")}
     return (
-        state.ours is None
+        state.fast_forward
         and state.disk is not None
         and "d" in state.disk
         and MERGE_VERSIONS[state.disk["d"]][0] == 0o120000
         and any(p.startswith("d/") for p in index)
-        and any(state.theirs.get(p) != state.base.get(p) for p in under_d)
+        and any(state.theirs.get(p) != state.head.get(p) for p in under_d)
     )
 
 

@@ -161,6 +161,9 @@ def test_checkout_file_permissions_match_native_git_under_umask(repo: Path, tmp_
 # Each maps path -> version (an index into VERSIONS). index is derived from main and
 # disk from index by random edits, so that most paths are unchanged (like real work)
 # and the interesting mixes (staged + dirty + untracked + file/dir swaps) all occur.
+# HEAD is main, main's commit detached, or a branch with no commit yet (unborn: HEAD's
+# tree is empty, and the index holds whatever was staged before a first commit); the
+# command is `checkout feat`, `checkout -b new` or `checkout -b new feat`.
 # Git builds the repository; then `git checkout` and `pygit checkout` run on two
 # copies and must agree: both refuse, or both succeed with the same index, HEAD and
 # worktree. On refusal, both copies must be untouched.
@@ -225,7 +228,11 @@ def _git(repo: Path, *args: str, stdin: str | None = None, env: dict | None = No
     ).stdout
 
 
-def _build_repo(repo: Path, main: dict, feat: dict, index: dict, disk: dict) -> None:
+HEAD_STATES = ["branch", "detached", "unborn"]
+COMMANDS = [["feat"], ["-b", "new"], ["-b", "new", "feat"]]
+
+
+def _build_repo(repo: Path, main: dict, feat: dict, index: dict, disk: dict, head_state: str = "branch") -> None:
     _git(repo, "init", "-q", "-b", "main")
     shas = [
         subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, input=content,
@@ -250,6 +257,10 @@ def _build_repo(repo: Path, main: dict, feat: dict, index: dict, disk: dict) -> 
         commit_sha = _git(repo, "commit-tree", tree_sha, "-m", branch).strip()
         _git(repo, "update-ref", f"refs/heads/{branch}", commit_sha)
     (repo / ".git" / "scratch-index").unlink()
+    if head_state == "detached":
+        _git(repo, "update-ref", "--no-deref", "HEAD", _git(repo, "rev-parse", "main").strip())
+    elif head_state == "unborn":
+        _git(repo, "symbolic-ref", "HEAD", "refs/heads/fresh")
 
     load_index(index, DIFF_ENV)
     for path, v in sorted(disk.items()):
@@ -264,7 +275,7 @@ def _build_repo(repo: Path, main: dict, feat: dict, index: dict, disk: dict) -> 
 
 
 def _snapshot(repo: Path, git_dir: str) -> dict:
-    """Everything a checkout can change: HEAD, the index (as git reads it), the worktree."""
+    """Everything a checkout can change: HEAD, the branches, the index (as git reads it), the worktree."""
     worktree = {}
     for root, dirs, files in os.walk(repo):
         dirs[:] = [d for d in dirs if d not in (".git", ".pygit")]
@@ -280,6 +291,7 @@ def _snapshot(repo: Path, git_dir: str) -> dict:
                 worktree[rel] = ("file", p.read_bytes(), bool(p.stat().st_mode & stat.S_IXUSR))
     return {
         "HEAD": (repo / git_dir / "HEAD").read_text(),
+        "branches": _git(repo, f"--git-dir={repo / git_dir}", "for-each-ref", "refs/heads"),
         "index": _git(repo, f"--git-dir={repo / git_dir}", "ls-files", "--stage"),
         "worktree": worktree,
     }
@@ -293,27 +305,38 @@ def _file_dir_clash(t1: dict, t2: dict) -> bool:
 
 
 @settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-@given(state=repo_states(), force=st.booleans())
+@given(state=repo_states(), force=st.booleans(), head_state=st.sampled_from(HEAD_STATES),
+       command=st.sampled_from(COMMANDS))
 # Cases this test found while pygit's planner was written (state = main, feat, index, disk):
-@example(state=({"a": 0, "b": 0}, {}, {}, {"b": 0}), force=False)  # deletion lands on untracked b
-@example(state=({"a": 0, "b": 0, "d": 0}, {}, {}, {"d/x": 0}), force=False)  # ... on untracked dir d/
-@example(state=({"a": 0, "d/x": 0}, {}, {}, {"d": 0}), force=False)  # ... under untracked file d
-@example(state=({"a": 0, "d/y": 0}, {}, {"d/y": 0}, {"d": 0}), force=False)  # d/y's parent became a file
-def test_checkout_matches_native_git_on_generated_states(state, force, repository_check):
+@example(state=({"a": 0, "b": 0}, {}, {}, {"b": 0}), force=False, head_state="branch", command=["feat"])  # deletion lands on untracked b
+@example(state=({"a": 0, "b": 0, "d": 0}, {}, {}, {"d/x": 0}), force=False, head_state="branch", command=["feat"])  # ... on untracked dir d/
+@example(state=({"a": 0, "d/x": 0}, {}, {}, {"d": 0}), force=False, head_state="branch", command=["feat"])  # ... under untracked file d
+@example(state=({"a": 0, "d/y": 0}, {}, {"d/y": 0}, {"d": 0}), force=False, head_state="branch", command=["feat"])  # d/y's parent became a file
+# -f -b without a start point is a forced checkout of HEAD: the staged new file b goes
+@example(state=({}, {}, {"b": 0}, {"b": 0}), force=True, head_state="branch", command=["-b", "new"])
+# on a branch with no commit, -b only renames it (with -f too): staged and edited files stay
+@example(state=({}, {"a": 0}, {"b": 0}, {"b": 1}), force=False, head_state="unborn", command=["-b", "new"])
+@example(state=({}, {"a": 0}, {"b": 0}, {"b": 1}), force=True, head_state="unborn", command=["-b", "new"])
+@example(state=({}, {"a": 0}, {}, {}), force=False, head_state="unborn", command=["-b", "fresh"])  # its own name
+@example(state=({}, {"a": 0}, {}, {}), force=False, head_state="unborn", command=["-b", "feat"])  # exists: refused
+@example(state=({}, {"a": 0}, {}, {}), force=False, head_state="unborn", command=["-b", "a..b"])  # invalid: refused
+@example(state=({}, {"a": 0}, {"b": 0}, {"b": 0}), force=False, head_state="unborn", command=["-b", "new", "feat"])
+def test_checkout_matches_native_git_on_generated_states(state, force, head_state, command, repository_check):
     main, feat, index, disk = state
-    # Git silently drops a staged file that clashes (file vs dir) with main or feat;
+    head = {} if head_state == "unborn" else main
+    # Git silently drops a staged file that clashes (file vs dir) with HEAD or feat;
     # pygit refuses or keeps it instead (pinned by named tests in test_checkout.py).
-    assume(not _file_dir_clash(index, main) and not _file_dir_clash(index, feat))
+    assume(not _file_dir_clash(index, head) and not _file_dir_clash(index, feat))
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp) / "base"
         base.mkdir()
-        _build_repo(base, main, feat, index, disk)
+        _build_repo(base, main, feat, index, disk, head_state)
         with_git, with_pygit = Path(tmp) / "git", Path(tmp) / "pygit"
         shutil.copytree(base, with_git, symlinks=True)
         shutil.copytree(base, with_pygit, symlinks=True)
         (with_pygit / ".git").rename(with_pygit / ".pygit")
 
-        args = ["checkout", *(["-f"] if force else []), "feat"]
+        args = ["checkout", *(["-f"] if force else []), *command]
         git_rc = subprocess.run(["git", *args], cwd=with_git, capture_output=True, env=DIFF_ENV).returncode
         cwd = os.getcwd()
         try:

@@ -100,10 +100,15 @@ class StagedChangesError(MergeError):
 class WorkingTreeCollisionError(MergeError):
     """Raised when updating the worktree to the merge result would lose local changes or untracked files."""
 
-    def __init__(self, message: str, fast_forward: bool):
+    def __init__(self, message: str, exit_code: int):
         super().__init__(message)
-        # git exits 1 when a fast-forward refuses, 2 when the merge strategy refuses
-        self.exit_code = 1 if fast_forward else 2
+        self.exit_code = exit_code
+
+
+# git's exit code when the worktree update refuses: a fast-forward refuses with 1, the
+# merge strategy with 2, and a merge into a branch with no commit dies (its read-tree
+# fails) with 128.
+REFUSED_FAST_FORWARD, REFUSED_MERGE, REFUSED_INTO_UNBORN = 1, 2, 128
 
 
 class NotSomethingWeCanMergeError(RefError):
@@ -385,7 +390,7 @@ def _plan_worktree_update(
     index: Index,
     head_tree: Dict[str, Tuple[int, str]],
     merged_tree: Dict[str, Tuple[int, str]],
-    fast_forward: bool,
+    refusal_exit_code: int,
 ) -> CheckoutPlan:
     """
     Plan moving the worktree and the index from HEAD's tree to the merged tree with
@@ -399,15 +404,16 @@ def _plan_worktree_update(
     plan = plan_checkout(repo_root, index, head_tree, merged_tree, force=False)
     message = plan.refusal_message("merge")
     if message:
-        raise WorkingTreeCollisionError(message, fast_forward)
+        raise WorkingTreeCollisionError(message, refusal_exit_code)
     return plan
 
 
 def _fast_forward_worktree(
-    repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, str]], target_tree: Dict[str, Tuple[int, str]]
+    repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, str]], target_tree: Dict[str, Tuple[int, str]],
+    refusal_exit_code: int = REFUSED_FAST_FORWARD,
 ) -> None:
     """Runs inside update_index(): a fast-forward is a switch to the target tree."""
-    plan = _plan_worktree_update(repo_root, index, head_tree, target_tree, fast_forward=True)
+    plan = _plan_worktree_update(repo_root, index, head_tree, target_tree, refusal_exit_code)
     apply_checkout_plan(repo_root, plan, index)
 
 
@@ -439,7 +445,7 @@ def _apply_tree_merge(
     staged = index.staged_changes(head_tree)
     if staged:
         raise StagedChangesError(staged)
-    plan = _plan_worktree_update(repo_root, index, head_tree, result.tree, fast_forward=False)
+    plan = _plan_worktree_update(repo_root, index, head_tree, result.tree, REFUSED_MERGE)
 
     # Every check passed. MERGE_HEAD goes in before the first worktree write, so a merge
     # interrupted from here on is always recognisable as one (and can be aborted).
@@ -465,9 +471,9 @@ class MergeResult:
     status: MergeStatus
     head_sha: str
     target_sha: str
-    merge_base: str
+    merge_base: Optional[str] = None  # None when merged into a branch with no commit
     merge_commit_sha: Optional[str] = None
-    old_head_sha: Optional[str] = None
+    old_head_sha: Optional[str] = None  # None when merged into a branch with no commit
     conflicts: List[str] = field(default_factory=list)
     messages: List[str] = field(default_factory=list)
 
@@ -573,15 +579,26 @@ def merge(
 
     # Resolve HEAD and Target
     current_branch, head_sha = get_head(repo_root)
-    if head_sha is None:
-        raise NotSomethingWeCanMergeError(branch_or_commit)
-
     try:
         target_sha = resolve_commit(repo_root, branch_or_commit)
     except UnsupportedRevisionError:
         raise  # a revision form pygit does not read: not a name that names nothing
     except RefError:
         raise NotSomethingWeCanMergeError(branch_or_commit) from None
+
+    def tree_of(commit_sha: str) -> str:
+        return parse_commit(read_object(repo_root, commit_sha)[1]).tree_sha
+
+    if head_sha is None:
+        # The current branch has no commit yet (DD Section 5.3): as in git, merging is a
+        # fast-forward from nothing. The target's files are written (refused if they
+        # would overwrite an untracked file or a staged change), then the branch is
+        # created at the target's commit; it must still have none (expected_old_sha).
+        target_tree = flatten_tree(repo_root, tree_of(target_sha))
+        update_index(repo_root, lambda index: _fast_forward_worktree(repo_root, index, {}, target_tree,
+                                                                     REFUSED_INTO_UNBORN))
+        update_head(repo_root, target_sha, expected_old_sha=None)
+        return MergeResult(status=MergeStatus.FAST_FORWARD, head_sha=target_sha, target_sha=target_sha)
 
     # Build Commit DAG & Compute Merge Base (LCA)
     graph = load_commit_graph(repo_root, [head_sha, target_sha])
@@ -600,9 +617,6 @@ def merge(
             target_sha=target_sha,
             merge_base=merge_base,
         )
-
-    def tree_of(commit_sha: str) -> str:
-        return parse_commit(read_object(repo_root, commit_sha)[1]).tree_sha
 
     ours_tree_sha = tree_of(head_sha)
     head_tree = flatten_tree(repo_root, ours_tree_sha)

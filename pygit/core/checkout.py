@@ -53,7 +53,7 @@ class CheckoutStatus(StrEnum):
 class CheckoutResult:
     """Summary of checkout operation."""
     status: CheckoutStatus
-    target_commit_sha: str
+    target_commit_sha: Optional[str]  # None after `checkout -b` on an unborn branch
     branch_name: Optional[str]  # None when DETACHED
     files_updated: int
     files_removed: int
@@ -344,6 +344,18 @@ def _new_branch_at_head(repo_root: Path, name: str, head_sha: str) -> CheckoutRe
     return CheckoutResult(CheckoutStatus.NEW_BRANCH, head_sha, name, files_updated=0, files_removed=0)
 
 
+def _rename_unborn_branch(repo_root: Path, name: str) -> CheckoutResult:
+    """
+    `checkout -b <name>` on a branch that has no commit yet (DD Section 5.3), as git
+    does it: there is no commit to start the new branch at, so HEAD just names the new
+    branch, which is unborn too. The name is checked as for any new branch; the index
+    and the worktree are not touched (staged files stay staged).
+    """
+    check_new_branch(repo_root, name, force=False)
+    set_head_to_branch(repo_root, name)
+    return CheckoutResult(CheckoutStatus.NEW_BRANCH, None, name, files_updated=0, files_removed=0)
+
+
 class PathsNotRestoredError(RefError):
     """A checkout target that names tracked paths, which git would restore (DD 1.1:
     pygit does not restore paths). git exits 0 there; pygit refuses (1)."""
@@ -411,8 +423,11 @@ def checkout(
     while the index is unmerged, and clear merge state, as git does.
     """
     current_branch, current_commit = get_head(repo_root)
-    if create_branch_flag and start_point is None and current_commit is not None:
-        return _new_branch_at_head(repo_root, target, current_commit)
+    if create_branch_flag and start_point is None:
+        if current_commit is None:  # even with --force: git has no commit to reset to
+            return _rename_unborn_branch(repo_root, target)
+        if not force:  # with --force, git's -b is a forced checkout of HEAD: the full path below
+            return _new_branch_at_head(repo_root, target, current_commit)
 
     # 1. Target resolution
     if create_branch_flag:

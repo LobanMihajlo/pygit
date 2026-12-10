@@ -83,7 +83,8 @@ class MergeCommand(BaseCommand):
             print("Already up to date.")
             return 0
         elif result.status == MergeStatus.FAST_FORWARD:
-            print(f"Updating {result.old_head_sha[:7]}..{result.head_sha[:7]}")
+            if result.old_head_sha is not None:  # else the branch had no commit to update from
+                print(f"Updating {result.old_head_sha[:7]}..{result.head_sha[:7]}")
             print("Fast-forward")
             return 0
         elif result.status == MergeStatus.CLEAN:

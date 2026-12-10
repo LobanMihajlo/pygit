@@ -780,3 +780,30 @@ def test_checkout_of_a_path_outside_the_repository_is_fatal(tracked_dir: Path, r
     assert capsys.readouterr().err == f"fatal: {target}: '{target}' is outside repository at '{tracked_dir}'\n"
     assert repo_state(tracked_dir) == before
 
+
+
+def test_checkout_new_branch_on_a_branch_with_no_commit_renames_it(repo: Path, capsys):
+    """
+    Right after init, `checkout -b feature` names the unborn branch anew (DD Section
+    5.3): HEAD names feature, no branch ref is written (there is no commit), and a
+    staged file stays staged. A taken or invalid name is refused as for any new branch.
+    """
+    (repo / "staged.txt").write_text("s\n", encoding="utf-8")
+    assert main(["add", "staged.txt"]) == 0
+    capsys.readouterr()
+
+    assert main(["checkout", "-b", "feature"]) == 0
+
+    assert get_head(repo) == ("feature", None)
+    assert not (repo / ".pygit" / "refs" / "heads" / "feature").exists()
+    assert [e.path for e in Index.read_from(repo).all_entries()] == ["staged.txt"]
+    assert capsys.readouterr().err == "Switched to a new branch 'feature'\n"
+
+
+def test_checkout_new_branch_on_a_branch_with_no_commit_refuses_a_bad_name(repo: Path, capsys):
+    capsys.readouterr()
+
+    assert main(["checkout", "-b", "a..b"]) == 128
+
+    assert get_head(repo) == ("main", None)
+    assert capsys.readouterr().err == "fatal: 'a..b' is not a valid branch name\n"

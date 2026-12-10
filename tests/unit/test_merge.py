@@ -728,3 +728,45 @@ def test_clean_merge_refuses_when_the_branch_lost_its_commit(repo: Path, diverge
     assert capsys.readouterr().err == (
         f"fatal: HEAD moved during the merge (merged into main at {c_main[:7]}, now main (no commits)): "
         "nothing committed\n")
+
+
+@pytest.fixture
+def unborn_fresh(repo: Path) -> str:
+    """main has a commit with a.txt; HEAD names fresh, a branch with no commit yet, and
+    the index and worktree are empty. Returns main's SHA."""
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    c_main = _commit_all(repo, "Main")
+    (repo / ".pygit" / "HEAD").write_text("ref: refs/heads/fresh\n")
+    (repo / ".pygit" / "index").unlink()
+    (repo / "a.txt").unlink()
+    return c_main
+
+
+def test_merge_into_a_branch_with_no_commit_fast_forwards(repo: Path, unborn_fresh: str, capsys):
+    """DD Section 5.3: the branch is created at the target's commit and its files are
+    written; there is no old commit to print an 'Updating' line for."""
+    capsys.readouterr()
+
+    assert main(["merge", "main"]) == 0
+
+    assert get_head(repo) == ("fresh", unborn_fresh)
+    assert (repo / "a.txt").read_text() == "a\n"
+    assert [e.path for e in Index.read_from(repo).all_entries()] == ["a.txt"]
+    assert capsys.readouterr().out == "Fast-forward\n"
+
+
+def test_merge_into_a_branch_with_no_commit_refuses_over_an_untracked_file(repo: Path, unborn_fresh: str, capsys):
+    """An untracked file where the target has one is refused even with the same content
+    (git dies: exit 128); nothing changes and the branch stays without a commit."""
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    capsys.readouterr()
+
+    assert main(["merge", "main"]) == 128
+
+    assert get_head(repo) == ("fresh", None)
+    assert (repo / "a.txt").read_text() == "a\n"
+    assert capsys.readouterr().err == (
+        "fatal: The following untracked working tree files would be overwritten by merge:\n"
+        "\ta.txt\n"
+        "Please move or remove them before you merge.\n"
+        "Aborting\n")
