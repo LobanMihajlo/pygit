@@ -34,6 +34,7 @@ from pygit.core.refs import (
     UnsupportedRevisionError,
     clear_merge_state,
     get_head,
+    matched_ref,
     resolve_commit,
     update_head,
     write_merge_state,
@@ -525,6 +526,25 @@ def abort_merge(repo_root: Path) -> None:
     update_index(repo_root, lambda index: _reset_merge(repo_root, index, head_tree))
 
 
+# What a merged name is called in the default message, by the ref it resolved through.
+_MERGED_KINDS = (("refs/heads/", "branch"), ("refs/tags/", "tag"), ("refs/remotes/", "remote-tracking branch"))
+
+
+def merge_title(name: str, ref: Optional[str], current_branch: Optional[str]) -> str:
+    """
+    git's default merge message (fmt-merge-msg; DD Section 5.3). The name is kept as
+    typed and called after the ref it resolved through (matched_ref): a branch, a tag,
+    a remote-tracking branch, and otherwise (a SHA, ORIG_HEAD, refs/x) a commit. ' into
+    <current branch>' follows unless that branch is main or master, and ' into HEAD' on
+    a detached HEAD.
+    """
+    kind = next((kind for prefix, kind in _MERGED_KINDS if ref is not None and ref.startswith(prefix)), "commit")
+    title = f"Merge {kind} '{name}'"
+    if current_branch not in ("main", "master"):
+        title += f" into {current_branch or 'HEAD'}"
+    return title
+
+
 def _commented(text: str) -> str:
     """
     text as comment lines of a commit message, as git writes them: '#' before every
@@ -610,13 +630,14 @@ def merge(
         ours_label="HEAD",
         theirs_label=branch_or_commit,
     )
+    title = merge_title(branch_or_commit, matched_ref(repo_root, branch_or_commit), current_branch)
     if res.clean:
-        merge_msg = message if message else f"Merge branch '{branch_or_commit}'\n"
+        merge_msg = message if message else f"{title}\n"
         # A clean merge commits at once: fail on a missing identity before writing
         # anything, not after the worktree has been updated (git checks it first too).
         resolve_identity(repo_root)
     else:
-        title = message.strip() if message else f"Merge branch '{branch_or_commit}'"
+        title = message.strip() if message else title
         conflicts = "".join(_commented(f"\t{path}") for path in sorted(res.conflicts, key=names.to_bytes))
         merge_msg = f"{title}\n\n# Conflicts:\n{conflicts}"
     update_index(repo_root, lambda index: _apply_tree_merge(repo_root, index, head_tree, res, target_sha, merge_msg))

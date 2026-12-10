@@ -304,14 +304,33 @@ def _lookup(repo_root: Path, ref_name: str) -> Optional[str]:
         return sha
     if _SHA_TEXT.fullmatch(ref_name):
         return ref_name.lower()
+    found = _find_ref(repo_root, ref_name)
+    return None if found is None else found[1]
+
+
+def _find_ref(repo_root: Path, ref_name: str) -> Optional[Tuple[str, str]]:
+    """(ref, sha) for the first _REF_LOOKUP candidate holding a SHA, or None."""
     if not is_valid_refname(ref_name):
         return None
     for pattern in _REF_LOOKUP:
-        raw = _read_file(repo_root / ".pygit" / pattern.format(ref_name))
+        ref = pattern.format(ref_name)
+        raw = _read_file(repo_root / ".pygit" / ref)
         sha = None if raw is None else _sha_in(raw)
         if sha is not None:
-            return sha
+            return ref, sha
     return None
+
+
+def matched_ref(repo_root: Path, ref_name: str) -> Optional[str]:
+    """
+    The ref a revision name resolves through, as git's dwim_ref finds it: 'main' ->
+    'refs/heads/main', 'v1' -> 'refs/tags/v1' (a tag comes before a branch of the same
+    name), 'ORIG_HEAD' -> 'ORIG_HEAD'. None for HEAD, a full SHA, or a name no ref has.
+    """
+    if ref_name == "HEAD" or _SHA_TEXT.fullmatch(ref_name):
+        return None
+    found = _find_ref(repo_root, ref_name)
+    return None if found is None else found[0]
 
 
 # Where a suffix operator starts: ~n, ^n, ^{type}, @{...}, :path.

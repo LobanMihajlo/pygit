@@ -890,3 +890,85 @@ def test_merge_message_is_cleaned_up_like_git(tmp_path: Path, repo: Path, messag
     assert code == git.returncode == exit_code
     assert _merge_snapshot(repo, ".pygit") == _merge_snapshot(git_copy, ".pygit")
     assert stored_message(repo) == stored_message(git_copy)
+
+
+def _named_merge_repo(repo: Path, conflict: bool) -> str:
+    """
+    base <- feat (adds feat.txt, or changes base.txt) and base <- main (adds main.txt, or
+    changes base.txt), so `merge feat` on main is a real merge: clean, or a conflict.
+    feat's commit is also reachable through refs of every kind; returns its SHA.
+    """
+    author = ["--author", "A <a@example.com>"]
+    (repo / ".pygit" / "config").write_text("[user]\n\tname = A\n\temail = a@example.com\n")
+    (repo / "base.txt").write_text("base\n")
+    assert _pygit_in(repo, "add", "base.txt") == 0
+    assert _pygit_in(repo, "commit", "-m", "base", *author, "--date", "1700000000 +0000") == 0
+    for i, branch in enumerate(["feat", "main"]):
+        if branch == "feat":
+            assert _pygit_in(repo, "checkout", "-b", "feat") == 0
+        else:
+            assert _pygit_in(repo, "checkout", "main") == 0
+        changed = "base.txt" if conflict else f"{branch}.txt"
+        (repo / changed).write_text(f"{branch}\n")
+        assert _pygit_in(repo, "add", changed) == 0
+        assert _pygit_in(repo, "commit", "-m", branch, *author, "--date", f"{1700000100 + i} +0000") == 0
+    feat = _git_out(repo, "--git-dir=.pygit", "rev-parse", "feat").strip()
+    for ref in ["refs/tags/v1", "refs/remotes/origin/feat", "refs/remotes/origin/HEAD", "refs/other",
+                "ORIG_HEAD", "refs/tags/both", "refs/heads/both"]:
+        (repo / ".pygit" / ref).parent.mkdir(parents=True, exist_ok=True)
+        (repo / ".pygit" / ref).write_text(f"{feat}\n")
+    return feat
+
+
+def _on(branch: str):
+    """Make `branch` current (at main's commit); 'detached' detaches HEAD there."""
+    def switch(repo: Path) -> None:
+        if branch == "detached":
+            main_sha = _git_out(repo, "--git-dir=.pygit", "rev-parse", "main").strip()
+            assert _pygit_in(repo, "checkout", main_sha) == 0
+        elif branch != "main":
+            assert _pygit_in(repo, "checkout", "-b", branch) == 0
+    return switch
+
+
+# (name merged, current branch). The name may use {0} (feat's SHA) and {1} (in capitals).
+MESSAGE_NAMES = [
+    *[pytest.param(name, "main", id=f"{kind}_{name}") for kind, name in [
+        ("branch", "feat"), ("branch", "refs/heads/feat"), ("branch", "heads/feat"),
+        ("tag", "v1"), ("tag", "tags/v1"), ("tag_before_branch", "both"),
+        ("remote", "origin/feat"), ("remote", "remotes/origin/feat"), ("remote", "refs/remotes/origin/feat"),
+        ("remote_head", "origin"),
+        ("other_ref", "refs/other"), ("other_ref", "other"), ("sha_file", "ORIG_HEAD"),
+        ("sha", "{0}"), ("sha_in_capitals", "{1}"),
+    ]],
+    *[pytest.param(name, current, id=f"{name}_on_{current}") for name, current in [
+        ("feat", "master"), ("feat", "topic"), ("feat", "detached"), ("feat", "main_x"),
+        ("{0}", "topic"), ("v1", "detached"), ("origin/feat", "master"),
+    ]],
+]
+
+
+@pytest.mark.parametrize("conflict", [False, True], ids=["clean_commit", "conflict_MERGE_MSG"])
+@pytest.mark.parametrize(("name", "current"), MESSAGE_NAMES)
+def test_default_merge_message_is_gits(tmp_path: Path, repo: Path, name: str, current: str, conflict: bool):
+    """
+    Without -m, the merge commit's message (or MERGE_MSG, when the merge conflicts) is
+    git's: the name as typed, called a branch, tag, remote-tracking branch or commit by
+    the ref it resolves through, and ' into <current>' unless that is main or master.
+    """
+    feat = _named_merge_repo(repo, conflict)
+    name = name.format(feat, feat.upper())
+    _on(current)(repo)
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+
+    code = _pygit_in(repo, "merge", name)
+    git = _git(git_copy, "--git-dir=.pygit", "--work-tree=.", "merge", "--no-edit", name, check=False)
+
+    assert code == git.returncode == (1 if conflict else 0)
+    if conflict:
+        assert (repo / ".pygit" / "MERGE_MSG").read_bytes() == (git_copy / ".pygit" / "MERGE_MSG").read_bytes()
+    else:
+        def stored_message(where: Path) -> str:  # the commit's text after its header
+            return _git_out(where, "--git-dir=.pygit", "cat-file", "commit", "HEAD").split("\n\n", 1)[1]
+        assert stored_message(repo) == stored_message(git_copy)

@@ -1,8 +1,8 @@
 """
 Revision names resolved like git (gitrevisions(7)), checked through every command that
-takes one: log, branch <name> <start-point> and checkout <rev>. Each case runs pygit on
-the repository and git on a copy of it, and compares the exit code, log's output and
-the state the command leaves (error messages are each tool's own).
+takes one: log, branch <name> <start-point>, checkout <rev> and merge <rev>. Each case
+runs pygit on the repository and git on a copy of it, and compares the exit code, log's
+output and the state the command leaves (error messages are each tool's own).
 
 What a name means: a full SHA; 'HEAD'; a file in the git directory holding a SHA
 (ORIG_HEAD, MERGE_HEAD); or refs/<name>, refs/tags/<name>, refs/heads/<name>, ... in
@@ -29,14 +29,22 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+MISSING_SHA = "1234567890123456789012345678901234567890"
+
+
 def _history(repo: Path) -> list[str]:
-    """first <- second on main; returns their SHAs oldest first."""
+    """
+    first <- second on main. Returns the SHAs of the two commits (oldest first), then of
+    first.txt's blob and first's tree (objects that are no commit), then one no object has.
+    """
     shas = []
     for i, name in enumerate(["first", "second"]):
         (repo / f"{name}.txt").write_text(f"{name}\n")
         main(["add", f"{name}.txt"])
         main(["commit", "-m", name, "--author", "A <a@example.com>", "--date", f"{1700000000 + i} +0000"])
         shas.append(_git(repo, "rev-parse", "HEAD").stdout.strip())
+    shas += [_git(repo, "rev-parse", f"{shas[0]}:first.txt").stdout.strip(),
+             _git(repo, "rev-parse", f"{shas[0]}^{{tree}}").stdout.strip(), MISSING_SHA]
     return shas
 
 
@@ -61,7 +69,7 @@ def _nothing(repo: Path, shas: list[str]) -> None:
     pass
 
 
-# (prepare, revision). The revision may use {0}/{1} for the SHAs of the two commits.
+# (prepare, revision). The revision may use {0}..{4} for the SHAs _history returns.
 NAMES = [
     pytest.param(_nothing, "main", id="branch_name"),
     pytest.param(_nothing, "refs/heads/main", id="full_ref_name"),
@@ -69,6 +77,9 @@ NAMES = [
     pytest.param(_write("ORIG_HEAD", lambda s: f"{s[0]}\n"), "ORIG_HEAD", id="file_in_git_dir_holding_a_sha"),
     pytest.param(_tag, "v1", id="tag_made_by_git"),
     pytest.param(_nothing, "{0}", id="full_sha"),
+    pytest.param(_nothing, "{2}", id="sha_of_a_blob"),
+    pytest.param(_nothing, "{3}", id="sha_of_a_tree"),
+    pytest.param(_nothing, "{4}", id="sha_no_object_has"),
     pytest.param(_config, "config", id="config_is_not_a_ref"),
     pytest.param(_nothing, "index", id="binary_index_is_not_a_ref"),
     pytest.param(_nothing, "objects", id="directory_is_not_a_ref"),
@@ -131,6 +142,26 @@ def test_checkout_target_resolves_like_git(tmp_path: Path, repo: Path, prepare, 
     git = _git(git_copy, "checkout", rev)
     assert code == git.returncode
     for state in (["symbolic-ref", "-q", "HEAD"], ["rev-parse", "HEAD"], ["ls-files", "--stage"]):
+        assert _git(repo, *state).stdout == _git(git_copy, *state).stdout, state
+
+
+@pytest.mark.parametrize(("prepare", "rev"), NAMES)
+def test_merge_target_resolves_like_git(tmp_path: Path, repo: Path, prepare, rev):
+    """
+    merge <rev> on a branch at first: a name for second fast-forwards, one for first is
+    already merged, and a name that is no commit (a blob, a tree, a missing object, no
+    ref) is not something we can merge (git: exit 1, nothing changed).
+    """
+    git_copy, rev = _prepared(tmp_path, repo, prepare, rev)
+    for where in (repo, git_copy):
+        _git(where, "checkout", "-q", "-b", "side", "HEAD~1").check_returncode()
+
+    code = main(["merge", rev])
+
+    git = _git(git_copy, "merge", rev)
+    assert code == git.returncode
+    for state in (["symbolic-ref", "-q", "HEAD"], ["rev-parse", "HEAD"], ["ls-files", "--stage"],
+                  ["rev-parse", "-q", "--verify", "MERGE_HEAD"]):
         assert _git(repo, *state).stdout == _git(git_copy, *state).stdout, state
 
 
