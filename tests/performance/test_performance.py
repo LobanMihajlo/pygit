@@ -153,23 +153,76 @@ def test_myers_diff_of_a_1mb_file_with_400_changes():
     assert seconds < 2.0
 
 
-def test_myers_diff_of_a_1mb_file_stays_within_its_memory_budget():
-    """
-    The search keeps a copy of its frontier for every step d of the edit script
-    (to trace the path back), so memory grows with the square of the number of
-    changes (DD 5.1). With 400 scattered changes that must stay small. tracemalloc
-    slows Python down, so the time is measured in the test above, not here.
-    """
-    a, b, _, _ = _scattered_changes(lines=20_000, changes=400, seed=1)
-
+def _peak_memory_of_myers(a: List[bytes], b: List[bytes]) -> int:
+    """The peak memory (bytes) tracemalloc sees while myers_diff runs. tracemalloc slows
+    Python down, so times are measured in other tests."""
     tracemalloc.start()
     try:
         myers_diff(a, b)
-        _, peak = tracemalloc.get_traced_memory()
+        return tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
 
-    assert peak < 150 * 1024 * 1024
+
+def test_myers_diff_of_a_1mb_file_stays_within_its_memory_budget():
+    """The search keeps no frontier of an earlier step (DD 5.1: linear space), so 400
+    scattered changes in 1 MB need little more than the lines themselves."""
+    a, b, _, _ = _scattered_changes(lines=20_000, changes=400, seed=1)
+
+    assert _peak_memory_of_myers(a, b) < 150 * 1024 * 1024
+
+
+def _rewritten(lines: int) -> tuple[List[bytes], List[bytes]]:
+    """A file of about 0.5 MB for 10,000 lines, and the same number of other lines."""
+    return ([f"old line {i}: {i * 7919 % 10007:05d} of the first version\n".encode() for i in range(lines)],
+            [f"new line {i}: {i * 7907 % 10007:05d} of the second one\n".encode() for i in range(lines)])
+
+
+def test_myers_diff_of_a_rewritten_file():
+    """
+    Bug 30: a file rewritten as a whole (D = N + M). The old search kept every step's
+    frontier, memory O(D^2), and ran out of memory here. Oracle: all lines deleted
+    and inserted; time and memory within budget.
+    """
+    a, b = _rewritten(10_000)
+
+    edits, seconds = _timed(myers_diff, a, b)
+
+    assert compute_numstat(edits) == (10_000, 10_000)
+    assert seconds < 2.0
+    assert _peak_memory_of_myers(a, b) < 150 * 1024 * 1024
+
+
+def test_myers_diff_of_a_rewritten_block_in_a_large_file():
+    """Bug 30: 3,000 consecutive lines of 40,000 replaced (the old search needed 1.3 GB)."""
+    a = [f"line {i}\n".encode() for i in range(40_000)]
+    b = a[:20_000] + [f"replaced {i}\n".encode() for i in range(3_000)] + a[23_000:]
+
+    edits, seconds = _timed(myers_diff, a, b)
+
+    assert apply_patch(a, edits) == b"".join(b)
+    assert compute_numstat(edits) == (3_000, 3_000)
+    assert seconds < 2.0
+    assert _peak_memory_of_myers(a, b) < 150 * 1024 * 1024
+
+
+def test_myers_diff_of_lines_that_all_match_somewhere():
+    """
+    No line can be left out of the search (each occurs in the other file), so the
+    search itself does all the work, with D in the thousands. Oracle: the script turns
+    a into b, and its size equals git's `--minimal` diff of the same input (its count
+    is fixed by the seed); memory stays linear.
+    """
+    rng = random.Random(1)
+    a = [rng.choice([b"x\n", b"y\n", b"z\n"]) for _ in range(4_000)]
+    b = [rng.choice([b"x\n", b"y\n", b"z\n"]) for _ in range(4_000)]
+
+    edits, seconds = _timed(myers_diff, a, b)
+
+    assert apply_patch(a, edits) == b"".join(b)
+    assert compute_numstat(edits) == (1_137, 1_137)
+    assert seconds < 3.0
+    assert _peak_memory_of_myers(a, b) < 20 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------

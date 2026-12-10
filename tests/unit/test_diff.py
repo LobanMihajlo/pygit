@@ -5,12 +5,16 @@ Unit tests for Myers Diff Algorithm, Core Diff Engine, and 'pygit diff' command 
 import argparse
 from dataclasses import replace
 from pathlib import Path
+import random
+import tracemalloc
+
 import pytest
 
 from pygit.cli import main
+import pygit.algo.diff as diff_module
 from pygit.algo.diff import (
     Edit,
-    _myers_core,
+    _mark_changes,
     apply_patch,
     compute_numstat,
     format_hunk_header,
@@ -313,19 +317,20 @@ def test_apply_patch_detects_corrupt_script():
 
 
 @pytest.mark.parametrize(("a", "b", "expected"), [
-    pytest.param([b"x\n", b"y\n"], [b"x\n", b"y\n"],
-                 [Edit("equal", b"x\n", 5, 7), Edit("equal", b"y\n", 6, 8)], id="equal_sequences"),
-    pytest.param([b"x\n", b"p\n", b"y\n"], [b"x\n", b"q\n", b"y\n"],
-                 [Edit("equal", b"x\n", 5, 7), Edit("delete", b"p\n", 6, None),
-                  Edit("insert", b"q\n", None, 8), Edit("equal", b"y\n", 7, 9)], id="starts_with_an_equal_line"),
+    pytest.param([1, 2], [1, 2], ([False, False], [False, False]), id="equal_sequences"),
+    pytest.param([1, 2, 3], [1, 4, 3], ([False, True, False], [False, True, False]), id="equal_first_and_last"),
+    pytest.param([], [1, 2], ([], [True, True]), id="all_insertions"),
+    pytest.param([1, 2], [], ([True, True], []), id="all_deletions"),
+    pytest.param([1, 2, 3, 4], [2, 3, 9, 4], ([True, False, False, False], [False, False, True, False]),
+                 id="split_at_the_middle_snake"),
 ])
-def test_myers_core_on_sequences_with_a_common_start(a, b, expected):
+def test_mark_changes_on_sequences_with_equal_ends(a, b, expected):
     """
-    myers_diff cuts the common prefix and suffix before the search, so through it the
-    search always starts at a mismatch. The search itself handles any input: equal
-    lines at the start are its first snake, and offsets shift every index.
+    myers_diff cuts the common prefix and suffix and the lines without a match before
+    the search, so through it the search starts at a mismatch. _mark_changes itself
+    handles any input: each box loses its equal first and last lines first.
     """
-    assert _myers_core(a, b, a_offset=5, b_offset=7) == expected
+    assert _mark_changes(a, b) == expected
 
 
 def test_apply_patch_accepts_a_as_lines():
@@ -523,3 +528,60 @@ def test_diff_path_outside_the_repository_is_refused(repo: Path, capsys: pytest.
 
     assert main(["diff", "--", outside]) == 128
     assert capsys.readouterr().err == f"fatal: {outside}: '{outside}' is outside repository at '{repo}'\n"
+
+
+def test_myers_diff_memory_does_not_grow_with_the_square_of_the_changes():
+    """
+    DD 5.1: linear space. 600 lines against 600, all of which match somewhere, so the
+    search does all the work (about 170 changes each way). A search that keeps a copy
+    of its frontier for every step needs over 5 MB here; the linear one, under 0.2 MB.
+    The performance tests (-m performance) check the large files of Bug 30.
+    """
+    rng = random.Random(1)
+    a = [rng.choice([b"x\n", b"y\n", b"z\n"]) for _ in range(600)]
+    b = [rng.choice([b"x\n", b"y\n", b"z\n"]) for _ in range(600)]
+
+    tracemalloc.start()
+    try:
+        edits = myers_diff(a, b)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert apply_patch(a, edits) == b"".join(b)
+    assert peak < 1024 * 1024
+
+
+@pytest.mark.parametrize(("a", "b", "searched"), [
+    pytest.param([b"o1\n", b"o2\n", b"o3\n"], [b"n1\n", b"n2\n"], ([], []), id="rewritten_file_needs_no_search"),
+    pytest.param([b"x\n", b"y\n", b"z\n"], [b"x\n", b"z\n", b"y\n", b"x\n"], ([b"y\n", b"z\n"], [b"z\n", b"y\n", b"x\n"]),
+                 id="match_in_the_common_prefix_counts"),
+    pytest.param([b"x\n", b"z\n", b"y\n", b"x\n"], [b"x\n", b"y\n", b"z\n"], ([b"z\n", b"y\n", b"x\n"], [b"y\n", b"z\n"]),
+                 id="match_in_the_common_prefix_counts_either_way"),
+    pytest.param([b"a\n", b"q\n", b"b\n"], [b"b\n", b"r\n", b"a\n"], ([b"a\n", b"b\n"], [b"b\n", b"a\n"]),
+                 id="only_lines_with_a_match_are_searched"),
+])
+def test_lines_that_cannot_match_are_left_out_of_the_search(monkeypatch, a, b, searched):
+    """
+    A line of the middle part (after the common prefix and suffix) that occurs nowhere
+    in the other file can match nothing: it is a change, and the search (the expensive
+    step, O(ND)) never sees it. A file rewritten as a whole therefore needs no search
+    at all. As in git's xdiff, a line counts as occurring when the other file has it
+    anywhere, its common prefix or suffix included: which lines the search sees
+    decides which of several equally short scripts it finds.
+    """
+    seen = []
+    real = diff_module._mark_changes
+
+    def recording(xs, ys):
+        seen.append((xs, ys))
+        return real(xs, ys)
+
+    monkeypatch.setattr(diff_module, "_mark_changes", recording)
+    edits = myers_diff(a, b)
+
+    assert apply_patch(a, edits) == b"".join(b)
+    numbers = {}  # the search sees each line as a number, the same for equal lines
+    for line in a + b:
+        numbers.setdefault(line, len(numbers))
+    assert seen == [([numbers[x] for x in searched[0]], [numbers[y] for y in searched[1]])]

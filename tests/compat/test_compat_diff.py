@@ -10,7 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import assume, example, given, settings, strategies as st
 import pytest
 
 from pygit.algo.diff import (
@@ -194,13 +194,15 @@ def _pygit_and_git_diff(repo: Path, capsysbinary, cached: bool = False) -> tuple
     return pygit_out, git.stdout
 
 
-def _hunks_of_pygit_and_git(tmp_path: Path, a: bytes, b: bytes, context: int | None) -> tuple[str, str]:
+def _hunks_of_pygit_and_git(tmp_path: Path, a: bytes, b: bytes, context: int | None,
+                            minimal: bool = False) -> tuple[str, str]:
     """
     The hunks (from the first '@@' on) of pygit's unified diff of a and b and of
     `git diff --no-index`. context=None is pygit's default context (what `pygit diff`
     uses) against git's default; a number is passed as context_lines and as -U.
-    Every line differs from every other, so the shortest diff is unique and git's
-    heuristics, which only choose between equally short diffs, play no part.
+    No line repeats within a file, so git cannot slide a change along equal lines (which
+    pygit does not do); where several diffs are equally short, both choose the same one
+    as they search alike (myers_diff follows git's xdiff).
     """
     hunks = generate_unified_hunks(myers_diff(split_lines(a), split_lines(b)),
                                    **({} if context is None else {"context_lines": context}))
@@ -208,11 +210,77 @@ def _hunks_of_pygit_and_git(tmp_path: Path, a: bytes, b: bytes, context: int | N
     (tmp_path / "a").write_bytes(a)
     (tmp_path / "b").write_bytes(b)
     git = subprocess.run(
-        ["git", "diff", "--no-index", "--no-color", *([] if context is None else [f"-U{context}"]), "a", "b"],
+        ["git", "diff", "--no-index", "--no-color", *(["--minimal"] if minimal else []),
+         *([] if context is None else [f"-U{context}"]), "a", "b"],
         cwd=tmp_path, env=GIT_ENV, capture_output=True, text=True,
     )
     assert git.returncode == 1  # the files differ
     return ours[ours.index("@@"):], git.stdout[git.stdout.index("@@"):]
+
+
+# Files without a repeated line, from a few tokens: two files share many lines in
+# another order, so many diffs have several shortest edit scripts to choose from.
+TOKENS = [f"{i}\n".encode() for i in range(10)]
+
+
+@settings(max_examples=150, deadline=None)
+@given(a=st.permutations(TOKENS).flatmap(lambda p: st.integers(0, 10).map(lambda n: p[:n])),
+       b=st.permutations(TOKENS).flatmap(lambda p: st.integers(0, 10).map(lambda n: p[:n])))
+@example(a=[b"1\n", b"2\n"], b=[b"2\n", b"1\n"])
+def test_generated_diff_chooses_the_edit_script_git_chooses(tmp_path_factory, a: list[bytes], b: list[bytes]):
+    """Equally short edit scripts: pygit prints the hunks `git diff` prints, so it
+    picks git's script among them (DD Section 5.1; files where git would slide a
+    change are a known limitation, so no line repeats here)."""
+    assume(a != b)
+    ours, git = _hunks_of_pygit_and_git(tmp_path_factory.mktemp("diff"), b"".join(a), b"".join(b), None)
+
+    assert ours == git
+
+
+def _git_could_slide(lines: list[bytes], changed: list[bool]) -> bool:
+    """Whether a run of changed lines could move one line along equal lines (its last
+    line equals the line before it, or its first the line after it). git's xdiff moves
+    such a run after its search (pygit does not); a run that cannot move stays put."""
+    start = None
+    for i, flag in enumerate(changed + [False]):
+        if flag and start is None:
+            start = i
+        elif not flag and start is not None:
+            if (start > 0 and lines[start - 1] == lines[i - 1]) or (i < len(lines) and lines[start] == lines[i]):
+                return True
+            start = None
+    return False
+
+
+@settings(max_examples=200, deadline=None)
+@given(a=st.lists(st.sampled_from([b"0\n", b"1\n", b"2\n"]), max_size=22),
+       b=st.lists(st.sampled_from([b"0\n", b"1\n", b"2\n"]), max_size=22))
+@example(a=[b"0\n", b"0\n", b"0\n", b"0\n", b"0\n", b"1\n", b"0\n", b"1\n", b"1\n", b"0\n", b"0\n",
+            b"0\n", b"1\n", b"1\n", b"0\n", b"1\n", b"0\n", b"0\n", b"0\n", b"1\n", b"1\n"],
+         b=[b"1\n", b"0\n"])
+@example(a=[b"0\n", b"1\n", b"1\n", b"0\n", b"0\n"], b=[b"1\n", b"0\n"])  # a 0 of a matches only b's suffix
+@example(a=[b"1\n", b"0\n", b"0\n", b"0\n", b"2\n"], b=[b"0\n", b"1\n"])  # the backward search's tie decides
+def test_generated_diff_of_repeated_lines_chooses_like_git(tmp_path_factory, a: list[bytes], b: list[bytes]):
+    """
+    Files of repeated lines have many equally short edit scripts. Where none of pygit's
+    changes could slide (git would move it, a known limitation), git's search is the
+    whole answer, and `git diff --minimal` must print pygit's hunks: the same search
+    (DD Section 5.1) makes the same choice. Without --minimal, git leaves frequent lines
+    out of its search, which can change its choice; pygit's diff is always minimal.
+    """
+    edits = myers_diff(a, b)
+    changed_a = [False] * len(a)
+    changed_b = [False] * len(b)
+    for edit in edits:
+        if edit.op == "delete":
+            changed_a[edit.a_idx] = True
+        elif edit.op == "insert":
+            changed_b[edit.b_idx] = True
+    assume(a != b and not _git_could_slide(a, changed_a) and not _git_could_slide(b, changed_b))
+
+    ours, git = _hunks_of_pygit_and_git(tmp_path_factory.mktemp("diff"), b"".join(a), b"".join(b), None, minimal=True)
+
+    assert ours == git
 
 
 def _numbered(lines: range) -> bytes:

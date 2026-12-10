@@ -4,7 +4,7 @@ Implements Eugene Myers' 1986 O(ND) greedy shortest-edit-script algorithm on byt
 """
 
 from dataclasses import dataclass
-from typing import List, Literal, Optional, Tuple
+from typing import Dict, List, Literal, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -117,186 +117,177 @@ def apply_patch(a_data: bytes | List[bytes], edits: List[Edit]) -> bytes:
 
 def myers_diff(a: List[bytes], b: List[bytes]) -> List[Edit]:
     """
-    Computes the Shortest Edit Script (SES) between sequences a and b
-    using Eugene Myers' 1986 O(ND) Difference Algorithm.
+    The Shortest Edit Script (SES) from a to b: Myers' O(ND) algorithm in linear space
+    (DD Section 5.1), in the steps git's xdiff takes with --minimal, so that where
+    several scripts are equally short pygit chooses the one git chooses (before git
+    slides a change along equal lines, which pygit does not):
 
-    Includes an O(N) leading-prefix and trailing-suffix optimization to prune
-    identical lines prior to the O(ND) search loop.
+    1. the common prefix and suffix are equal lines;
+    2. a middle line that occurs nowhere in the other file can match nothing: it is
+       changed, and left out of the search;
+    3. the remaining lines are compared by _mark_changes (the middle snake, divided in
+       half recursively), which marks the lines of the shortest script as changed.
+
+    Memory is O(N + M): no step keeps the search frontier of an earlier one, so a file
+    rewritten as a whole (D close to N) needs no more memory than a small change.
     """
-    n = len(a)
-    m = len(b)
+    n, m = len(a), len(b)
+    prefix = 0
+    while prefix < min(n, m) and a[prefix] == b[prefix]:
+        prefix += 1
+    suffix = 0
+    while suffix < min(n, m) - prefix and a[n - 1 - suffix] == b[m - 1 - suffix]:
+        suffix += 1
 
-    # 1. Prefix trimming (O(N))
-    prefix_len = 0
-    min_len = min(n, m)
-    while prefix_len < min_len and a[prefix_len] == b[prefix_len]:
-        prefix_len += 1
+    # Equal lines get equal numbers, so the search compares ints, not byte strings.
+    numbers: Dict[bytes, int] = {}
+    num_a = [numbers.setdefault(line, len(numbers)) for line in a]
+    num_b = [numbers.setdefault(line, len(numbers)) for line in b]
+    # Counted over the whole file, the common prefix and suffix included, as xdiff
+    # counts its lines before it trims the ends: a middle line equal to a line of the
+    # other file's prefix stays in the search.
+    in_a = set(num_a)
+    in_b = set(num_b)
 
-    # 2. Suffix trimming (O(N))
-    suffix_len = 0
-    max_suffix = min_len - prefix_len
-    while suffix_len < max_suffix and a[n - 1 - suffix_len] == b[m - 1 - suffix_len]:
-        suffix_len += 1
+    changed_a = [False] * n
+    changed_b = [False] * m
+    kept_a = []  # positions in a of the middle lines that may match
+    for i in range(prefix, n - suffix):
+        if num_a[i] in in_b:
+            kept_a.append(i)
+        else:
+            changed_a[i] = True
+    kept_b = []
+    for j in range(prefix, m - suffix):
+        if num_b[j] in in_a:
+            kept_b.append(j)
+        else:
+            changed_b[j] = True
 
-    # Build leading prefix edits
-    prefix_edits: List[Edit] = [
-        Edit(op="equal", line=a[i], a_idx=i, b_idx=i)
-        for i in range(prefix_len)
-    ]
-
-    # Middle slices
-    a_mid = a[prefix_len : n - suffix_len]
-    b_mid = b[prefix_len : m - suffix_len]
-    n_mid = len(a_mid)
-    m_mid = len(b_mid)
-
-    middle_edits: List[Edit]  # every branch below sets it
-
-    # Handle fast paths where middle slice of A or B is empty
-    if n_mid == 0 and m_mid == 0:
-        middle_edits = []
-    elif n_mid == 0:
-        # All insertions
-        middle_edits = [
-            Edit(op="insert", line=b_mid[j], a_idx=None, b_idx=prefix_len + j)
-            for j in range(m_mid)
-        ]
-    elif m_mid == 0:
-        # All deletions
-        middle_edits = [
-            Edit(op="delete", line=a_mid[i], a_idx=prefix_len + i, b_idx=None)
-            for i in range(n_mid)
-        ]
-    else:
-        # Run O(ND) Myers core on middle slice
-        middle_edits = _myers_core(a_mid, b_mid, a_offset=prefix_len, b_offset=prefix_len)
-
-    # Build trailing suffix edits
-    suffix_edits: List[Edit] = [
-        Edit(
-            op="equal",
-            line=a[n - suffix_len + k],
-            a_idx=n - suffix_len + k,
-            b_idx=m - suffix_len + k,
-        )
-        for k in range(suffix_len)
-    ]
-
-    return prefix_edits + middle_edits + suffix_edits
+    kept_changed_a, kept_changed_b = _mark_changes([num_a[i] for i in kept_a], [num_b[j] for j in kept_b])
+    for k, i in enumerate(kept_a):
+        changed_a[i] = kept_changed_a[k]
+    for k, j in enumerate(kept_b):
+        changed_b[j] = kept_changed_b[k]
+    return _edits_from_changes(a, b, changed_a, changed_b)
 
 
-def _myers_core(
-    a: List[bytes],
-    b: List[bytes],
-    a_offset: int,
-    b_offset: int,
-) -> List[Edit]:
+def _mark_changes(a: List[int], b: List[int]) -> Tuple[List[bool], List[bool]]:
     """
-    Core greedy O(ND) search on middle slices.
-    a_offset and b_offset are used to assign correct absolute line indices.
+    Which lines of a and b the shortest edit script changes (git's xdl_recs_cmp). A box
+    (a[off1:lim1] against b[off2:lim2]) loses its equal first and last lines; a box with
+    one side empty is all insertions or all deletions; any other is cut at its middle
+    snake into two smaller boxes. A stack of boxes, not recursion: no depth limit.
     """
-    n = len(a)
-    m = len(b)
-    max_d = n + m
+    changed_a = [False] * len(a)
+    changed_b = [False] * len(b)
+    boxes = [(0, len(a), 0, len(b))]
+    while boxes:
+        off1, lim1, off2, lim2 = boxes.pop()
+        while off1 < lim1 and off2 < lim2 and a[off1] == b[off2]:
+            off1 += 1
+            off2 += 1
+        while off1 < lim1 and off2 < lim2 and a[lim1 - 1] == b[lim2 - 1]:
+            lim1 -= 1
+            lim2 -= 1
+        if off1 == lim1:
+            changed_b[off2:lim2] = [True] * (lim2 - off2)
+        elif off2 == lim2:
+            changed_a[off1:lim1] = [True] * (lim1 - off1)
+        else:
+            i1, i2 = _middle_snake(a, off1, lim1, b, off2, lim2)
+            boxes.append((i1, lim1, i2, lim2))
+            boxes.append((off1, i1, off2, i2))
+    return changed_a, changed_b
 
-    # V-array mapping diagonal k -> furthest x coordinate reached.
-    # Initial state: on diagonal k=1 at x=0 (y = x - k = -1).
-    v: dict[int, int] = {1: 0}
-    trace: List[dict[int, int]] = []
 
-    for d in range(max_d + 1):
-        trace.append(dict(v))
-
-        for k in range(-d, d + 1, 2):
-            # Decide whether to take a vertical step (DOWN, insert) or horizontal step (RIGHT, delete).
-            # Inside the band (k != -d, d) both neighbours k-1 and k+1 were set in step d-1.
-            if k == -d or (k != d and v[k - 1] < v[k + 1]):
-                prev_k = k + 1
-                x = v[prev_k]      # Down from k+1: x is same, y increases by 1
+def _middle_snake(a: List[int], off1: int, lim1: int, b: List[int], off2: int, lim2: int) -> Tuple[int, int]:
+    """
+    A point (i1, i2) on a shortest path through the box that splits it in two (git's
+    xdl_split, as with --minimal). A forward search from the top-left corner and a
+    backward one from the bottom-right take one edit step each in turn; each keeps, per
+    diagonal k = i1 - i2, only its furthest point: two arrays of N + M + 3 entries.
+    The two searches meet at the middle of a shortest path. Both corners differ (the
+    caller removed equal first and last lines), and neither side is empty.
+    """
+    dmin, dmax = off1 - lim2, lim1 - off2  # the diagonals of the box
+    fmid, bmid = off1 - off2, lim1 - lim2  # the diagonals of the two corners
+    odd = (fmid - bmid) & 1  # an odd distance meets during a forward step, an even one backward
+    shift = 1 - dmin  # kv[d + shift] holds diagonal d, for d from dmin - 1 to dmax + 1
+    kvdf = [0] * (dmax - dmin + 3)  # furthest i1 of the forward search on each diagonal
+    kvdb = [0] * (dmax - dmin + 3)  # smallest i1 of the backward search on each diagonal
+    kvdf[fmid + shift] = off1
+    kvdb[bmid + shift] = lim1
+    fmin = fmax = fmid
+    bmin = bmax = bmid
+    beyond = lim1 + 1  # larger than any i1: a diagonal the backward search has not reached
+    while True:
+        # One forward step: the diagonals reached grow by one at each end, inside the box.
+        if fmin > dmin:
+            fmin -= 1
+            kvdf[fmin - 1 + shift] = -1
+        else:
+            fmin += 1
+        if fmax < dmax:
+            fmax += 1
+            kvdf[fmax + 1 + shift] = -1
+        else:
+            fmax -= 1
+        for d in range(fmax, fmin - 1, -2):
+            if kvdf[d - 1 + shift] >= kvdf[d + 1 + shift]:
+                i1 = kvdf[d - 1 + shift] + 1  # a deletion from diagonal d - 1
             else:
-                prev_k = k - 1
-                x = v[prev_k] + 1  # Right from k-1: x increases by 1, y is same
+                i1 = kvdf[d + 1 + shift]  # an insertion from diagonal d + 1
+            i2 = i1 - d
+            while i1 < lim1 and i2 < lim2 and a[i1] == b[i2]:
+                i1 += 1
+                i2 += 1
+            kvdf[d + shift] = i1
+            if odd and bmin <= d <= bmax and kvdb[d + shift] <= i1:
+                return i1, i2
+        # One backward step, the mirror image.
+        if bmin > dmin:
+            bmin -= 1
+            kvdb[bmin - 1 + shift] = beyond
+        else:
+            bmin += 1
+        if bmax < dmax:
+            bmax += 1
+            kvdb[bmax + 1 + shift] = beyond
+        else:
+            bmax -= 1
+        for d in range(bmax, bmin - 1, -2):
+            if kvdb[d - 1 + shift] < kvdb[d + 1 + shift]:
+                i1 = kvdb[d - 1 + shift]  # an insertion, from diagonal d - 1
+            else:
+                i1 = kvdb[d + 1 + shift] - 1  # a deletion, from diagonal d + 1
+            i2 = i1 - d
+            while i1 > off1 and i2 > off2 and a[i1 - 1] == b[i2 - 1]:
+                i1 -= 1
+                i2 -= 1
+            kvdb[d + shift] = i1
+            if not odd and fmin <= d <= fmax and i1 <= kvdf[d + shift]:
+                return i1, i2
 
-            y = x - k
 
-            # Snake: slide along matching diagonals for free (zero edits)
-            while x < n and y < m and a[x] == b[y]:
-                x += 1
-                y += 1
-
-            v[k] = x
-
-            # Check if we reached (N, M)
-            if x >= n and y >= m:
-                return _backtrack(a, b, trace, d, k, a_offset, b_offset)
-
-    # d = n + m edits (delete all of a, insert all of b) always reach (n, m).
-    raise AssertionError("unreachable: the search ends by d = n + m")
-
-
-def _backtrack(
-    a: List[bytes],
-    b: List[bytes],
-    trace: List[dict[int, int]],
-    final_d: int,
-    final_k: int,
-    a_offset: int,
-    b_offset: int,
-) -> List[Edit]:
-    """
-    Walks backwards from (N, M) at step final_d down to (0, 0)
-    reconstructing the exact sequence of Equal, Insert, and Delete edits.
-    """
+def _edits_from_changes(a: List[bytes], b: List[bytes], changed_a: List[bool], changed_b: List[bool]) -> List[Edit]:
+    """The edit script for the marked lines: the unchanged lines of a and b pair up in
+    order as equal lines; between two of them, the deletions come before the insertions
+    (git prints a change as its '-' lines, then its '+' lines)."""
     edits: List[Edit] = []
-    x = len(a)
-    y = len(b)
-    k = final_k
-
-    for d in range(final_d, 0, -1):
-        v_prev = trace[d]
-
-        # Determine whether we arrived from k+1 (Down/Insert) or k-1 (Right/Delete)
-        if k == -d or (k != d and v_prev[k - 1] < v_prev[k + 1]):
-            prev_k = k + 1
+    i = j = 0
+    while i < len(a) or j < len(b):
+        if (i < len(a) and changed_a[i]) or (j < len(b) and changed_b[j]):
+            while i < len(a) and changed_a[i]:
+                edits.append(Edit(op="delete", line=a[i], a_idx=i, b_idx=None))
+                i += 1
+            while j < len(b) and changed_b[j]:
+                edits.append(Edit(op="insert", line=b[j], a_idx=None, b_idx=j))
+                j += 1
         else:
-            prev_k = k - 1
-
-        prev_x = v_prev[prev_k]
-        prev_y = prev_x - prev_k
-
-        # Collect diagonal matches (snake) taken at the end of this edit step
-        while x > prev_x and y > prev_y:
-            x -= 1
-            y -= 1
-            edits.append(
-                Edit(op="equal", line=a[x], a_idx=a_offset + x, b_idx=b_offset + y)
-            )
-
-        # Collect the non-diagonal edit move itself
-        if prev_k == k + 1:
-            # Arrived from above via DOWN step -> Insertion from B
-            y -= 1
-            edits.append(
-                Edit(op="insert", line=b[y], a_idx=None, b_idx=b_offset + y)
-            )
-        else:
-            # Arrived from left via RIGHT step -> Deletion from A
-            x -= 1
-            edits.append(
-                Edit(op="delete", line=a[x], a_idx=a_offset + x, b_idx=None)
-            )
-
-        k = prev_k
-
-    # Any remaining leading diagonal matches before D=1
-    while x > 0 and y > 0:
-        x -= 1
-        y -= 1
-        edits.append(
-            Edit(op="equal", line=a[x], a_idx=a_offset + x, b_idx=b_offset + y)
-        )
-
-    edits.reverse()
+            edits.append(Edit(op="equal", line=a[i], a_idx=i, b_idx=j))
+            i += 1
+            j += 1
     return edits
 
 
