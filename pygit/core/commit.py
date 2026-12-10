@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from typing import List, Optional
 
-from pygit.core.identity import TZ_OFFSET, resolve_identity, resolve_timestamp
+from pygit.core.identity import TZ_OFFSET, resolve_committer, resolve_identity, resolve_timestamp
 from pygit.core.index import Index, index_file
 from pygit.core.refs import clear_merge_state, get_head, update_head
 from pygit.core.tree import build_tree_from_index
@@ -195,7 +195,8 @@ def create_commit(
     """
     repo_path = Path(repo_root)
     author_name, author_email = resolve_identity(repo_path, author)
-    epoch, tz = resolve_timestamp(date)
+    committer_name, committer_email = resolve_committer(repo_path, (author_name, author_email))
+    epoch, tz = resolve_timestamp(date)  # --date sets both times: one flag gives a fixed commit id
 
     commit = Commit(
         tree_sha=tree_sha,
@@ -203,8 +204,8 @@ def create_commit(
         author_email=author_email,
         author_time=epoch,
         author_tz=tz,
-        committer_name=author_name,
-        committer_email=author_email,
+        committer_name=committer_name,
+        committer_email=committer_email,
         committer_time=epoch,
         committer_tz=tz,
         message=message,  # serialize_commit adds the final newline
@@ -299,11 +300,12 @@ def commit(
     """
     repo_path = Path(repo_root)
     # Like git, a malformed --date or --author is refused first, as a bad option: before
-    # the index is read, so "nothing to commit" never hides it.
+    # the index is read, so "nothing to commit" never hides it; with --author, so is a
+    # committer identity that cannot be read from the config files.
     if date is not None:
         resolve_timestamp(date)
     if author is not None:
-        resolve_identity(repo_path, author)
+        resolve_committer(repo_path, resolve_identity(repo_path, author))
     with LockFile(index_file(repo_path)) as lock:
         raw = lock.read_existing()
         index = Index() if raw is None else Index.from_file_bytes(raw, index_file(repo_path))

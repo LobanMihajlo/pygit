@@ -133,6 +133,14 @@ reads it via `git --git-dir=.pygit`.
   the author. The first commit, where git refuses too, is compared with git in
   `tests/compat/test_compat_cli.py`.
 
+- The identity never comes from the system. git, when the config files lack user.name
+  or user.email, takes the account's name or the host's email, or refuses ("Committer
+  identity unknown"); pygit reads only `~/.pygitconfig` and `.pygit/config` (DD 3.4).
+  With no identity there, `commit --author` uses the author as committer too, where git
+  takes the system's or refuses (test in `tests/unit/test_commit.py`); without
+  `--author`, pygit refuses (128). The config files themselves are read as git reads
+  them (`tests/compat/test_compat_config.py`, `tests/compat/test_compat_commit.py`).
+
 - No abbreviated long options (`--forc` for `--force`): git accepts a prefix that is unique
   among its own options, but pygit knows fewer options, so a prefix unique in pygit can be
   ambiguous in git (`branch --a`), where git refuses (129). pygit refuses every abbreviation

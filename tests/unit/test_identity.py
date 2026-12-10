@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+from pygit.core.config import ConfigError
 from pygit.core.identity import IdentityError, InvalidDateError, resolve_identity, resolve_timestamp
 
 
@@ -47,8 +48,8 @@ def test_author_flag_with_a_line_break_is_refused(repo: Path, flag: str, name: s
 
 
 @pytest.mark.parametrize(("content", "name", "email"), [
-    pytest.param("[user]\nname = A\n  B\nemail = a@x\n", "A\nB", "a@x", id="name_continued_on_next_line"),
-    pytest.param("[user]\nname = A <x>\nemail = a@x\n", "A <x>", "a@x", id="angle_brackets_in_name"),
+    pytest.param("[user]\nname = A\\nB\nemail = a@x\n", "A\nB", "a@x", id="escaped_line_break_in_name"),
+    pytest.param("[user]\nname = A <x>\nemail = a@x\n", "A <x", "a@x", id="angle_bracket_in_name"),  # '>' is crud
 ])
 def test_config_identity_that_cannot_go_in_a_header_is_refused(
         repo: Path, tmp_path: Path, content: str, name: str, email: str):
@@ -99,18 +100,27 @@ def test_no_identity_anywhere_is_an_error(repo: Path, tmp_path: Path):
         resolve_identity(repo, global_config_path=tmp_path / "nonexistent.config")
 
 
-@pytest.mark.parametrize("content", [
-    pytest.param(b"name = A\nemail = a@x\n", id="no_section_header"),
-    pytest.param(b"[user\nname = A\nemail = a@x\n", id="unclosed_section"),
-    pytest.param(b"[user]\nname = \xff\nemail = a@x\n", id="not_utf8"),
+@pytest.mark.parametrize(("content", "line"), [
+    pytest.param(b"[user\nname = A\nemail = a@x\n", 1, id="unclosed_section"),
+    pytest.param(b"[user]\nname = A\nemail = \"a@x\n", 3, id="open_quote"),
+    pytest.param(b"[user]\nname = A\\q\nemail = a@x\n", 2, id="unknown_escape"),
 ])
-def test_bad_global_config_is_an_error_not_a_missing_identity(repo: Path, tmp_path: Path, content: bytes):
+def test_bad_global_config_is_an_error_not_a_missing_identity(repo: Path, tmp_path: Path, content: bytes, line: int):
     """A file that holds an identity pygit cannot read must not turn into 'identity
     unknown' (or, with a valid local file, into silently using another identity)."""
     global_cfg = tmp_path / "global.config"
     global_cfg.write_bytes(content)
 
-    with pytest.raises(IdentityError, match=f"^bad config file '{re.escape(str(global_cfg))}': "):
+    with pytest.raises(ConfigError, match=f"^bad config line {line} in file {re.escape(str(global_cfg))}$"):
+        resolve_identity(repo, global_config_path=global_cfg)
+
+
+def test_key_before_any_section_is_not_the_identity(repo: Path, tmp_path: Path):
+    """git reads 'name' before any [user] header as the key 'name', not user.name."""
+    global_cfg = tmp_path / "global.config"
+    global_cfg.write_bytes(b"name = A\nemail = a@x\n")
+
+    with pytest.raises(IdentityError, match="^Author identity unknown"):
         resolve_identity(repo, global_config_path=global_cfg)
 
 
@@ -120,7 +130,7 @@ def test_unreadable_global_config_is_an_error(repo: Path, tmp_path: Path):
     global_cfg.write_text("[user]\nname = A\nemail = a@x\n")
     global_cfg.chmod(0)
     try:
-        with pytest.raises(IdentityError, match=f"^bad config file '{re.escape(str(global_cfg))}': "):
+        with pytest.raises(IdentityError, match=f"^cannot read config file '{re.escape(str(global_cfg))}': "):
             resolve_identity(repo, global_config_path=global_cfg)
     finally:
         global_cfg.chmod(0o644)
@@ -132,7 +142,7 @@ def test_bad_local_config_is_an_error_even_with_a_good_global_one(repo: Path, tm
     local_cfg = repo / ".pygit" / "config"
     local_cfg.write_text("[user\nname = Local User\n")
     try:
-        with pytest.raises(IdentityError, match=f"^bad config file '{re.escape(str(local_cfg))}': "):
+        with pytest.raises(ConfigError, match=f"^bad config line 1 in file {re.escape(str(local_cfg))}$"):
             resolve_identity(repo, global_config_path=global_cfg)
     finally:
         local_cfg.unlink()  # git fsck (run on every test repo) refuses a bad config

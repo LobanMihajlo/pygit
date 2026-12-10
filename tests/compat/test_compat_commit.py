@@ -331,3 +331,78 @@ def test_a_message_that_looks_like_an_option_is_the_message_as_in_git(tmp_path: 
     assert git.returncode == 0, git.stderr
     assert get_head(repo) == get_head(git_copy)
 
+
+
+# (global ~/.pygitconfig, local .pygit/config, --author): git reads the same two files
+# (GIT_CONFIG_GLOBAL, and .pygit/config as its repository config).
+IDENTITY_CONFIGS = [
+    pytest.param(None, b"[user]\n\tname = Local\n\temail = local@x\n", None, id="local"),
+    pytest.param(b"[user]\n\tname = Global\n\temail = global@x\n", None, None, id="global"),
+    pytest.param(b"[user]\nname = Global\nemail = global@x\n", b"[user]\nname = Local\n", None,
+                 id="local_wins_key_by_key"),
+    pytest.param(b"[user]\nname = G\nemail = g@x\n", b'[user "x"]\nname = Sub\n[user.y]\nemail = sub@x\n', None,
+                 id="subsections_are_not_user"),
+    pytest.param(None, b"[user]\nname = Config\nemail = config@x\n", "Flag <flag@x>", id="committer_from_config"),
+    pytest.param(None, b'[user]\nname = " .Ivan Jr., "\nemail = " <a@b>; "\n', None, id="crud_trimmed"),
+    pytest.param(None, b"[user]\nname = N\nemail = n@x\n", ", Jr. ; <x@y>", id="crud_trimmed_in_the_flag"),
+    pytest.param(None, b'[user]\nname = "Iv\\"an" \\\n  P\nemail = a@b # c\n', None, id="quotes_escapes_continuation"),
+    pytest.param(None, b"[user]\nname = N\nemail = <>\n", None, id="email_of_crud_only_is_empty"),
+    pytest.param(None, b"[user]\nname = N\nemail =\n", None, id="empty_email_is_given"),
+    pytest.param(None, b"[user]\nname = N\xff\nemail = a@b\n", None, id="name_that_is_not_utf8"),
+]
+
+
+def _commit_with_git_and_pygit(tmp_path: Path, repo: Path, monkeypatch, global_config, local_config, author):
+    """Commit the same index with pygit and with git (on a copy); the exit codes, and the
+    branch and commit id (equal only if every byte of the commit is)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    if global_config is not None:
+        (home / ".pygitconfig").write_bytes(global_config)
+    if local_config is not None:
+        (repo / ".pygit" / "config").write_bytes(local_config)  # pygit init writes none
+    (repo / "f.txt").write_text("f\n")
+    assert main(["add", "f.txt"]) == 0
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+    date = "1700000500 +0000"
+    args = ["commit", "-m", "m", "--date", date, *(["--author", author] if author is not None else [])]
+
+    code = main(args)
+    git = subprocess.run(
+        ["git", "--git-dir=.pygit", "--work-tree=.", *args], cwd=git_copy, capture_output=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": str(home / ".pygitconfig"), "GIT_COMMITTER_DATE": date},
+    )
+    return (code, get_head(repo)), (git.returncode, get_head(git_copy))
+
+
+@pytest.mark.parametrize(("global_config", "local_config", "author"), IDENTITY_CONFIGS)
+def test_identity_from_the_config_files_makes_the_same_commit_as_git(
+        tmp_path: Path, repo: Path, monkeypatch, global_config, local_config, author):
+    pygit, git = _commit_with_git_and_pygit(tmp_path, repo, monkeypatch, global_config, local_config, author)
+
+    assert pygit[0] == 0
+    assert pygit == git
+
+
+REFUSED_IDENTITY_CONFIGS = [
+    pytest.param(b"[user]\nname = ,\nemail = a@b\n", None, id="name_of_crud_only"),
+    pytest.param(b"[user]\nname = ,\nemail = a@b\n", "A <a@x>", id="committer_name_of_crud_only"),
+    pytest.param(b"[user]\nname\nemail = a@b\n", "A <a@x>", id="name_without_a_value"),
+    pytest.param(b"[user]\nname = A\nemail = a\\qb\n", "A <a@x>", id="bad_config_line"),
+]
+
+
+@pytest.mark.parametrize(("local_config", "author"), REFUSED_IDENTITY_CONFIGS)
+def test_identity_git_refuses_is_refused(tmp_path: Path, repo: Path, monkeypatch, local_config, author):
+    """A config git refuses gives no commit, with or without --author: the committer
+    comes from it too."""
+    try:
+        pygit, git = _commit_with_git_and_pygit(tmp_path, repo, monkeypatch, None, local_config, author)
+
+        assert pygit == git == (128, ("main", None))
+    finally:  # git fsck (run on every test repo) refuses a bad config
+        for git_dir in (repo / ".pygit", tmp_path / "git_copy" / ".pygit"):
+            if git_dir.is_dir():
+                (git_dir / "config").write_bytes(b"")

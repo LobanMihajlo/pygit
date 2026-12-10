@@ -1,14 +1,14 @@
 """
-Who made a commit, and when (DD Section 3.4): the author identity and the timestamp
-written into commit objects.
+Who made a commit, and when (DD Section 3.4): the author and committer identities and
+the timestamp written into commit objects.
 """
 
-import configparser
 from pathlib import Path
 import re
 import time
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 
+from pygit.core.config import read_config
 from pygit.errors import PygitError
 
 # Timezone offset as git writes it in commit headers: sign and four ASCII digits.
@@ -41,47 +41,61 @@ class InvalidDateError(PygitError):
     pass
 
 
+# What git trims from both ends of a name or an email ("crud"): control characters, the
+# space, and , : ; < > " \ '. Not '.': "Ivan Jr." keeps its dot.
+_CRUD = "".join(chr(c) for c in range(33)) + ",:;<>\"\\'"
+
+
+def config_identity(repo_root: Path, global_config_path: Optional[Path] = None) -> Optional[Tuple[str, str]]:
+    """
+    user.name and user.email from the config files, read like git (pygit.core.config):
+    ~/.pygitconfig, then .pygit/config, key by key, so the local file wins. As in git,
+    the crud is trimmed from both ends; a name of crud only is refused, an email of crud
+    only is the empty email. None if either key is missing or the name is empty: git
+    would then read the system (the user's account name, the host name), pygit does not.
+    """
+    values: Dict[str, Optional[str]] = {}
+    for path in (global_config_path or Path.home() / ".pygitconfig", repo_root / ".pygit" / "config"):
+        if path.is_file():
+            try:
+                values.update(read_config(path))
+            except OSError as e:
+                raise IdentityError(f"cannot read config file '{path}': {e}") from e
+    for key in ("user.name", "user.email"):
+        if key in values and values[key] is None:  # a key alone: git refuses it as well
+            raise IdentityError(f"missing value for '{key}'")
+    name, email = values.get("user.name"), values.get("user.email")
+    if not name or email is None:
+        return None
+    if not name.strip(_CRUD):
+        raise IdentityError(f"name consists only of disallowed characters: {name}")
+    return _checked(name.strip(_CRUD), email.strip(_CRUD))
+
+
 def resolve_identity(
     repo_root: Path,
     author_override: Optional[str] = None,
     global_config_path: Optional[Path] = None,
 ) -> Tuple[str, str]:
     """
-    Resolve (name, email) for commit metadata strictly according to:
-    1. author_override argument ('Name <email>')
-    2. .pygit/config in repository root ([user] section)
-    3. ~/.pygitconfig in user home directory ([user] section)
-    4. Raises IdentityError if unresolved.
-
-    Zero dependency on environment variables or external Git configuration.
-    Config files are plain INI (Python's configparser), not git's config syntax: quoting,
-    inline comments and case-insensitive section names are not supported. A config file
-    that exists but cannot be read or parsed is an error, not "no identity".
+    The author (name, email):
+    1. author_override ('Name <email>', the --author flag);
+    2. otherwise the config files (config_identity);
+    3. otherwise IdentityError.
+    As git does, the crud is trimmed from both ends of the name and the email. pygit
+    reads no environment variable and no file of git's own (DD Section 3.4).
     """
     if author_override is not None:  # '' is given, and invalid; only None means not given
         match = _AUTHOR.fullmatch(author_override)
-        if match and match.group(1).strip() and match.group(2).strip():
-            return _checked(match.group(1).strip(), match.group(2).strip())
+        name = match.group(1).strip(_CRUD) if match else ""
+        email = match.group(2).strip(_CRUD) if match else ""
+        if name and email:
+            return _checked(name, email)
         raise IdentityError(f"Invalid author format '{author_override}'. Expected 'Name <email>'")
 
-    local_cfg = repo_root / ".pygit" / "config"
-    global_cfg = global_config_path or (Path.home() / ".pygitconfig")
-    # Not strict: like git, a repeated key or section is allowed and the last value wins.
-    # The local file is read last, so it overrides the global one.
-    cp = configparser.ConfigParser(interpolation=None, strict=False)
-    for path in (global_cfg, local_cfg):
-        if not path.is_file():
-            continue
-        try:
-            with open(path, encoding="utf-8") as f:
-                cp.read_file(f, source=str(path))
-        except (OSError, UnicodeDecodeError, configparser.Error) as e:
-            raise IdentityError(f"bad config file '{path}': {e}") from e
-
-    name = cp.get("user", "name", fallback="").strip()
-    email = cp.get("user", "email", fallback="").strip()
-    if name and email:
-        return _checked(name, email)
+    identity = config_identity(repo_root, global_config_path)
+    if identity is not None:
+        return identity
     raise IdentityError(
         "Author identity unknown.\n"
         "Please configure your name and email in .pygit/config or ~/.pygitconfig:\n"
@@ -92,9 +106,23 @@ def resolve_identity(
     )
 
 
+def resolve_committer(
+    repo_root: Path,
+    author: Tuple[str, str],
+    global_config_path: Optional[Path] = None,
+) -> Tuple[str, str]:
+    """
+    The committer: the identity in the config files, as in git, so `commit --author`
+    changes only the author. With none, the author: git refuses there ("Committer
+    identity unknown"), pygit takes the identity the command was given.
+    """
+    return config_identity(repo_root, global_config_path) or author
+
+
 def _checked(name: str, email: str) -> Tuple[str, str]:
-    """The identity, if it can be written into a commit header (from the flag or a
-    config file: a config value can span lines)."""
+    """The identity, if it can be written into a commit header. git drops '<', '>' and a
+    line break inside a name or email (they would end a field or the header line);
+    pygit refuses them rather than write another identity than the one given."""
     if _UNSAFE_IN_IDENTITY.search(name) or _UNSAFE_IN_IDENTITY.search(email):
         raise IdentityError(
             f"Invalid identity {name!r} <{email!r}>: a name or email cannot contain '<', '>' or a line break"

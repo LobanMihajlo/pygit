@@ -193,7 +193,7 @@ def test_commit_command_empty_index_initial(repo: Path, capsys: pytest.CaptureFi
 
 @pytest.mark.parametrize(("config", "error"), [
     pytest.param(None, "fatal: Author identity unknown", id="no_config"),
-    pytest.param("[user\nname = A\nemail = a@x\n", "fatal: bad config file '{config}': ", id="bad_config"),
+    pytest.param("[user\nname = A\nemail = a@x\n", "fatal: bad config line 1 in file {config}\n", id="bad_config"),
 ])
 def test_commit_command_identity_missing_fails(
         repo: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch, config, error: str):
@@ -630,3 +630,31 @@ def test_commit_during_a_clean_merge_commit_is_refused(repo: Path, monkeypatch: 
     ).stdout.strip()
     assert _tree_files(repo, merge_sha) == _tree_files(repo, git_merged_tree)
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+
+
+@pytest.mark.parametrize("config", [
+    pytest.param(None, id="no_config"),
+    pytest.param(b"[user]\nname = Only Name\n", id="name_without_email"),
+    pytest.param(b"[user]\nemail = only@email\n", id="email_without_name"),
+    pytest.param(b"[user]\nname =\nemail = e@x\n", id="empty_name"),
+])
+def test_committer_without_a_config_identity_is_the_author(
+        repo: Path, monkeypatch: pytest.MonkeyPatch, config: bytes | None):
+    """
+    Where the config files give no committer, pygit takes the --author identity; git
+    reads the system there (account name, host name) or refuses, which pygit never
+    does (DD Section 3.4). The author and committer lines are then the same.
+    """
+    monkeypatch.setattr(Path, "home", lambda: repo / "no_home")
+    if config is not None:
+        (repo / ".pygit" / "config").write_bytes(config)
+    (repo / "f.txt").write_bytes(b"f\n")
+    main(["add", "f.txt"])
+
+    assert main(["commit", "-m", "m", "--author", "Flag <flag@x>", "--date", "1700000000 +0100"]) == 0
+
+    _, payload = read_object(repo, get_head(repo)[1])
+    assert payload.split(b"\n")[1:3] == [
+        b"author Flag <flag@x> 1700000000 +0100",
+        b"committer Flag <flag@x> 1700000000 +0100",
+    ]

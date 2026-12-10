@@ -259,7 +259,7 @@ def test_merge_refusal_lists_every_staged_path(repo: Path, capsys):
 
 @pytest.mark.parametrize(("config", "error"), [
     pytest.param("", "fatal: Author identity unknown", id="no_user_section"),
-    pytest.param("[user\nname = A\n", "fatal: bad config file '{config}': ", id="bad_config"),
+    pytest.param("[user\nname = A\n", "fatal: bad config line 1 in file {config}\n", id="bad_config"),
 ])
 def test_clean_merge_without_an_identity_changes_nothing(
         repo: Path, monkeypatch: pytest.MonkeyPatch, capsys, config: str, error: str):
