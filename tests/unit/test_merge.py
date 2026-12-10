@@ -15,6 +15,7 @@ from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index
+from pygit.core.merge import plan_tree_merge
 from pygit.core.refs import get_head, resolve_ref
 from pygit.storage.objects import read_object
 
@@ -582,3 +583,32 @@ def test_merge3_marker_line_end_follows_gits_rule(base: bytes, ours: bytes, thei
     markers = [line for line in res.content.splitlines(keepends=True) if line[:7] in (b"<<<<<<<", b"=======", b">>>>>>>")]
     assert markers and len(markers) % 3 == 0
     assert all(line.endswith(eol) and not line.endswith(b"\r" + eol) for line in markers)
+
+
+_FILE = (0o100644, "1" * 40)
+_OTHER = (0o100644, "2" * 40)
+
+
+@pytest.mark.parametrize(("ours", "theirs", "moved_to"), [
+    pytest.param({"d": _FILE}, {"d/x": _OTHER}, "d~HEAD", id="free_name"),
+    pytest.param({"d": _FILE, "d~HEAD": _OTHER}, {"d/x": _OTHER}, "d~HEAD_0", id="name_of_a_file_taken"),
+    pytest.param({"d": _FILE, "d~HEAD/keep": _OTHER}, {"d/x": _OTHER}, "d~HEAD_0", id="name_of_an_ours_directory_taken"),
+    pytest.param({"d": _FILE}, {"d/x": _OTHER, "d~HEAD/keep": _OTHER}, "d~HEAD_0", id="name_of_a_theirs_directory_taken"),
+    pytest.param({"d": _FILE}, {"d/x": _OTHER, "d~HEAD/a/b": _OTHER}, "d~HEAD_0", id="name_of_an_outer_directory_taken"),
+    pytest.param({"d": _FILE, "d~HEAD_0/k": _OTHER}, {"d/x": _OTHER, "d~HEAD/k": _OTHER}, "d~HEAD_1",
+                 id="suffixed_name_of_a_directory_taken"),
+    pytest.param({"p/d": _FILE, "p/d~HEAD/keep": _OTHER}, {"p/d/x": _OTHER}, "p/d~HEAD_0",
+                 id="name_of_a_nested_directory_taken"),
+])
+def test_plan_tree_merge_moves_a_file_to_a_name_no_path_or_directory_has(ours, theirs, moved_to):
+    """
+    A file d that meets a directory d/ is moved to d~<side>, then d~<side>_0, _1, ...:
+    the first name that is no path and no directory of the three trees (git's rule);
+    every other path keeps its place.
+    """
+    plans = plan_tree_merge({}, ours, theirs, "HEAD", "feature")
+
+    moved = [(p.moved_from, p.path) for p in plans if p.moved_from is not None]
+    moved_from = moved_to.split("~")[0]
+    assert moved == [(moved_from, moved_to)]
+    assert {p.path for p in plans} == (set(ours) | set(theirs) | {moved_to}) - {moved_from}

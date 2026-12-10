@@ -404,7 +404,8 @@ def test_add_of_deleted_conflicted_file_stages_the_deletion(content_conflict: Pa
 # parents, and MERGE_HEAD. Each tree maps path -> index into MERGE_VERSIONS.
 # ---------------------------------------------------------------------------
 
-MERGE_PATHS = ["a", "b", "d", "d/x", "d/y"]
+# d~HEAD/keep and d~feat/keep put a directory where a moved file d would go (d~<side>)
+MERGE_PATHS = ["a", "b", "d", "d/x", "d/y", "d~HEAD/keep", "d~feat/keep"]
 MERGE_VERSIONS = [  # (git mode, blob content); edits on lines 1, 3 and 5 of the same file
     (0o100644, b"1\n2\n3\n4\n5\n"),  # 0
     (0o100644, b"X\n2\n3\n4\n5\n"),  # 1: line 1 edited
@@ -627,6 +628,15 @@ MERGE_SCENARIOS = [
                  id="theirs_file_d_moves_to_d~f_x_slash_replaced"),
     pytest.param(MergeState({"d": 0}, {"d": 1, "d~HEAD": 0}, {"d/x": 10}),
                  id="taken_name_d~HEAD_gets_suffix_0"),
+    # a directory named like the moved copy is taken as well (on either side)
+    pytest.param(MergeState({"a": 0}, {"a": 0, "d": 0, "d~HEAD/keep": 10}, {"a": 0, "d/x": 0}),
+                 id="ours_directory_d~HEAD_moves_d_to_d~HEAD_0"),
+    pytest.param(MergeState({"a": 0}, {"a": 0, "d": 0}, {"a": 0, "d/x": 0, "d~HEAD/keep": 10}),
+                 id="theirs_directory_d~HEAD_moves_d_to_d~HEAD_0"),
+    pytest.param(MergeState({"a": 0}, {"a": 0, "d/x": 0}, {"a": 0, "d": 0, "d~feat/keep": 10}),
+                 id="theirs_file_d_and_directory_d~feat_move_d_to_d~feat_0"),
+    pytest.param(MergeState({"a": 0}, {"a": 0, "p/d": 0, "p/d~HEAD/keep": 10}, {"a": 0, "p/d/x": 0}),
+                 id="nested_directory_p/d~HEAD_moves_p/d_to_p/d~HEAD_0"),
     # line merge: the conflict markers hold only the lines the two sides disagree on
     pytest.param(MergeState({"b": 0}, {"a": 3, "b": 0}, {"a": 4, "b": 0}),
                  id="add_add_similar_files_conflict_only_on_the_line_that_differs"),

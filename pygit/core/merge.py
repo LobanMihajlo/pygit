@@ -266,9 +266,13 @@ def plan_tree_merge(
     Decide every path of a 3-way merge of flattened trees (path -> (mode, sha)).
     Pure: no disk access; line merges are planned (LineMerge) but not run.
     """
-    taken = set(base) | set(ours) | set(theirs)  # paths a renamed file must not take
+    paths = set(base) | set(ours) | set(theirs)
+    # A moved file must not take the name of a path or of a directory in any of the
+    # three trees (git's set of merge paths holds both): a file d~HEAD cannot be stored
+    # where a directory d~HEAD holds d~HEAD/keep.
+    taken = paths | {path[:i] for path in paths for i, c in enumerate(path) if c == "/"}
     plans: List[PathPlan] = []
-    for path in sorted(taken, key=names.to_bytes):
+    for path in sorted(paths, key=names.to_bytes):
         plans.extend(_plan_path(path, base.get(path), ours.get(path), theirs.get(path), ours_label, theirs_label, taken))
     return _move_files_out_of_directories(plans, ours, ours_label, theirs_label, taken)
 
