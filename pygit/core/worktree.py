@@ -314,6 +314,22 @@ def _second(mtime_ns: int) -> int:
     return (mtime_ns // 1_000_000_000) & 0xFFFFFFFF
 
 
+def is_gone(repo_root: Path, rel_path: str) -> bool:
+    """
+    Whether nothing is at rel_path: lstat finds no such entry (git's test in
+    verify_uptodate, where a file that is gone counts as up to date, since it holds no
+    edits to lose). A path whose parent became a file (ENOTDIR) is not gone: something
+    else is in its place.
+    """
+    try:
+        (Path(repo_root) / rel_path).lstat()
+    except FileNotFoundError:
+        return True
+    except NotADirectoryError:
+        return False
+    return False
+
+
 def is_modified(
     repo_root: Path,
     entry: IndexEntry,

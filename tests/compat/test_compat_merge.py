@@ -778,6 +778,40 @@ def _write_and_add(path: str, content: str):
     return act
 
 
+def _delete(path: str):
+    """The user deletes a file or a whole directory during the conflict."""
+    def act(repo, add):
+        target = repo / path
+        shutil.rmtree(target) if target.is_dir() else target.unlink()
+    return act
+
+
+def _delete_and_add(path: str):
+    def act(repo, add):
+        (repo / path).unlink()
+        add(repo, path)
+    return act
+
+
+def _replace_by_file(path: str):
+    """A directory (with the files the merge wrote in it) becomes a file."""
+    def act(repo, add):
+        shutil.rmtree(repo / path)
+        (repo / path).write_text("now a file\n")
+    return act
+
+
+def _replace_by_directory(path: str):
+    def act(repo, add):
+        (repo / path).unlink()
+        (repo / path).mkdir()
+        (repo / path / "inside").write_text("in a directory\n")
+    return act
+
+
+# The merge also adds d/x (theirs): a path the merge changed that HEAD does not have.
+ADDING_ABORT_STATE = MergeState({"c": 0, "b": 0}, {"c": 3, "b": 0}, {"c": 4, "b": 1, "d/x": 10})
+
 ABORT_CASES = [
     pytest.param(replace(ABORT_STATE, disk={"c": 3, "b": 0, "u": 10}), None,
                  id="keeps_an_edit_made_before_the_merge"),
@@ -797,6 +831,16 @@ ABORT_CASES = [
                  id="restores_a_file_the_merge_moved_aside_for_a_directory"),
     pytest.param(MergeState({"a": 0}, {}, {"a": 1}), None,
                  id="removes_a_modify_delete_conflicted_file_head_does_not_have"),
+    # changes a user can make during the conflict: a missing file has no edits to lose
+    pytest.param(ADDING_ABORT_STATE, _delete("d/x"), id="a_file_the_merge_added_deleted"),
+    pytest.param(ADDING_ABORT_STATE, _delete("d"), id="the_directory_the_merge_added_deleted"),
+    pytest.param(ADDING_ABORT_STATE, _delete_and_add("d/x"), id="a_file_the_merge_added_deleted_and_staged"),
+    pytest.param(ADDING_ABORT_STATE, _replace_by_file("d"), id="the_directory_the_merge_added_replaced_by_a_file"),
+    pytest.param(ABORT_STATE, _delete("b"), id="a_merged_file_deleted"),
+    pytest.param(ABORT_STATE, _delete_and_add("b"), id="a_merged_file_deleted_and_staged"),
+    pytest.param(ABORT_STATE, _replace_by_directory("b"), id="a_merged_file_replaced_by_a_directory"),
+    pytest.param(ABORT_STATE, _delete("c"), id="the_conflicted_file_deleted"),
+    pytest.param(ABORT_STATE, _delete("u"), id="a_file_the_merge_left_alone_deleted"),
 ]
 
 

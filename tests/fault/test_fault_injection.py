@@ -642,3 +642,76 @@ def test_systematic_merge_fault_injection(
         assert not (run_dir / ".pygit" / "MERGE_MSG").exists(), f"{where} ({state})"
 
     assert seen == {"before", "worktree", "merged", "committed"}, seen
+
+
+def test_systematic_merge_abort_fault_injection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merge_template, git_listing
+):
+    """
+    DD Section 4.4: fail each of the K I/O calls of `merge --abort` in turn. The merge
+    conflicts on b.txt and adds n.txt. After every failure: the abort reports it, no
+    lock is left, fsck passes, and the documented recovery ends in HEAD's tree with a
+    clean worktree and no merge state:
+      merging     - MERGE_HEAD still there: `merge --abort` again. A file the merge added
+                    that the failed abort already removed does not block it.
+      unmerged    - MERGE_HEAD removed, the index not yet written: `checkout --force`.
+                    (The abort removes the merge state before it writes the index, so a
+                    commit waiting for index.lock never sees the reset index with
+                    MERGE_HEAD; once HEAD.lock serializes the two, git's order, index
+                    first, lets a second abort recover here too.)
+      done        - only the final directory sync failed: nothing left to do.
+    """
+    from pygit.cli import main
+
+    template = tmp_path / "template"
+    template.mkdir()
+    monkeypatch.chdir(template)
+    merge_template(template)
+    (template / "b.txt").write_text("b3\n")  # main changes b.txt too: a conflict
+    assert main(["add", "b.txt"]) == 0
+    assert main(["commit", "-m", "main2", "--author", "A <a@example.com>", "--date", "1700000300 +0000"]) == 0
+    assert main(["merge", "feat"]) == 1
+    head_sha = get_head(template)[1]
+    head_tree = git_listing.tree(template, "HEAD")
+
+    trace_dir = tmp_path / "trace"
+    shutil.copytree(template, trace_dir, symlinks=True)
+    monkeypatch.chdir(trace_dir)
+    with SyscallFaultInjector(trace_dir, track_reads=True) as tracer:
+        assert main(["merge", "--abort"]) == 0
+    K = tracer.call_count
+
+    seen = set()
+    for fail_i in range(1, K + 1):
+        run_dir = tmp_path / f"run_abort_fail_{fail_i}"
+        shutil.copytree(template, run_dir, symlinks=True)
+        monkeypatch.chdir(run_dir)
+
+        with SyscallFaultInjector(run_dir, fail_on_count=fail_i, track_reads=True) as injector:
+            rc = main(["merge", "--abort"])
+        where = f"failure #{fail_i} {tracer.calls[fail_i - 1][:2]}"
+
+        assert injector.fault_injected, where
+        assert rc != 0, f"{where}: an I/O failure was reported as success"
+        assert list((run_dir / ".pygit").glob("**/*.lock")) == [], where
+        fsck = run_git_fsck(run_dir)
+        assert fsck.returncode == 0, f"{where}: {fsck.stderr}"
+
+        if (run_dir / ".pygit" / "MERGE_HEAD").exists():
+            state = "merging_after_removal" if not (run_dir / "n.txt").exists() else "merging"
+            assert main(["merge", "--abort"]) == 0, where
+        elif Index.read_from(run_dir).unmerged_paths():
+            state = "unmerged"
+            assert main(["checkout", "--force", "main"]) == 0, where
+        else:
+            state = "done"
+        seen.add(state)
+
+        assert get_head(run_dir) == ("main", head_sha), f"{where} ({state})"
+        assert git_listing.staged(run_dir) == head_tree, f"{where} ({state})"
+        assert git_listing.status(run_dir) == "", f"{where} ({state})"
+        assert not (run_dir / ".pygit" / "MERGE_HEAD").exists(), f"{where} ({state})"
+        assert not (run_dir / ".pygit" / "MERGE_MSG").exists(), f"{where} ({state})"
+
+    # merging_after_removal is Bug 33 through a crash: the abort removed n.txt, then failed
+    assert seen == {"merging", "merging_after_removal", "unmerged", "done"}, seen

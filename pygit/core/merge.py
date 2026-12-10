@@ -38,7 +38,7 @@ from pygit.core.refs import (
     update_head,
     write_merge_state,
 )
-from pygit.core.worktree import BeyondSymlinkError, is_modified, symlinked_parent
+from pygit.core.worktree import BeyondSymlinkError, is_gone, is_modified, symlinked_parent
 from pygit.core.tree import flatten_tree
 from pygit.errors import PygitError
 from pygit.storage.objects import read_object, write_object
@@ -482,7 +482,8 @@ def _reset_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, 
     equals HEAD are not touched, so local edits made before the merge survive.
 
     A merged (stage 0) path with unstaged edits on top refuses the whole abort, because
-    resetting it would lose those edits. A conflicted path is reset even if you edited
+    resetting it would lose those edits; a file the user deleted holds none, so it is
+    restored or stays removed like any other (DD Section 5.3). A conflicted path is reset even if you edited
     it: its worktree file holds the conflict, and its versions are in the stages.
     """
     unmerged = set(index.unmerged_paths())
@@ -491,7 +492,9 @@ def _reset_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, 
     index_mtime_ns = index_file.stat().st_mtime_ns if index_file.exists() else None
     for path in sorted(changed - unmerged):
         entry = index.get(path)
-        if entry is not None and is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns):
+        if entry is None or is_gone(repo_root, path):
+            continue  # a file that is gone has no edits to lose (git's verify_uptodate)
+        if is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns):
             raise AbortBlockedError(path)
 
     plan = CheckoutPlan(

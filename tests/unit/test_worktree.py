@@ -16,6 +16,7 @@ from pygit.core.index import MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, Index,
 from pygit.core.worktree import (
     WorktreeError,
     find_repo_root,
+    is_gone,
     is_modified,
     materialize_entry,
     read_worktree_blob,
@@ -567,3 +568,24 @@ def test_to_repo_path_refuses_an_empty_path(tmp_path: Path):
     """'' would otherwise name the current directory: `add ""` would stage everything."""
     with pytest.raises(worktree.EmptyPathspecError, match="^empty string is not a valid pathspec"):
         worktree.to_repo_path(tmp_path, "", cwd=tmp_path)
+
+
+
+@pytest.mark.parametrize(("make", "gone"), [
+    pytest.param(lambda root: None, True, id="nothing_there"),
+    pytest.param(lambda root: (root / "d").mkdir(), True, id="parent_directory_without_the_file"),
+    pytest.param(lambda root: ((root / "d").mkdir(), (root / "d" / "x").write_text("x\n")), False, id="file_present"),
+    pytest.param(lambda root: (root / "d").write_text("a file\n"), False, id="parent_is_a_file"),
+    pytest.param(lambda root: ((root / "d").mkdir(), (root / "d" / "x").mkdir()), False, id="a_directory_in_its_place"),
+    pytest.param(lambda root: ((root / "d").mkdir(), os.symlink("nowhere", root / "d" / "x")), False,
+                 id="dangling_symlink_in_its_place"),
+])
+def test_is_gone_only_when_nothing_is_at_the_path(tmp_path: Path, make, gone: bool):
+    """
+    A path is gone only when nothing is there (lstat: no such entry), git's test for a
+    file without edits to lose. A file, a directory or a symlink in its place, or a
+    parent that became a file (not a directory), is something in the way.
+    """
+    make(tmp_path)
+
+    assert is_gone(tmp_path, "d/x") is gone
