@@ -283,6 +283,10 @@ def test_repeated_messages_make_the_same_commit_as_git(tmp_path: Path, repo: Pat
     pytest.param(b"\xed\xa0\x80", id="encoded_surrogate"),
     pytest.param(b"\xf4\x90\x80\x80", id="above_u10ffff"),
     pytest.param(b"\xef\xbf\xbe", id="noncharacter"),
+    pytest.param("x\U0001fffey".encode(), id="noncharacter_of_another_plane"),
+    pytest.param("x\ufdd0y".encode(), id="noncharacter_u_fdd0"),
+    pytest.param("x\ufdefy".encode(), id="noncharacter_u_fdef"),
+    pytest.param("x\ufdcf\ufdf0y".encode(), id="next_to_the_fdd0_block_kept"),
     pytest.param("ünï 🙂".encode(), id="valid_utf8_kept"),
 ])
 def test_a_message_that_is_not_utf8_makes_the_same_commit_as_git(tmp_path: Path, repo: Path, raw: bytes):
@@ -440,6 +444,8 @@ IDENTITY_CONFIGS = [
     pytest.param(None, b"[user]\nname = N\nemail = <>\n", None, id="email_of_crud_only_is_empty"),
     pytest.param(None, b"[user]\nname = N\nemail =\n", None, id="empty_email_is_given"),
     pytest.param(None, b"[user]\nname = N\xff\nemail = a@b\n", None, id="name_that_is_not_utf8"),
+    pytest.param(None, b"[user]\nname = N\xef\xb7\x90\nemail = a@b\n", None, id="name_with_noncharacter_u_fdd0"),
+    pytest.param(None, b"[user]\nname = N\nemail = n@x\n", "A\ufdef <a@b>", id="author_with_noncharacter_u_fdef"),
 ]
 
 

@@ -223,6 +223,12 @@ def create_commit(
     return write_object(repo_path, "commit", payload)
 
 
+def _is_noncharacter(cp: int) -> bool:
+    """The code points Unicode reserves as noncharacters: the last two of each plane
+    and the 32 of U+FDD0..U+FDEF."""
+    return cp & 0xFFFE == 0xFFFE or 0xFDD0 <= cp <= 0xFDEF
+
+
 def utf8_like_git(payload: bytes) -> bytes:
     """
     A new commit is stored as UTF-8, as git stores it (its verify_utf8, applied to
@@ -231,7 +237,9 @@ def utf8_like_git(payload: bytes) -> bytes:
     the scan goes on after it. A message or a name given in another encoding (a
     branch name that is not UTF-8 in "Merge branch '...'") then gives the commit git
     would write, with the same SHA. Valid UTF-8 is left as it is, except the
-    noncharacters U+xxFFFE and U+xxFFFF, which git treats as invalid too.
+    noncharacters, which git treats as invalid too: U+xxFFFE and U+xxFFFF of every
+    plane and U+FDD0..U+FDEF. (git's check where it cuts text is looser, see
+    names.utf8_prefix_length.)
     """
     out = bytearray()
     pos = 0
@@ -241,7 +249,7 @@ def utf8_like_git(payload: bytes) -> bytes:
             text, bad = chunk.decode("utf-8"), None
         except UnicodeDecodeError as e:
             text, bad = chunk[:e.start].decode("utf-8"), e.start
-        nonchar = next((i for i, ch in enumerate(text) if ord(ch) & 0xFFFE == 0xFFFE), None)
+        nonchar = next((i for i, ch in enumerate(text) if _is_noncharacter(ord(ch))), None)
         if nonchar is not None:
             bad = len(text[:nonchar].encode("utf-8"))
         if bad is None:

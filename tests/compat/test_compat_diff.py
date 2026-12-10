@@ -371,7 +371,7 @@ def test_generated_hunk_headers_name_the_function_like_git(tmp_path_factory, fil
     pytest.param(b"h" + "é".encode() * 50 + b"\n", b"h" + "é".encode() * 39, id="split_character_dropped"),
     pytest.param(b"hab\xffcd\n", b"hab", id="ends_before_an_invalid_byte"),
     pytest.param(b"x  \xff\n", b"x  ", id="blanks_before_an_invalid_byte_stay"),
-    pytest.param("x￿y\n".encode(), b"x", id="ends_before_u_ffff"),
+    pytest.param("x\uffffy\n".encode(), b"x", id="ends_before_u_ffff"),
     pytest.param("x\U0001fffey\n".encode(), "x\U0001fffey".encode(), id="u_1fffe_is_utf8_here"),
     pytest.param("été\n".encode(), b"", id="non_ascii_letter_is_no_function"),
 ])
