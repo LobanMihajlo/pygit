@@ -6,6 +6,8 @@ Implements Eugene Myers' 1986 O(ND) greedy shortest-edit-script algorithm on byt
 from dataclasses import dataclass
 from typing import Dict, List, Literal, Optional, Tuple
 
+from pygit import names
+
 
 @dataclass(frozen=True)
 class Edit:
@@ -24,6 +26,27 @@ class Hunk:
     b_start: int  # 1-based start line in B
     b_count: int  # line count in B for this hunk
     edits: List[Edit]
+    function: bytes = b""  # the function context printed after the header (DD Section 5.1)
+
+
+# git cuts the function context to 80 bytes (xdiff's func_line buffer).
+FUNCTION_CONTEXT_MAX = 80
+
+
+def function_line(line: bytes) -> Optional[bytes]:
+    """
+    The function context a line gives, or None if it gives none: git's default rule
+    (xdiff's def_ff). A line counts when its first byte is an ASCII letter, '_' or '$'.
+    It is cut to 80 bytes, then loses its trailing space, tab, CR and LF (git's
+    isspace: a vertical tab or form feed stays), and then ends before its first byte
+    that is not UTF-8 as git reads it (names.utf8_prefix_length): git prints no broken
+    character, neither one the 80-byte cut split nor an invalid byte (the blanks
+    before such a byte stay).
+    """
+    if not line or not (line[:1].isalpha() or line[:1] in (b"_", b"$")):
+        return None
+    line = line[:FUNCTION_CONTEXT_MAX].rstrip(b" \t\r\n")
+    return line[:names.utf8_prefix_length(line)]
 
 
 def is_binary(data: bytes) -> bool:
@@ -325,6 +348,9 @@ def generate_unified_hunks(
 
     # 3. Build Hunk objects with 1-based start lines and counts
     hunks: List[Hunk] = []
+    a_all = [e.line for e in edits if e.op != "insert"]
+    function = b""
+    scanned = 0  # a_all[:scanned] has been searched for a function line
     for start_idx, end_idx in groups:
         hunk_edits = edits[start_idx:end_idx]
 
@@ -360,6 +386,18 @@ def generate_unified_hunks(
                     break
             b_start = prev_b_idx + 1 if prev_b_idx is not None else 0
 
+        # The function context is the nearest line of A before the hunk that gives
+        # one (a pure insertion follows line a_start, so that line counts). Hunks come
+        # in order, so only the lines since the previous hunk need a look; if none of
+        # them gives one, the previous hunk's context still is the nearest (as git does).
+        before = a_start - 1 if a_count else a_start
+        for i in range(before - 1, scanned - 1, -1):
+            found = function_line(a_all[i])
+            if found is not None:
+                function = found
+                break
+        scanned = max(scanned, before)
+
         hunks.append(
             Hunk(
                 a_start=a_start,
@@ -367,6 +405,7 @@ def generate_unified_hunks(
                 b_start=b_start,
                 b_count=b_count,
                 edits=hunk_edits,
+                function=function,
             )
         )
 
@@ -376,8 +415,8 @@ def generate_unified_hunks(
 def format_hunk_header(hunk: Hunk) -> str:
     """
     Format standard Git unified hunk header:
-    @@ -a_start[,a_count] +b_start[,b_count] @@
-    Git rule: omits count if count == 1.
+    @@ -a_start[,a_count] +b_start[,b_count] @@[ function]
+    Git rule: omits count if count == 1; the function context, if any, follows a space.
     """
     if hunk.a_count == 1:
         a_part = f"-{hunk.a_start}"
@@ -389,7 +428,9 @@ def format_hunk_header(hunk: Hunk) -> str:
     else:
         b_part = f"+{hunk.b_start},{hunk.b_count}"
 
-    return f"@@ {a_part} {b_part} @@\n"
+    # function_line keeps only bytes git reads as UTF-8, so the decode cannot fail.
+    function = " " + hunk.function.decode("utf-8") if hunk.function else ""
+    return f"@@ {a_part} {b_part} @@{function}\n"
 
 
 def format_unified_diff(

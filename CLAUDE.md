@@ -170,10 +170,6 @@ reads it via `git --git-dir=.pygit`.
   different patch). `pygit diff` then differs from `git diff`, and merge3 from git where a file
   repeats lines; the merge-file differential test generates files without repeated lines for
   this reason.
-- Not in the DD: `pygit diff` hunk headers carry no function context: git prints the nearest
-  earlier line that starts with a letter, `_` or `$` after the header
-  (`@@ -3,4 +3,4 @@ def f():`), pygit prints only `@@ -3,4 +3,4 @@`. The hunk tests against
-  git use lines that start with digits.
 - Not in the DD: `log` decodes a message by its `encoding` header with Python's codecs,
   git with iconv, and the two differ at the edges: a codec only Python has
   (`unicode_escape`) is decoded where git prints the bytes, SHIFT_JIS 0x5C and 0x7E are

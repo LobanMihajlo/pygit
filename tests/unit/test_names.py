@@ -31,3 +31,26 @@ from pygit import names
 ])
 def test_quote_writes_a_name_as_git_does_in_diff_output(name: str, quoted: str):
     assert names.quote(name) == quoted
+
+
+
+@pytest.mark.parametrize(("raw", "length"), [
+    pytest.param(b"", 0, id="empty"),
+    pytest.param("aé€😀".encode(), 10, id="valid_utf8"),
+    pytest.param(b"ab\xffcd", 2, id="invalid_byte"),
+    pytest.param(b"x\xe2\x82", 1, id="cut_character"),
+    pytest.param(b"x\xc0\x80y", 1, id="overlong_form"),
+    pytest.param(b"x\xed\xa0\x80y", 1, id="surrogate"),
+    pytest.param(b"x\xf4\x90\x80\x80y", 1, id="beyond_u_10ffff"),
+    pytest.param("x￾y".encode(), 1, id="u_fffe"),
+    pytest.param("x￿y".encode(), 1, id="u_ffff"),
+    pytest.param("x\U0001fffey".encode(), 6, id="u_1fffe_valid"),
+    pytest.param("x﷐y".encode(), 5, id="u_fdd0_valid"),
+])
+def test_utf8_prefix_length_reads_utf8_as_git_does(raw: bytes, length: int):
+    """
+    How much of raw git reads as UTF-8 where it cuts text (a hunk header's function
+    context): strict UTF-8 except U+FFFE and U+FFFF; the noncharacters of other planes
+    and U+FDD0..U+FDEF are UTF-8 there (checked against git diff).
+    """
+    assert names.utf8_prefix_length(raw) == length

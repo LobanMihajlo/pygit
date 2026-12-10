@@ -220,7 +220,7 @@ def _hunks_of_pygit_and_git(tmp_path: Path, a: bytes, b: bytes, context: int | N
 
 # Files without a repeated line, from a few tokens: two files share many lines in
 # another order, so many diffs have several shortest edit scripts to choose from.
-TOKENS = [f"{i}\n".encode() for i in range(10)]
+TOKENS = [f"{c}\n".encode() for c in "01234abcde"]  # a letter line is also a function context
 
 
 @settings(max_examples=150, deadline=None)
@@ -284,9 +284,9 @@ def test_generated_diff_of_repeated_lines_chooses_like_git(tmp_path_factory, a: 
 
 
 def _numbered(lines: range) -> bytes:
-    """Lines that start with a digit: git never shows them as the function context after
-    a hunk header ('@@ -4,2 +3,0 @@ <line>'), which pygit does not print."""
-    return b"".join(f"{i} line\n".encode() for i in lines)
+    """Lines that start with a letter: each one is a function context (DD Section 5.1),
+    so every hunk header also names the line just before the hunk ('@@ -4,2 +3,0 @@ line 3')."""
+    return b"".join(f"line {i}\n".encode() for i in lines)
 
 
 @pytest.mark.parametrize("gap", [5, 6, 7], ids=lambda g: f"{g}_lines_between")
@@ -296,8 +296,8 @@ def test_hunk_context_and_joining_match_git(tmp_path: Path, gap: int):
     hunk when at most 6 (2 x 3) unchanged lines lie between them, and two hunks when 7.
     """
     a = _numbered(range(1, 41))
-    b = a.replace(b"\n10 line\n", b"\n10 changed\n").replace(
-        f"\n{11 + gap} line\n".encode(), f"\n{11 + gap} changed\n".encode())
+    b = a.replace(b"\nline 10\n", b"\nchanged 10\n").replace(
+        f"\nline {11 + gap}\n".encode(), f"\nchanged {11 + gap}\n".encode())
 
     ours, git = _hunks_of_pygit_and_git(tmp_path, a, b, context=None)
 
@@ -321,6 +321,76 @@ def test_hunks_without_context_match_git(tmp_path: Path, a: bytes, b: bytes):
     ours, git = _hunks_of_pygit_and_git(tmp_path, a, b, context=0)
 
     assert ours == git
+
+
+# Lines of every kind the function-context rule (DD Section 5.1) tells apart; each
+# line is unique (a number is appended), so git has no change to slide.
+LINE_KINDS = [b"def f", b"    body", b"\tindented", b"_private", b"$var", b"7 digit", b"\xc3\xa9t\xc3\xa9",
+              b"Long" + b"x" * 74 + b"\xc3\xa9", b"", b"}", b"Trailing \t"]
+
+
+@st.composite
+def _file_and_edit(draw):
+    kinds = draw(st.lists(st.sampled_from(LINE_KINDS), min_size=1, max_size=40))
+    # a blank line is i spaces: blank or all spaces, still unique (only one is empty)
+    a = [kind + f" {i}  \n".encode() if kind else b" " * i + b"\n" for i, kind in enumerate(kinds)]
+    b = list(a)
+    for _ in range(draw(st.integers(1, 4))):  # a few changes, so a diff may have several hunks
+        at = draw(st.integers(0, len(b)))
+        what = draw(st.sampled_from(["insert", "delete", "replace"]))
+        new = draw(st.sampled_from(LINE_KINDS)) + f" new{at}{what}\n".encode()
+        if what == "insert" or not b[at:]:
+            b.insert(at, new)
+        elif what == "delete":
+            del b[at]
+        else:
+            b[at] = new
+    return b"".join(a), b"".join(b)
+
+
+@settings(max_examples=150, deadline=None)
+@given(files=_file_and_edit(), context=st.sampled_from([None, 0, 1, 2]))
+def test_generated_hunk_headers_name_the_function_like_git(tmp_path_factory, files, context):
+    """
+    Each hunk header names the nearest line before the hunk that starts with an ASCII
+    letter, '_' or '$', cut to 80 bytes and stripped of trailing blanks (DD Section 5.1),
+    with git's default rule: the whole hunks, headers included, equal git's for any
+    context width.
+    """
+    a, b = files
+    assume(a != b)
+
+    ours, git = _hunks_of_pygit_and_git(tmp_path_factory.mktemp("diff"), a, b, context)
+
+    assert ours == git
+
+
+@pytest.mark.parametrize(("before", "header"), [
+    pytest.param(b"f" + b"x" * 78 + b"  \n", b"f" + b"x" * 78, id="cut_to_80_bytes_then_trimmed"),
+    pytest.param(b"def f():\t \x0b\x0c\r\n", b"def f():\t \x0b\x0c", id="vertical_tab_and_form_feed_stay"),
+    pytest.param(b"h" + "é".encode() * 50 + b"\n", b"h" + "é".encode() * 39, id="split_character_dropped"),
+    pytest.param(b"hab\xffcd\n", b"hab", id="ends_before_an_invalid_byte"),
+    pytest.param(b"x  \xff\n", b"x  ", id="blanks_before_an_invalid_byte_stay"),
+    pytest.param("x￿y\n".encode(), b"x", id="ends_before_u_ffff"),
+    pytest.param("x\U0001fffey\n".encode(), "x\U0001fffey".encode(), id="u_1fffe_is_utf8_here"),
+    pytest.param("été\n".encode(), b"", id="non_ascii_letter_is_no_function"),
+])
+def test_diff_hunk_header_function_context_like_git(compat_repo: Path, capsysbinary, before: bytes, header: bytes):
+    """
+    `pygit diff` prints the function context git prints (DD Section 5.1), down to git's
+    byte-level edges: the 80-byte cut comes before the trim, only space, tab, CR and LF
+    are trimmed, and the context ends before a byte git does not read as UTF-8 (one a
+    cut split, an invalid byte, U+FFFE/U+FFFF), with the blanks before it kept.
+    """
+    f = compat_repo / "f.txt"
+    f.write_bytes(before + b"1\n2\n3\n4\n5\n")
+    AddCommand.run(argparse.Namespace(paths=["f.txt"]))
+    f.write_bytes(before + b"1\n2\n3\n4\nX\n")
+
+    ours, git = _pygit_and_git_diff(compat_repo, capsysbinary, cached=False)
+
+    assert ours == git
+    assert ours[ours.index(b"@@"):].split(b"\n", 1)[0] == b"@@ -3,4 +3,4 @@" + (b" " + header if header else b"")
 
 
 def test_unified_diff_lone_cr_is_not_a_line_break(compat_repo: Path, capsysbinary):
@@ -687,7 +757,9 @@ def test_a_path_that_looks_like_revision_syntax_is_a_path_like_git(repo: Path, c
 
 STATE_PATHS = ["a", "b", "c/d", "e"]
 # A path's version in HEAD, in the index or on the disk: absent, two contents, executable, symlink.
-VERSIONS = [None, ("file", b"one\n"), ("file", b"one\ntwo\nthree\n"), ("exec", b"one\n"), ("link", b"one")]
+VERSIONS = [None, ("file", b"one\n"), ("file", b"one\ntwo\nthree\n"), ("exec", b"one\n"), ("link", b"one"),
+            # a change after more than 3 lines: its hunk header names the function context
+            ("file", b"def f():\n1\n2\n3\n4\nold\n"), ("file", b"def f():\n1\n2\n3\n4\nnew\n")]
 DIFF_FORMS = [[], ["--cached"], ["HEAD"], ["--numstat"], ["--cached", "--numstat"], ["--numstat", "HEAD"]]
 
 

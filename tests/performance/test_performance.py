@@ -138,6 +138,26 @@ def _scattered_changes(lines: int, changes: int, seed: int) -> Tuple[List[bytes]
     return a, b, inserted, deleted
 
 
+def test_hunks_of_a_large_file_with_many_changes_and_no_function_line():
+    """
+    Each hunk header looks back for its function context (DD Section 5.1). With no line
+    that gives one, a search back to the file's start for every hunk would cost
+    O(lines x hunks); looking only at the lines since the previous hunk keeps it linear.
+    100,000 lines with a change every 10 lines: 10,000 hunks, budget < 2 s.
+    """
+    from pygit.algo.diff import generate_unified_hunks
+
+    a = [f"{i}\n".encode() for i in range(100_000)]
+    b = [b"changed\n" if i % 10 == 5 else line for i, line in enumerate(a)]
+    edits = myers_diff(a, b)
+
+    hunks, seconds = _timed(generate_unified_hunks, edits)
+
+    assert len(hunks) == 10_000
+    assert all(h.function == b"" for h in hunks)
+    assert seconds < 2.0
+
+
 def test_myers_diff_of_a_1mb_file_with_400_changes():
     """
     Time and memory. Oracle: applying the edit script to a gives b, and its size is

@@ -74,6 +74,25 @@ def char_width(c: str) -> Optional[int]:
     return 1
 
 
+def utf8_prefix_length(raw: bytes) -> int:
+    """
+    How many leading bytes of raw are UTF-8 as git reads it where it measures or cuts
+    text (its utf8.c): what Python's strict decoder accepts (no surrogates, overlong
+    forms or code points past U+10FFFF), except U+FFFE and U+FFFF, which git does not
+    read as UTF-8 (as in char_width). git's check of a new commit is stricter (see
+    commit.utf8_like_git).
+    """
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        text = raw[:e.start].decode("utf-8")
+    for i, ch in enumerate(text):
+        if ch in "\ufffe\uffff":
+            text = text[:i]
+            break
+    return len(text.encode("utf-8"))
+
+
 def display_width(name: str) -> int:
     """
     The columns name takes in a terminal, as git counts them to align a listing

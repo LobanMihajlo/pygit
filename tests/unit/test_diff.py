@@ -19,6 +19,7 @@ from pygit.algo.diff import (
     compute_numstat,
     format_hunk_header,
     format_unified_diff,
+    function_line,
     generate_unified_hunks,
     is_binary,
     myers_diff,
@@ -228,7 +229,7 @@ def test_unified_diff_hunk_generation():
     expected_diff = (
         "--- a/file.txt\n"
         "+++ b/file.txt\n"
-        "@@ -7,7 +7,7 @@\n"
+        "@@ -7,7 +7,7 @@ line 6\n"  # the line before the hunk is the function context
         " line 7\n"
         " line 8\n"
         " line 9\n"
@@ -585,3 +586,87 @@ def test_lines_that_cannot_match_are_left_out_of_the_search(monkeypatch, a, b, s
     for line in a + b:
         numbers.setdefault(line, len(numbers))
     assert seen == [([numbers[x] for x in searched[0]], [numbers[y] for y in searched[1]])]
+
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    pytest.param(b"def f():\n", b"def f():", id="letter"),
+    pytest.param(b"Abc\n", b"Abc", id="capital_a"), pytest.param(b"Zed\n", b"Zed", id="capital_z"),
+    pytest.param(b"abc\n", b"abc", id="small_a"), pytest.param(b"zed\n", b"zed", id="small_z"),
+    pytest.param(b"_init\n", b"_init", id="underscore"), pytest.param(b"$var\n", b"$var", id="dollar"),
+    pytest.param(b"@x\n", None, id="before_capital_a"), pytest.param(b"[x\n", None, id="after_capital_z"),
+    pytest.param(b"`x\n", None, id="before_small_a"), pytest.param(b"{x\n", None, id="after_small_z"),
+    pytest.param(b"7 x\n", None, id="digit"), pytest.param(b"    x\n", None, id="indented"),
+    pytest.param(b"\tx\n", None, id="tab"), pytest.param(b"\n", None, id="blank"), pytest.param(b"", None, id="empty"),
+    pytest.param("été\n".encode(), None, id="non_ascii_letter"),
+    pytest.param(b"x \t\r\n", b"x", id="trailing_blanks_trimmed"),
+    pytest.param(b"maX\n", b"maX", id="only_blanks_trimmed"),
+    pytest.param(b"x\x0b\x0c\n", b"x\x0b\x0c", id="vertical_tab_and_form_feed_stay"),
+    pytest.param(b"x" * 79 + b"y" + b"z\n", b"x" * 79 + b"y", id="cut_to_80_bytes"),
+    pytest.param(b"x" * 78 + b"  z\n", b"x" * 78, id="cut_then_trimmed"),
+    pytest.param(b"h" + "é".encode() * 50 + b"\n", b"h" + "é".encode() * 39, id="split_character_dropped"),
+    pytest.param(b"ab\xffcd\n", b"ab", id="ends_before_an_invalid_byte"),
+    pytest.param(b"x  \xff\n", b"x  ", id="blanks_before_an_invalid_byte_stay"),
+])
+def test_function_line_follows_gits_default_rule(line, expected):
+    """
+    git's default function context (DD Section 5.1): a line whose first byte is an
+    ASCII letter, '_' or '$', cut to 80 bytes, stripped of trailing space, tab, CR and
+    LF, and ended before a byte that is not UTF-8. Expected values were checked
+    against git diff.
+    """
+    assert function_line(line) == expected
+
+
+def _function_of_each_hunk(a: list[bytes], b: list[bytes], context: int = 3) -> list[bytes]:
+    return [h.function for h in generate_unified_hunks(myers_diff(a, b), context_lines=context)]
+
+
+def test_hunk_function_is_the_nearest_line_before_the_hunk():
+    """Of several candidates before a hunk, the nearest one names it."""
+    a = [b"class A:\n", b"def f():\n", b"1\n", b"2\n", b"3\n", b"4\n", b"5\n"]
+    b = a[:6] + [b"X\n"]
+
+    assert _function_of_each_hunk(a, b) == [b"def f():"]
+
+
+def test_hunk_function_carries_over_when_no_line_since_the_previous_hunk_gives_one():
+    """
+    A hunk whose earlier lines since the previous hunk hold no candidate keeps the
+    previous hunk's function, the nearest one before it; a new candidate replaces it.
+    """
+    a = [b"def f():\n"] + [f"{i}\n".encode() for i in range(1, 30)] + [b"def g():\n"] + [f"{i}\n".encode() for i in range(30, 45)]
+    b = list(a)
+    b[5] = b"X\n"    # first hunk: after def f()
+    b[20] = b"Y\n"   # second hunk: still after def f() only
+    b[40] = b"Z\n"   # third hunk: after def g()
+
+    assert _function_of_each_hunk(a, b) == [b"def f():", b"def f():", b"def g():"]
+
+
+def test_hunk_function_ignores_lines_inside_the_hunk():
+    """A candidate inside the hunk (its first context line included) names nothing."""
+    a = [b"1\n", b"def f():\n", b"2\n", b"3\n", b"4\n", b"5\n"]
+    b = a[:4] + [b"X\n"] + a[5:]
+
+    assert _function_of_each_hunk(a, b) == [b""]  # the hunk's context starts at "def f():"
+
+
+def test_hunk_function_of_a_pure_insertion_counts_the_line_it_follows():
+    """
+    Without context a pure insertion's hunk holds no line of the old file: the line it
+    follows (its a_start) is the nearest line before it; a deletion's own first line is not.
+    """
+    a = [b"1\n", b"def f():\n", b"2\n"]
+
+    assert _function_of_each_hunk(a, a[:2] + [b"new\n"] + a[2:], context=0) == [b"def f():"]
+    assert _function_of_each_hunk(a, [a[0], a[2]], context=0) == [b""]
+    assert _function_of_each_hunk(a, [b"new\n"] + a, context=0) == [b""]
+
+
+def test_hunk_header_prints_the_function_after_a_space():
+    a = [b"def f():\n", b"1\n", b"2\n", b"3\n", b"4\n", b"5\n"]
+    b = a[:5] + [b"X\n"]
+    (hunk,) = generate_unified_hunks(myers_diff(a, b))
+
+    assert format_hunk_header(hunk) == "@@ -3,4 +3,4 @@ def f():\n"
