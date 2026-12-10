@@ -25,7 +25,7 @@ from pygit import names
 from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError, find_merge_base
 from pygit.algo.merge import merge3
 from pygit.core.checkout import CheckoutPlan, Version, apply_checkout_plan, plan_checkout
-from pygit.core.commit import commit, parse_commit
+from pygit.core.commit import MergeParent, commit, parse_commit
 from pygit.core.identity import resolve_identity
 from pygit.core.index import MODE_SYMLINK, Index, IndexEntry, update_index
 from pygit.core.log import load_commit_graph
@@ -655,9 +655,12 @@ def merge(
         )
 
     # Recorded by the same commit as `pygit commit` (DD 2.4): under index.lock it reads
-    # the merged index and MERGE_HEAD, writes the two-parent commit, moves HEAD, and
-    # removes the merge state last, so nothing can interleave with those steps.
-    commit_sha = commit(repo_root, message=merge_msg).commit_sha
+    # the merged index, writes the two-parent commit, moves HEAD, and removes the merge
+    # state last. The second parent and the HEAD merged into are passed, not read again
+    # (DD 4.4): a command run since the index was written cannot change them, and if it
+    # moved HEAD the commit refuses.
+    commit_sha = commit(repo_root, message=merge_msg,
+                        merge=MergeParent(sha=target_sha, into_branch=current_branch, into_sha=head_sha)).commit_sha
     return MergeResult(
         status=MergeStatus.CLEAN,
         head_sha=commit_sha,

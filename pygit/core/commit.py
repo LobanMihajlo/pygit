@@ -50,6 +50,30 @@ class EmptyCommitMessageError(PygitError):
     exit_code = 1
 
 
+class HeadMovedError(PygitError):
+    """
+    A clean merge's commit found HEAD no longer where the merge was made: another
+    command ran between the merge writing the index and recording the commit. Nothing
+    is committed; the merged index stays as it is.
+    """
+
+    def __init__(self, expected: str, found: str):
+        super().__init__(f"HEAD moved during the merge (merged into {expected}, now {found}): nothing committed")
+
+
+@dataclass(frozen=True)
+class MergeParent:
+    """
+    What a clean merge has decided, handed to commit() (DD Section 4.4): the commit
+    merged in, which becomes the second parent, and the HEAD it was merged into
+    (branch, or None when detached, and commit). commit() records the merge only if
+    HEAD is still there, and never reads MERGE_HEAD for it.
+    """
+    sha: str
+    into_branch: Optional[str]
+    into_sha: str
+
+
 @dataclass(frozen=True)
 class CommitResult:
     """Result of a domain commit operation."""
@@ -264,6 +288,12 @@ def utf8_like_git(payload: bytes) -> bytes:
 _SHA = re.compile(r"[0-9a-f]{40}")
 
 
+def _describe_head(branch: Optional[str], sha: Optional[str]) -> str:
+    """'main at 1a2b3c4', 'detached HEAD at 1a2b3c4', 'main (no commits)'."""
+    where = branch if branch is not None else "detached HEAD"
+    return f"{where} at {sha[:7]}" if sha is not None else f"{where} (no commits)"
+
+
 def _read_merge_head(repo_path: Path) -> Optional[str]:
     """
     The commit MERGE_HEAD names, or None when no merge is in progress. Anything else
@@ -290,11 +320,13 @@ def commit(
     message: Optional[str] = None,
     author: Optional[str] = None,
     date: Optional[str] = None,
+    merge: Optional[MergeParent] = None,
 ) -> CommitResult:
     """
     Execute commit domain orchestration (DD Section 2.4 & 7 M2, M5).
     1. Validates that no unmerged conflict stages remain in the index.
-    2. Inspects merge state (.pygit/MERGE_HEAD and .pygit/MERGE_MSG).
+    2. Takes the second parent: from `merge` when a clean merge records its commit,
+       else from .pygit/MERGE_HEAD (`pygit commit` after a conflict).
     3. Takes the message: -m, else MERGE_MSG in a merge.
     4. Builds root tree from index.
     5. Validates changes against parent tree (bypassed if merge), then the message:
@@ -326,7 +358,7 @@ def commit(
     with LockFile(index_file(repo_path)) as lock:
         raw = lock.read_existing()
         index = Index() if raw is None else Index.from_file_bytes(raw, index_file(repo_path))
-        return _commit_under_index_lock(repo_path, index, message, author, date)
+        return _commit_under_index_lock(repo_path, index, message, author, date, merge)
 
 
 # The whitespace git's message cleanup removes: its own isspace, without '\v' and '\f'.
@@ -361,14 +393,16 @@ def _commit_under_index_lock(
     message: Optional[str],
     author: Optional[str],
     date: Optional[str],
+    merge: Optional[MergeParent],
 ) -> CommitResult:
     # 1. Check the index for unresolved conflicts
     if index.has_conflicts():
         raise UnmergedConflictsError(index.unmerged_paths())
 
-    # 2. Check for merge state (MERGE_HEAD and MERGE_MSG)
+    # 2. The second parent. A clean merge passes what it decided: reading MERGE_HEAD
+    # again would take whatever a command run since then left there (or nothing).
     merge_msg_file = repo_path / ".pygit" / "MERGE_MSG"
-    merge_head_sha = _read_merge_head(repo_path)
+    merge_head_sha = merge.sha if merge is not None else _read_merge_head(repo_path)
     is_merge = merge_head_sha is not None
 
     # 3. The message: -m if given (an empty one too, as in git), else MERGE_MSG in a merge.
@@ -379,6 +413,11 @@ def _commit_under_index_lock(
 
     branch_name, parent_sha = get_head(repo_path)
     branch_display = branch_name or "HEAD (detached)"
+    if merge is not None and (branch_name, parent_sha) != (merge.into_branch, merge.into_sha):
+        # e.g. a checkout moved HEAD to another branch, or a commit already recorded
+        # the merge: committing now would put the merge where it was not made
+        raise HeadMovedError(_describe_head(merge.into_branch, merge.into_sha),
+                             _describe_head(branch_name, parent_sha))
 
     # 4. Build root tree from index
     root_tree_sha = build_tree_from_index(repo_path, index)
