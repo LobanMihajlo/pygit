@@ -79,6 +79,8 @@ class Commit:
     committer_tz: str
     message: str
     parent_shas: List[str] = field(default_factory=list)
+    # The 'encoding' header: git writes it for a message that is not UTF-8. None without.
+    encoding: Optional[str] = None
 
 
 def serialize_commit(commit: Commit) -> bytes:
@@ -104,6 +106,8 @@ def serialize_commit(commit: Commit) -> bytes:
     lines.append(
         f"committer {commit.committer_name} <{commit.committer_email}> {commit.committer_time} {commit.committer_tz}"
     )
+    if commit.encoding is not None:
+        lines.append(f"encoding {commit.encoding}")
 
     header_block = "\n".join(lines)
     msg = commit.message
@@ -134,6 +138,7 @@ def parse_commit(payload: bytes) -> Commit:
     parent_shas: List[str] = []
     author_info = None
     committer_info = None
+    encoding = None
 
     for line in header_text.split("\n"):
         if not line:
@@ -157,6 +162,8 @@ def parse_commit(payload: bytes) -> Commit:
             if not m:
                 raise CommitCorruptError(f"Malformed committer header: '{line}'")
             committer_info = (m.group(2).strip(), m.group(3).strip(), int(m.group(4)), m.group(5).strip())
+        elif line.startswith("encoding "):
+            encoding = line[9:]
 
     if not tree_sha:
         raise CommitCorruptError("Commit object missing mandatory 'tree' header")
@@ -177,6 +184,7 @@ def parse_commit(payload: bytes) -> Commit:
         committer_time=committer_info[2],
         committer_tz=committer_info[3],
         message=message,
+        encoding=encoding,
     )
 
 

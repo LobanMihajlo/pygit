@@ -328,6 +328,8 @@ def test_branch_listing_of_wide_names_matches_git(tmp_path: Path, forked, capsys
             assert main(["branch", param.values[0]]) == 0
     assert main(["branch", "日本"]) == 0  # wide in a terminal: two columns per letter
     assert main(["branch", "e\u0301"]) == 0  # 'e' and a combining accent: one column
+    assert main(["branch", "soft\u00adhyphen"]) == 0  # the soft hyphen is shown: one column
+    assert main(["branch", "\u1100\u1161"]) == 0  # a Hangul syllable in two letters: two columns
     _same_as_git(tmp_path, repo, capsysbinary, args, compare_out=True)
 
 

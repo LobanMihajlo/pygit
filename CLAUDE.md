@@ -170,6 +170,15 @@ reads it via `git --git-dir=.pygit`.
   earlier line that starts with a letter, `_` or `$` after the header
   (`@@ -3,4 +3,4 @@ def f():`), pygit prints only `@@ -3,4 +3,4 @@`. The hunk tests against
   git use lines that start with digits.
+- Not in the DD: `log` decodes a message by its `encoding` header with Python's codecs,
+  git with iconv, and the two differ at the edges: a codec only Python has
+  (`unicode_escape`) is decoded where git prints the bytes, SHIFT_JIS 0x5C and 0x7E are
+  `\` and `~` for Python and `¥` and `‾` for iconv, and a UTF-16 message git cuts at
+  its first NUL is printed as bytes. The encoding tests use encodings where both agree.
+- Not in the DD: terminal widths (`branch -v` padding, tabs in `log`) come from Python's
+  Unicode database, git's from its own table; where their Unicode versions differ, so
+  can a width (a character Python's version does not assign yet, such as U+2FFC, is
+  one column for pygit and two for a newer git). The tests use assigned characters.
 - Shared with git: checkout and fast-forward merges release index.lock when they write the new
   index and move HEAD afterwards (the DD 4.4 order: files, index, HEAD). A `commit` running in
   that gap reads the new index with the old HEAD and commits the target's tree onto the old

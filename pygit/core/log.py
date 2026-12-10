@@ -9,11 +9,13 @@ treating it as a root would silently cut history short and could change the merg
 """
 
 from collections import deque
+from dataclasses import replace
 import heapq
 import time
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
+from pygit import names
 from pygit.core.commit import Commit, parse_commit
 from pygit.core.identity import offset_seconds
 from pygit.errors import PygitError
@@ -149,25 +151,96 @@ def format_git_date(epoch: int, tz_str: str) -> str:
             f"{tm.tm_hour:02d}:{tm.tm_min:02d}:{tm.tm_sec:02d} {year}{zone}")
 
 
+# What git trims from the end of a message line: its own isspace, without '\v' and '\f'.
+_LOG_SPACE = " \t\n\r"
+TAB_WIDTH = 8  # git log expands tabs in the standard format to every 8th column
+
+
+def reencoded(commit: Commit) -> Commit:
+    """
+    The commit as git log shows it (DD Section 3.4): a commit with an 'encoding' header
+    (git writes one for a message that is not UTF-8) has its names and message decoded
+    from that encoding and is printed as UTF-8. An encoding Python does not know, or
+    bytes that are not valid in it, leave the commit as stored: git prints the bytes too.
+    """
+    if commit.encoding is None:
+        return commit
+
+    def decoded(text: str) -> str:
+        return names.to_bytes(text).decode(commit.encoding)
+
+    try:
+        return replace(
+            commit,
+            author_name=decoded(commit.author_name),
+            author_email=decoded(commit.author_email),
+            committer_name=decoded(commit.committer_name),
+            committer_email=decoded(commit.committer_email),
+            message=decoded(commit.message),
+        )
+    except (LookupError, UnicodeDecodeError):  # unknown, or not a text encoding; bad bytes
+        return commit
+
+
+def message_lines(message: str) -> List[str]:
+    """The lines of a message as git log prints them: whitespace at the end of each line
+    removed, blank lines at the start and at the end dropped (those in between kept)."""
+    lines = [line.rstrip(_LOG_SPACE) for line in message.split("\n")]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def expand_tabs(line: str) -> str:
+    """
+    Each tab as the spaces up to the next column that is a multiple of TAB_WIDTH, counted
+    in terminal columns (names.char_width). As in git, a character it cannot measure (a
+    control character, a byte that is not UTF-8) before a tab stops the expansion: the
+    rest of the line, its tabs too, is printed as it is.
+    """
+    expanded = ""
+    while "\t" in line:
+        before, after = line.split("\t", 1)
+        width = 0
+        for c in before:
+            char_width = names.char_width(c)
+            if char_width is None:
+                return expanded + line
+            width += char_width
+        expanded += before + " " * (TAB_WIDTH - width % TAB_WIDTH)
+        line = after
+    return expanded + line
+
+
 def format_commit_standard(sha: str, commit: Commit) -> Iterator[str]:
     """
     A commit's entry in git's standard log format, in parts printed one at a time: as in
     git, the 'commit' line of a commit whose date cannot be shown (DateBeforeEpochError)
-    is printed before log stops.
+    is printed before log stops. A message with no line left (message_lines) has no
+    body, not even the blank line before it.
     """
+    commit = reencoded(commit)
     yield f"commit {sha}"
     if len(commit.parent_shas) > 1:
         yield f"Merge: {' '.join(p[:7] for p in commit.parent_shas)}"
     # One step, as git prints them: when the date fails, neither line is printed.
     date = format_git_date(commit.author_time, commit.author_tz)
     yield f"Author: {commit.author_name} <{commit.author_email}>\nDate:   {date}"
-    yield ""
-    for line in commit.message.rstrip("\n").split("\n"):
-        yield f"    {line}"
+    lines = message_lines(commit.message)
+    if lines:
+        yield ""
+    for line in lines:
+        yield f"    {expand_tabs(line)}"
 
 
 def format_commit_oneline(sha: str, commit: Commit) -> str:
-    """Format a single commit into Git's '--oneline' format: '<short_sha> <subject>'."""
-    short_sha = sha[:7]
-    subject = commit.message.strip().split("\n")[0]
-    return f"{short_sha} {subject}"
+    """
+    A commit in git's '--oneline' format: '<short_sha> <subject>'. The subject is the
+    first paragraph of the message (message_lines up to the first blank one), its lines
+    joined with a space, as git does; tabs are kept.
+    """
+    lines = message_lines(reencoded(commit).message)
+    paragraph = lines[:lines.index("")] if "" in lines else lines
+    return f"{sha[:7]} {' '.join(paragraph)}"

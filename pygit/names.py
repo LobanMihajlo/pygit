@@ -12,6 +12,7 @@ no command can encode a name another way (e.g. as ASCII) and fail halfway, or wr
 other bytes than git would.
 """
 
+from typing import Optional
 import unicodedata
 
 
@@ -51,20 +52,31 @@ def quote(name: str) -> str:
     return '"' + "".join(out) + '"'
 
 
+def char_width(c: str) -> Optional[int]:
+    """
+    The columns one character takes in a terminal, as git counts them (its utf8_width):
+    two for a wide letter (CJK, most emoji), none for a combining mark, a format
+    character or a Hangul vowel or final consonant (they join the syllable before them),
+    one for any other. None where git cannot measure: a control character, a byte that
+    is not UTF-8 (see from_bytes), and U+FFFE and U+FFFF, which git does not read as UTF-8.
+    """
+    cp = ord(c)
+    if cp < 0x20 or 0x7F <= cp < 0xA0 or 0xDC80 <= cp <= 0xDCFF or cp in (0xFFFE, 0xFFFF):
+        return None
+    if 0x1160 <= cp <= 0x11FF:
+        return 0
+    if cp == 0xAD:  # the soft hyphen is shown, though Unicode calls it a format character
+        return 1
+    if unicodedata.category(c) in ("Mn", "Me", "Cf"):
+        return 0
+    if unicodedata.east_asian_width(c) in ("W", "F"):
+        return 2
+    return 1
+
+
 def display_width(name: str) -> int:
     """
     The columns name takes in a terminal, as git counts them to align a listing
-    (`branch -v`): two for a wide letter (CJK, most emoji), none for a combining mark
-    or a format character, one for any other letter and for a byte that is not UTF-8.
+    (`branch -v`): char_width of each character, and one for a byte that is not UTF-8.
     """
-    width = 0
-    for c in name:
-        if 0xDC80 <= ord(c) <= 0xDCFF:  # a byte that is not UTF-8 (see from_bytes)
-            width += 1
-        elif unicodedata.category(c) in ("Mn", "Me", "Cf"):
-            continue
-        elif unicodedata.east_asian_width(c) in ("W", "F"):
-            width += 2
-        else:
-            width += 1
-    return width
+    return sum(1 if (w := char_width(c)) is None else w for c in name)
