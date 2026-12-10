@@ -142,6 +142,14 @@ reads it via `git --git-dir=.pygit`.
   checkout does not restore paths", where git restores them (exit 0); a path outside the
   repository and one matching nothing get git's answers (tests in `tests/unit/test_checkout.py`;
   excluded from the generated branch-name test in `tests/compat/test_compat_branch.py`).
+- `add` refuses a nested repository (DD 1.1, 3.4): a directory below the root that holds a
+  `.git` or `.pygit` is refused with exit 128, through `add .`, the directory or a file in
+  it. git records a nested repository that has a commit as a gitlink (a submodule), refuses
+  one without a commit (128), and adds the files of a directory whose `.git` is no
+  repository (an empty directory, a `.git` file pointing nowhere). `.pygit` in any case is
+  an invalid path (128) like `.git`, where git, which knows only `.git`, stages it (tests in
+  `tests/unit/test_add.py`; the cases git refuses too are compared with git in
+  `tests/compat/test_compat_add.py`).
 
 ## Known limitations (accepted; remove an entry if it is ever addressed)
 

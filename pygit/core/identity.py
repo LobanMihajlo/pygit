@@ -21,6 +21,14 @@ _AUTHOR = re.compile(r"\s*([^<]+?)\s*<\s*([^>]+?)\s*>\s*")
 _UNSAFE_IN_IDENTITY = re.compile(r"[<>\n]")
 # '<epoch>' or '<epoch> <tz>'. No sign on the epoch: git fsck rejects a negative date.
 _DATE = re.compile(rf"([0-9]+)(?:\s+({TZ_OFFSET}))?")
+# git fsck rejects a later time (badDateOverflow): git keeps dates in a signed 64-bit integer.
+MAX_EPOCH = 2**63 - 1
+
+
+def offset_seconds(tz: str) -> int:
+    """A '+-HHMM' offset in seconds, for any HH and MM (another tool can write +2400)."""
+    sign = -1 if tz[0] == "-" else 1
+    return sign * (int(tz[1:3]) * 3600 + int(tz[3:5]) * 60)
 
 
 class IdentityError(PygitError):
@@ -29,7 +37,7 @@ class IdentityError(PygitError):
 
 
 class InvalidDateError(PygitError):
-    """A --date value is not '<epoch>' or '<epoch> <[+-]HHMM>'."""
+    """A --date value is not '<epoch>' or '<epoch> <[+-]HHMM>', or out of range."""
     pass
 
 
@@ -115,5 +123,14 @@ def resolve_timestamp(date_override: Optional[str] = None) -> Tuple[int, str]:
         raise InvalidDateError(
             f"Invalid date format '{date_override}'. Expected '<epoch> <tz_offset>' with timezone '[+-]HHMM' or '<epoch>'"
         )
+    # The range (DD Section 3.4): what git fsck accepts, and git log can show.
     epoch = int(match.group(1))
-    return epoch, match.group(2) or _local_offset(epoch)
+    if epoch > MAX_EPOCH:  # checked first: the local offset of a later time cannot be computed
+        raise InvalidDateError(f"Invalid date '{date_override}': the time is after {MAX_EPOCH} (2^63 - 1)")
+    tz = match.group(2) or _local_offset(epoch)
+    if int(tz[1:3]) > 23 or int(tz[3:5]) > 59:  # git fsck: badTimezone
+        raise InvalidDateError(
+            f"Invalid date '{date_override}': time zone {tz} is out of range (hours 00-23, minutes 00-59)")
+    if epoch + offset_seconds(tz) < 0:  # git log stops at such a commit: "Timestamp before Unix epoch"
+        raise InvalidDateError(f"Invalid date '{date_override}': it is before 1970-01-01 00:00:00 in its time zone")
+    return epoch, tz

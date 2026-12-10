@@ -9,12 +9,13 @@ treating it as a root would silently cut history short and could change the merg
 """
 
 from collections import deque
-import datetime
 import heapq
+import time
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from pygit.core.commit import Commit, parse_commit
+from pygit.core.identity import offset_seconds
 from pygit.errors import PygitError
 from pygit.storage.objects import ObjectError, read_object
 
@@ -112,46 +113,57 @@ def traverse_commits(
         yielded += 1
 
 
+class DateBeforeEpochError(PygitError):
+    """A commit whose local time (epoch + offset) is before 1970: git log stops there
+    ("Timestamp before Unix epoch"), and so does pygit log. pygit never writes one."""
+
+    def __init__(self, epoch: int, tz: str):
+        super().__init__(f"Timestamp before Unix epoch: {epoch} {tz}")
+
+
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")  # tm_wday 0 is Monday
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
 def format_git_date(epoch: int, tz_str: str) -> str:
     """
-    Format epoch timestamp and timezone offset into canonical Git date format:
-    e.g. 'Wed Nov 15 00:13:20 2023 +0200' or 'Sun Nov 5 00:00:00 2023 +0000'.
+    A commit date as git log prints it: 'Wed Nov 15 00:13:20 2023 +0200'. Like git, the
+    local time is the epoch plus the offset, for any '+-HHMM' (another tool can write
+    +2400 or +0060), split into fields by C's gmtime. Where gmtime cannot hold the year,
+    git prints the epoch with +0000 instead; it prints the year as a C int, which wraps
+    in the last year gmtime holds. English names, whatever the locale, as git prints them.
     """
-    sign = 1 if tz_str.startswith("+") else -1
+    local = epoch + offset_seconds(tz_str)
+    if local < 0:
+        raise DateBeforeEpochError(epoch, tz_str)
     try:
-        hours = int(tz_str[1:3])
-        minutes = int(tz_str[3:5])
-    except (ValueError, IndexError):
-        hours, minutes = 0, 0
+        tm = time.gmtime(local)
+    except (OverflowError, OSError):  # beyond C's time_t, or a year beyond a C int
+        tm, tz_str = time.gmtime(0), "+0000"
+    year = (tm.tm_year + 2**31) % 2**32 - 2**31  # as a 32-bit C int
+    # git keeps the offset as the number HHMM and prints it with %+05d, so '-0000' is
+    # printed '+0000'; and for -0001 (the number -1) it prints no offset at all.
+    tz_number = int(tz_str)
+    zone = "" if tz_number == -1 else f" {tz_number:+05d}"
+    return (f"{_WEEKDAYS[tm.tm_wday]} {_MONTHS[tm.tm_mon - 1]} {tm.tm_mday} "
+            f"{tm.tm_hour:02d}:{tm.tm_min:02d}:{tm.tm_sec:02d} {year}{zone}")
 
-    offset = datetime.timedelta(hours=hours * sign, minutes=minutes * sign)
-    tz = datetime.timezone(offset)
-    dt = datetime.datetime.fromtimestamp(epoch, tz=tz)
 
-    # Format: '%a %b <day_no_leading_zero> %H:%M:%S %Y <tz>'
-    return f"{dt.strftime('%a %b')} {dt.day} {dt.strftime('%H:%M:%S %Y')} {tz_str}"
-
-
-def format_commit_standard(sha: str, commit: Commit) -> str:
-    """Format a single commit into Git's standard multi-line log entry."""
-    lines: List[str] = [f"commit {sha}"]
-
+def format_commit_standard(sha: str, commit: Commit) -> Iterator[str]:
+    """
+    A commit's entry in git's standard log format, in parts printed one at a time: as in
+    git, the 'commit' line of a commit whose date cannot be shown (DateBeforeEpochError)
+    is printed before log stops.
+    """
+    yield f"commit {sha}"
     if len(commit.parent_shas) > 1:
-        merge_parts = [p[:7] for p in commit.parent_shas]
-        lines.append(f"Merge: {' '.join(merge_parts)}")
-
-    lines.append(f"Author: {commit.author_name} <{commit.author_email}>")
-    date_str = format_git_date(commit.author_time, commit.author_tz)
-    lines.append(f"Date:   {date_str}")
-    lines.append("")
-
+        yield f"Merge: {' '.join(p[:7] for p in commit.parent_shas)}"
+    # One step, as git prints them: when the date fails, neither line is printed.
+    date = format_git_date(commit.author_time, commit.author_tz)
+    yield f"Author: {commit.author_name} <{commit.author_email}>\nDate:   {date}"
+    yield ""
     for line in commit.message.rstrip("\n").split("\n"):
-        if line:
-            lines.append(f"    {line}")
-        else:
-            lines.append("    ")
-
-    return "\n".join(lines)
+        yield f"    {line}"
 
 
 def format_commit_oneline(sha: str, commit: Commit) -> str:

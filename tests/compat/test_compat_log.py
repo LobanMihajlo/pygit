@@ -241,3 +241,77 @@ def test_log_without_a_revision_starts_at_head_like_git(repo_with_commit: tuple[
 
     git = subprocess.run(["git", "--git-dir=.pygit", "log"], cwd=repo, capture_output=True, text=True)
     assert (git.returncode, capsys.readouterr().out) == (0, git.stdout)
+
+
+# ---------------------------------------------------------------------------
+# Dates as git prints them (DD Section 3.4). git computes the local time as epoch +
+# offset for any '+-HHMM' (another tool can write +2400 or +0060), with C's gmtime: past
+# the years gmtime can hold it prints the epoch, 1970-01-01 +0000, and in the very last
+# year it prints the year as a C int, which wraps. A local time before 1970 is fatal.
+# The offset is printed as the number HHMM: '-0000' as '+0000', and -0001 not at all.
+# ---------------------------------------------------------------------------
+
+def _git_in(repo: Path, *args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", f"--git-dir={repo / '.pygit'}", *args], input=stdin, capture_output=True)
+
+
+GIT_WRITTEN_DATES = [
+    pytest.param("1700000000 +2400", id="24_hours"),
+    pytest.param("1700000000 -9959", id="minus_99_hours_59_minutes"),
+    pytest.param("1700000000 +0060", id="60_minutes"),
+    pytest.param("1700000000 -0001", id="minus_one_minute_printed_without_offset"),
+    pytest.param("1700000000 -0000", id="minus_zero_printed_plus"),
+    pytest.param("253402300800 +0000", id="year_10000"),
+    pytest.param("1000000000000000 +0000", id="year_31690708"),
+    pytest.param("67768036191676799 +0000", id="last_second_gmtime_holds_year_wraps"),
+    pytest.param("67768036191676800 +0000", id="first_second_gmtime_cannot_hold"),
+    pytest.param("67768036191676740 +0001", id="beyond_gmtime_through_the_offset"),
+    pytest.param("9223372036854775807 -2359", id="largest_epoch"),
+    # beyond what git fsck accepts (badDateOverflow), as only another tool writes them
+    pytest.param("9223372036854775808 +0000", id="epoch_2^63", marks=pytest.mark.leaves_a_broken_repository),
+    pytest.param("100000000000000000000 +0000", id="epoch_10^20", marks=pytest.mark.leaves_a_broken_repository),
+    pytest.param("0 -0100", id="local_time_before_1970_is_fatal"),
+]
+
+
+@pytest.mark.parametrize("date", GIT_WRITTEN_DATES)
+def test_log_prints_a_date_written_by_another_tool_like_git(repo: Path, capsys: pytest.CaptureFixture, date: str):
+    """The parent carries the date (written by git itself); its child has an ordinary
+    one, so log prints the child first and then the parent's date, or fails there."""
+    (repo / "f").write_text("f\n")
+    assert main(["add", "f"]) == 0
+    assert main(["commit", "-m", "base", "--author", "A <a@example.com>", "--date", "1700000000 +0000"]) == 0
+    tree = _git_in(repo, "rev-parse", "HEAD^{tree}").stdout.decode().strip()
+    # --literally: hash-object would refuse what git fsck rejects, as another tool would not
+    parent = _git_in(repo, "hash-object", "-t", "commit", "-w", "--literally", "--stdin", stdin=(
+        f"tree {tree}\nauthor A <a@example.com> {date}\ncommitter A <a@example.com> {date}\n\nparent\n"
+    ).encode()).stdout.decode().strip()
+    child = _git_in(repo, "hash-object", "-t", "commit", "-w", "--stdin", stdin=(
+        f"tree {tree}\nparent {parent}\nauthor A <a@example.com> 1700000000 +0000\n"
+        "committer A <a@example.com> 1700000000 +0000\n\nchild\n"
+    ).encode()).stdout.decode().strip()
+    _git_in(repo, "update-ref", "refs/heads/main", child).check_returncode()
+    capsys.readouterr()
+
+    code = main(["log"])
+
+    git = _git_in(repo, "log")
+    assert (code, capsys.readouterr().out) == (git.returncode, git.stdout.decode())
+
+
+@pytest.mark.parametrize("date", [
+    "0 +0000", "60 -0001", "1700000000 -0000", "1700000000 +2359", "1700000000 -2359", "253402300800 +0000",
+    "9223372036854775807 +0000",
+])
+def test_a_date_commit_accepts_is_printed_by_log_like_git(repo: Path, capsys: pytest.CaptureFixture, date: str):
+    """Each boundary --date accepts: git fsck accepts the commit (checked at teardown)
+    and both logs print it the same."""
+    (repo / "f").write_text("f\n")
+    assert main(["add", "f"]) == 0
+    assert main(["commit", "-m", "m", "--author", "A <a@example.com>", "--date", date]) == 0
+    capsys.readouterr()
+
+    code = main(["log"])
+
+    git = _git_in(repo, "log")
+    assert (code, capsys.readouterr().out) == (git.returncode, git.stdout.decode())

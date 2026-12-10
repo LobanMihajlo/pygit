@@ -115,8 +115,10 @@ class LogCommand(BaseCommand):
                 if options.oneline:
                     sys.stdout.write(f"{format_commit_oneline(current_sha, commit)}\n")
                 else:
-                    separator = "\n" if i else ""
-                    sys.stdout.write(f"{separator}{format_commit_standard(current_sha, commit)}\n")
+                    if i:
+                        sys.stdout.write("\n")
+                    for line in format_commit_standard(current_sha, commit):
+                        sys.stdout.write(f"{line}\n")
         except UnreadableParentError as e:
             sys.stderr.write(
                 f"error: Could not read {e.parent}\nfatal: Failed to traverse parents of commit {e.child}\n"

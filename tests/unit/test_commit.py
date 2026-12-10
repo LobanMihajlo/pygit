@@ -235,6 +235,7 @@ def test_commit_command_reads_local_config(repo: Path, capsys: pytest.CaptureFix
     pytest.param("1700000000 EET", id="zone_name"),
     pytest.param("1700000000 +02:00", id="offset_with_colon"),
     pytest.param("1700000000 +12345", id="long_offset"),
+    pytest.param("1700000000 0200", id="offset_without_sign"),
     pytest.param("1700000000 +\u0660\u0662\u0660\u0660", id="non_ascii_offset"),
     pytest.param("-5 +0000", id="negative_epoch"),
     pytest.param("yesterday", id="not_an_epoch"),
@@ -253,6 +254,24 @@ def test_commit_rejects_malformed_date(repo: Path, capsys: pytest.CaptureFixture
     assert (ret, capsys.readouterr().err) == (128, (
         f"fatal: Invalid date format '{date}'. "
         "Expected '<epoch> <tz_offset>' with timezone '[+-]HHMM' or '<epoch>'\n"))
+    assert get_head(repo) == ("main", None)
+
+
+@pytest.mark.parametrize(("date", "reason"), [
+    pytest.param("9223372036854775808 +0000", "the time is after 9223372036854775807 (2^63 - 1)", id="epoch_2^63"),
+    pytest.param("1700000000 +2400", "time zone +2400 is out of range (hours 00-23, minutes 00-59)", id="24_hours"),
+    pytest.param("0 -0100", "it is before 1970-01-01 00:00:00 in its time zone", id="local_time_before_1970"),
+])
+def test_commit_refuses_a_date_out_of_range(repo: Path, capsys: pytest.CaptureFixture, date: str, reason: str):
+    """Out of range, a date gives a commit git fsck rejects (badDateOverflow,
+    badTimezone) or git log cannot show: refused, and no commit is made."""
+    (repo / "f.txt").write_bytes(b"x\n")
+    main(["add", "f.txt"])
+    capsys.readouterr()
+
+    ret = main(["commit", "-m", "m", "--author", "A <a@example.com>", "--date", date])
+
+    assert (ret, capsys.readouterr().err) == (128, f"fatal: Invalid date '{date}': {reason}\n")
     assert get_head(repo) == ("main", None)
 
 

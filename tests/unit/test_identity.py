@@ -142,6 +142,10 @@ def test_bad_local_config_is_an_error_even_with_a_good_global_one(repo: Path, tm
     pytest.param("1700000000 +0200", (1700000000, "+0200"), id="epoch_and_offset"),
     pytest.param(" 1700000000   -0130 ", (1700000000, "-0130"), id="extra_spaces"),
     pytest.param("0 +0000", (0, "+0000"), id="epoch_zero"),
+    pytest.param("9223372036854775807 +0000", (2**63 - 1, "+0000"), id="largest_epoch_git_fsck_accepts"),
+    pytest.param("1700000000 +2359", (1700000000, "+2359"), id="largest_offset"),
+    pytest.param("1700000000 -2359", (1700000000, "-2359"), id="smallest_offset"),
+    pytest.param("60 -0001", (60, "-0001"), id="local_time_exactly_1970"),
 ])
 def test_date_flag_gives_epoch_and_offset(date: str, expected: tuple[int, str]):
     assert resolve_timestamp(date) == expected
@@ -153,6 +157,7 @@ def test_date_flag_gives_epoch_and_offset(date: str, expected: tuple[int, str]):
     pytest.param("1700000000 EET", id="zone_name"),
     pytest.param("1700000000 +02:00", id="offset_with_colon"),
     pytest.param("1700000000 +12345", id="long_offset"),
+    pytest.param("1700000000 0200", id="offset_without_sign"),  # git fsck: bad time zone
     pytest.param("1700000000 +0200 extra", id="text_after_offset"),
     pytest.param("-5 +0000", id="negative_epoch"),  # git fsck: bad date
     pytest.param("+5 +0000", id="signed_epoch"),
@@ -166,13 +171,36 @@ def test_date_flag_in_another_form_is_refused(date: str):
         resolve_timestamp(date)
 
 
+# Well formed, but out of range: git fsck rejects the first two (badDateOverflow,
+# badTimezone), and git log cannot show the last (a local time before 1970).
+@pytest.mark.parametrize(("date", "reason"), [
+    pytest.param("9223372036854775808 +0000", "the time is after 9223372036854775807 (2^63 - 1)", id="epoch_2^63"),
+    pytest.param("18446744073709551616 +0000", "the time is after 9223372036854775807 (2^63 - 1)", id="epoch_2^64"),
+    pytest.param("9223372036854775808", "the time is after 9223372036854775807 (2^63 - 1)", id="epoch_2^63_no_zone"),
+    pytest.param("1700000000 +2400", "time zone +2400 is out of range (hours 00-23, minutes 00-59)", id="24_hours"),
+    pytest.param("1700000000 -2400", "time zone -2400 is out of range (hours 00-23, minutes 00-59)", id="minus_24_hours"),
+    pytest.param("1700000000 +0060", "time zone +0060 is out of range (hours 00-23, minutes 00-59)", id="60_minutes"),
+    pytest.param("59 -0001", "it is before 1970-01-01 00:00:00 in its time zone", id="local_time_before_1970"),
+])
+def test_date_flag_out_of_range_is_refused(date: str, reason: str):
+    with pytest.raises(InvalidDateError, match=f"^{re.escape(f'Invalid date {date!r}: {reason}')}$"):
+        resolve_timestamp(date)
+
+
 @pytest.fixture
-def kyiv_time(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("TZ", "Europe/Kyiv")
-    time.tzset()
-    yield
+def local_zone(monkeypatch: pytest.MonkeyPatch):
+    """Set the local time zone (TZ) for the test; the real one is back afterwards."""
+    def set_zone(name: str) -> None:
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+    yield set_zone
     monkeypatch.undo()
-    time.tzset()  # back to the real local zone for later tests
+    time.tzset()
+
+
+@pytest.fixture
+def kyiv_time(local_zone):
+    local_zone("Europe/Kyiv")
 
 
 @pytest.mark.parametrize(("epoch", "offset"), [
@@ -183,6 +211,13 @@ def test_date_without_offset_takes_the_local_offset_of_that_moment(kyiv_time, ep
     """The offset belongs to the date given, not to the moment the command runs (git
     does the same), so the commit SHA does not depend on the season it was made in."""
     assert resolve_timestamp(str(epoch)) == (epoch, offset)
+
+
+def test_date_without_offset_before_1970_in_the_local_zone_is_refused(local_zone):
+    """The local offset counts like a given one: 0 in New York is 1969-12-31 19:00."""
+    local_zone("America/New_York")
+    with pytest.raises(InvalidDateError, match="^Invalid date '0': it is before 1970-01-01 00:00:00 in its time zone$"):
+        resolve_timestamp("0")
 
 
 def test_no_date_flag_uses_the_clock():
