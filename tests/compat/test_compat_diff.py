@@ -3,9 +3,14 @@ Bilateral compatibility tests for Myers Diff and 'pygit diff' against native Git
 """
 
 import argparse
+import contextlib
+import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
+
+from hypothesis import given, settings, strategies as st
 import pytest
 
 from pygit.algo.diff import (
@@ -448,7 +453,38 @@ def _broken_branch(repo: Path):
     return lambda: ref.write_bytes(saved)  # git fsck (run on every test repo) refuses a broken ref
 
 
+def _conflict(repo: Path):
+    """b.txt in conflict after a merge: the index has stages 1-3 for it and no stage 0.
+    `diff HEAD` still reads it from the disk (the index tracks it), conflict markers too."""
+    assert main(["checkout", "-b", "side"]) == 0
+    (repo / "b.txt").write_text("side\n")
+    assert main(["add", "b.txt"]) == 0
+    _commit(repo, "side")
+    assert main(["checkout", "main"]) == 0
+    (repo / "b.txt").write_text("main\n")
+    assert main(["add", "b.txt"]) == 0
+    _commit(repo, "main")
+    assert main(["merge", "side"]) == 1
+
+
+def _deletion_staged_then_recreated(content: str):
+    """Bug 37: b.txt deleted and the deletion staged, then a new b.txt (untracked)."""
+    def run(repo: Path):
+        (repo / "b.txt").unlink()
+        assert main(["add", "b.txt"]) == 0
+        (repo / "b.txt").write_text(content)
+    return run
+
+
 DIFF_CASES = [
+    pytest.param(_deletion_staged_then_recreated("2\n"), ["HEAD"], id="staged_deletion_same_content-head"),
+    pytest.param(_deletion_staged_then_recreated("2\n"), ["--numstat", "HEAD"],
+                 id="staged_deletion_same_content-numstat"),
+    pytest.param(_deletion_staged_then_recreated("other\n"), ["HEAD"], id="staged_deletion_other_content-head"),
+    pytest.param(_deletion_staged_then_recreated("other\n"), ["--numstat", "HEAD"],
+                 id="staged_deletion_other_content-numstat"),
+    pytest.param(_conflict, ["HEAD"], id="conflict-head"),
+    pytest.param(_conflict, ["--numstat", "HEAD"], id="conflict-numstat"),
     pytest.param(_dir_replaces_file, [], id="dir_replaces_file-worktree"),
     pytest.param(_dir_replaces_file, ["HEAD"], id="dir_replaces_file-head"),
     pytest.param(_file_becomes_symlink, [], id="file_becomes_symlink-worktree"),
@@ -575,3 +611,84 @@ def test_a_path_that_looks_like_revision_syntax_is_a_path_like_git(repo: Path, c
     git = subprocess.run(["git", "--git-dir=.pygit", "--work-tree=.", "diff", path], cwd=repo, capture_output=True)
     assert capsysbinary.readouterr().out == git.stdout
     assert git.stdout  # a real diff, not two empty outputs
+
+
+# ---------------------------------------------------------------------------
+# Generated states: HEAD, index and worktree drawn per path, every form of diff
+# ---------------------------------------------------------------------------
+
+STATE_PATHS = ["a", "b", "c/d", "e"]
+# A path's version in HEAD, in the index or on the disk: absent, two contents, executable, symlink.
+VERSIONS = [None, ("file", b"one\n"), ("file", b"one\ntwo\nthree\n"), ("exec", b"one\n"), ("link", b"one")]
+DIFF_FORMS = [[], ["--cached"], ["HEAD"], ["--numstat"], ["--cached", "--numstat"], ["--numstat", "HEAD"]]
+
+
+def _put(repo: Path, path: str, version) -> None:
+    """Make the worktree hold version at path (None: nothing there)."""
+    target = repo / path
+    if target.is_symlink() or target.exists():
+        target.unlink()
+    if version is None:
+        return
+    kind, data = version
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "link":
+        os.symlink(data.decode(), target)
+    else:
+        target.write_bytes(data)
+        target.chmod(0o755 if kind == "exec" else 0o644)
+
+
+def _pygit_run(repo: Path, args: list[str]) -> tuple[int, bytes]:
+    """pygit in this process, in repo: its exit code and stdout as bytes."""
+    out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="surrogateescape", newline="\n")
+    cwd = os.getcwd()
+    os.chdir(repo)
+    try:
+        with contextlib.redirect_stdout(out):
+            code = main(args)
+        out.flush()
+        return code, out.buffer.getvalue()
+    finally:
+        os.chdir(cwd)
+
+
+@st.composite
+def worktree_states(draw) -> dict[str, tuple]:
+    """For each path, its (HEAD, index, worktree) versions."""
+    return {path: (draw(st.sampled_from(VERSIONS)), draw(st.sampled_from(VERSIONS)), draw(st.sampled_from(VERSIONS)))
+            for path in STATE_PATHS}
+
+
+def _build_state(repo: Path, state: dict[str, tuple]) -> None:
+    """HEAD committed and the index staged with pygit (a deletion is staged with `add` of
+    the missing path, as Bug 37 needs); then the worktree written."""
+    for path, (head, _, _) in state.items():
+        _put(repo, path, head)
+    if any(head is not None for head, _, _ in state.values()):
+        assert _pygit_run(repo, ["add", "."])[0] == 0
+        assert _pygit_run(repo, ["commit", "-m", "head", "--author", "A <a@x>", "--date", "1700000000 +0000"])[0] == 0
+    for path, (head, index, _) in state.items():
+        _put(repo, path, index)
+        if index is not None or head is not None:
+            assert _pygit_run(repo, ["add", path])[0] == 0
+    for path, (_, _, worktree) in state.items():
+        _put(repo, path, worktree)
+
+
+@settings(max_examples=60, deadline=None)
+@given(state=worktree_states())
+def test_generated_state_diffs_like_git(tmp_path_factory, state):
+    """Every form of diff on one HEAD/index/worktree state: the exit code and the bytes
+    of stdout, against git on a copy (git may refresh the index it reads). pygit detects
+    no renames (DD Section 1.1), so the oracle is `git diff --no-renames`."""
+    repo = tmp_path_factory.mktemp("state")
+    assert _pygit_run(repo, ["init"])[0] == 0
+    _build_state(repo, state)
+    git_copy = tmp_path_factory.mktemp("git_copy") / "repo"
+    shutil.copytree(repo, git_copy, symlinks=True)
+
+    for args in DIFF_FORMS:
+        git = subprocess.run(["git", "--git-dir=.pygit", "--work-tree=.", "diff", "--no-renames", *args],
+                             cwd=git_copy, env=GIT_ENV, capture_output=True)
+        assert _pygit_run(repo, ["diff", *args]) == (git.returncode, git.stdout), args

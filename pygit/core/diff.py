@@ -261,16 +261,23 @@ def diff_tree_worktree(
     pathspecs: Optional[List[str]] = None,
 ) -> Iterator[FileDiff]:
     """
-    Compute differences between a tree and the working tree (tracked paths: those in
-    the tree or the index).
+    Compute differences between a tree and the working tree, as `git diff <tree>`: the
+    working tree as the index sees it. A path the index tracks (merged, or in conflict)
+    is read from the disk; a path of the tree that the index does not track is absent
+    (its deletion is staged), even when a file of that name exists: that file is
+    untracked, not a new version.
     """
     tree_files = _tree_files(repo_root, tree_sha)
     index = Index.read_from(repo_root)
-    for path in sorted(tree_files.keys() | index.entries.keys(), key=names.to_bytes):
+    tracked = index.entries.keys() | set(index.unmerged_paths())
+    for path in sorted(tree_files.keys() | tracked, key=names.to_bytes):
         if not matches_pathspecs(path, pathspecs):
             continue
         old = tree_files.get(path)
-        new, content = _worktree_version(repo_root, path)
+        if path in tracked:
+            new, content = _worktree_version(repo_root, path)
+        else:
+            new, content = None, b""
         if old != new:
             yield _file_diff(repo_root, path, old, new, content)
 

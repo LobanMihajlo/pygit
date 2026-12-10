@@ -107,6 +107,10 @@ reads it via `git --git-dir=.pygit`.
 - merge has no rename detection (not in the DD). git's merge-ort always detects renames
   (`-X no-renames` does not turn it off), so the merge differential test excludes states where a
   rename would change the outcome.
+- diff has no rename detection either (DD 1.1 puts it out of scope): a moved file is a
+  deletion and a new file, as `git diff --no-renames` prints it. git's `diff` detects
+  renames by default, so the generated diff test compares with `--no-renames`
+  (`tests/compat/test_compat_diff.py`).
 - checkout and fast-forward never delete an untracked symlink in the way. When a tracked d/x
   must be written but d is now a symlink pointing nowhere, git deletes the link silently;
   pygit refuses (as git itself does when the link points to a directory). Test in
