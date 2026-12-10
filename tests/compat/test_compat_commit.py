@@ -11,12 +11,13 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from hypothesis import example, given, settings, strategies as st
 import pytest
 
 from pygit.cli import main
 from pygit.core.refs import get_head, resolve_ref
 from pygit.storage.objects import read_object
-from pygit.core.commit import parse_commit
+from pygit.core.commit import cleanup_message, parse_commit
 
 
 def test_commit_sha_parity_with_git_commit_tree(repo: Path):
@@ -333,6 +334,96 @@ def test_a_message_that_looks_like_an_option_is_the_message_as_in_git(tmp_path: 
 
 
 
+def _commit_like_git(tmp_path: Path, repo: Path, args: list[str], git_args: list[str] | None = None):
+    """Run `commit` with pygit and git (on a copy of the repository) at a fixed author and
+    date; the exit codes and the branch and commit id (equal only if every byte is)."""
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+    date = "1700000500 +0000"
+    fixed = ["--author", "A <a@example.com>", "--date", date]
+
+    code = main(["commit", *args, *fixed])
+    git = subprocess.run(
+        ["git", "--git-dir=.pygit", "--work-tree=.", "commit", *(git_args or args), *fixed],
+        cwd=git_copy, capture_output=True,
+        env={**os.environ, "GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a@example.com",
+             "GIT_COMMITTER_DATE": date},
+    )
+    return (code, get_head(repo)), (git.returncode, get_head(git_copy))
+
+
+@pytest.mark.parametrize("messages", [
+    pytest.param(["\n\n  subject  \t\n\n\n\nbody\r\n\n# kept\n \n"], id="blank_lines_and_trailing_space"),
+    pytest.param(["a\vb \f"], id="vertical_tab_and_form_feed_are_not_space"),
+    pytest.param(["  indented\n\tline"], id="leading_whitespace_kept"),
+    pytest.param(["a\n\n\n", "\n\nb", ""], id="paragraphs_cleaned_after_joining"),
+    pytest.param(["", "a"], id="empty_first_paragraph"),
+])
+def test_message_is_cleaned_up_like_git(tmp_path: Path, repo: Path, messages: list[str]):
+    (repo / "f.txt").write_text("f\n")
+    assert main(["add", "f.txt"]) == 0
+
+    pygit, git = _commit_like_git(tmp_path, repo, [w for m in messages for w in ("-m", m)])
+
+    assert pygit[0] == 0
+    assert pygit == git
+
+
+@pytest.mark.parametrize("messages", [
+    pytest.param([""], id="empty"),
+    pytest.param([" \t\r\n\n"], id="whitespace_only"),
+    pytest.param(["", " "], id="several_blank"),
+])
+def test_message_empty_once_cleaned_is_refused_like_git(tmp_path: Path, repo: Path, messages: list[str]):
+    (repo / "f.txt").write_text("f\n")
+    assert main(["add", "f.txt"]) == 0
+
+    pygit, git = _commit_like_git(tmp_path, repo, [w for m in messages for w in ("-m", m)])
+
+    assert pygit == git == (1, ("main", None))
+
+
+def _resolved_conflict(repo: Path) -> None:
+    """A merge of 'feature' into main stopped on a conflict in f.txt, resolved and staged."""
+    (repo / "f.txt").write_text("base\n")
+    assert main(["add", "f.txt"]) == 0
+    assert main(["commit", "-m", "base", "--author", "A <a@example.com>", "--date", "1700000000 +0000"]) == 0
+    assert main(["checkout", "-b", "feature"]) == 0
+    (repo / "f.txt").write_text("feature\n")
+    assert main(["add", "f.txt"]) == 0
+    assert main(["commit", "-m", "feature", "--author", "A <a@example.com>", "--date", "1700000100 +0000"]) == 0
+    assert main(["checkout", "main"]) == 0
+    (repo / "f.txt").write_text("main\n")
+    assert main(["add", "f.txt"]) == 0
+    assert main(["commit", "-m", "main", "--author", "A <a@example.com>", "--date", "1700000200 +0000"]) == 0
+    assert main(["merge", "feature"]) == 1
+    (repo / "f.txt").write_text("resolved\n")
+    assert main(["add", "f.txt"]) == 0
+
+
+def test_merge_message_is_cleaned_up_like_git_without_an_editor(tmp_path: Path, repo: Path):
+    """Without -m, the message is MERGE_MSG, cleaned as `git commit --no-edit` cleans it:
+    blank lines and trailing spaces go, the '#' lines stay."""
+    _resolved_conflict(repo)
+    (repo / ".pygit" / "MERGE_MSG").write_bytes(b"\n\nMerge it  \n\n\n# Conflicts:\n#\tf.txt\n\n")
+
+    pygit, git = _commit_like_git(tmp_path, repo, [], git_args=["--no-edit"])
+
+    assert pygit[0] == 0
+    assert pygit == git
+
+
+def test_empty_message_in_a_merge_is_refused_like_git(tmp_path: Path, repo: Path):
+    """An -m that is given is the message, even in a merge: an empty one is refused,
+    not replaced by MERGE_MSG."""
+    _resolved_conflict(repo)
+    head = get_head(repo)
+
+    pygit, git = _commit_like_git(tmp_path, repo, ["-m", ""])
+
+    assert pygit == git == (1, head)
+
+
 # (global ~/.pygitconfig, local .pygit/config, --author): git reads the same two files
 # (GIT_CONFIG_GLOBAL, and .pygit/config as its repository config).
 IDENTITY_CONFIGS = [
@@ -406,3 +497,18 @@ def test_identity_git_refuses_is_refused(tmp_path: Path, repo: Path, monkeypatch
         for git_dir in (repo / ".pygit", tmp_path / "git_copy" / ".pygit"):
             if git_dir.is_dir():
                 (git_dir / "config").write_bytes(b"")
+
+
+# Messages drawn from the characters the cleanup looks at: git's whitespace, the two
+# space-like characters it keeps (\v, \f), '#' and a non-breaking space.
+MESSAGE_PIECES = ["a", "#", " ", "\t", "\r", "\n", "\n\n", "\v", "\f", " "]
+
+
+@settings(max_examples=300, deadline=None)
+@given(text=st.lists(st.sampled_from(MESSAGE_PIECES), max_size=12).map("".join))
+@example(text=" \n\na \t\r\n\n\n\nb\n\n")
+def test_generated_message_is_cleaned_up_like_git(text: str):
+    """`git stripspace` runs the cleanup `git commit -m` stores a message with."""
+    git = subprocess.run(["git", "stripspace"], input=text.encode(), capture_output=True, check=True)
+
+    assert cleanup_message(text).encode() == git.stdout

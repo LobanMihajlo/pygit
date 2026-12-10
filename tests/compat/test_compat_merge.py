@@ -762,3 +762,38 @@ def test_merge_abort_matches_native_git(tmp_path: Path, state: MergeState, after
 
     assert _pygit_in(with_pygit, "merge", "--abort") == _git(with_git, "merge", "--abort", check=False).returncode
     assert _merge_snapshot(with_pygit, ".pygit") == _merge_snapshot(with_git, ".git")
+
+
+@pytest.mark.parametrize(("message", "exit_code"), [
+    pytest.param("\n\n  Merge it  \n\n\n# kept\n\t", 0, id="cleaned_up"),
+    pytest.param(" \n", 1, id="blank_leaves_the_merge_to_commit"),
+])
+def test_merge_message_is_cleaned_up_like_git(tmp_path: Path, repo: Path, message: str, exit_code: int):
+    """A clean merge commits with -m cleaned up as `commit` cleans it; a message empty
+    once cleaned leaves the merge in progress (exit 1) for `commit` to finish."""
+    author = ["--author", "A <a@example.com>"]
+    (repo / "base.txt").write_text("base\n")
+    assert main(["add", "base.txt"]) == 0
+    assert main(["commit", "-m", "base", *author, "--date", "1700000000 +0000"]) == 0
+    assert main(["checkout", "-b", "feature"]) == 0
+    (repo / "feat.txt").write_text("feat\n")
+    assert main(["add", "feat.txt"]) == 0
+    assert main(["commit", "-m", "feat", *author, "--date", "1700000100 +0000"]) == 0
+    assert main(["checkout", "main"]) == 0
+    (repo / "main.txt").write_text("main\n")
+    assert main(["add", "main.txt"]) == 0
+    assert main(["commit", "-m", "main", *author, "--date", "1700000200 +0000"]) == 0
+    (repo / ".pygit" / "config").write_text("[user]\n\tname = A\n\temail = a@example.com\n")
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+
+    code = main(["merge", "-m", message, "feature"])
+    git = subprocess.run(["git", "--git-dir=.pygit", "--work-tree=.", "merge", "-m", message, "feature"],
+                         cwd=git_copy, capture_output=True)
+
+    def stored_message(where: Path) -> str:  # the commit's text after its header
+        return _git_out(where, "--git-dir=.pygit", "cat-file", "commit", "HEAD").split("\n\n", 1)[1]
+
+    assert code == git.returncode == exit_code
+    assert _merge_snapshot(repo, ".pygit") == _merge_snapshot(git_copy, ".pygit")
+    assert stored_message(repo) == stored_message(git_copy)

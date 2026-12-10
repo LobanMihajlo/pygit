@@ -46,9 +46,9 @@ markers = [
 
 [tool.mutmut]
 # Mutation testing (DD 6.4): the whole package is copied so imports work, but only the
-# algorithmic core and the two storage primitives are mutated.
+# algorithmic core, the two storage primitives and the config parser are mutated.
 source_paths = ["pygit/"]
-only_mutate = ["pygit/algo/*.py", "pygit/storage/objects.py", "pygit/storage/lockfile.py"]
+only_mutate = ["pygit/algo/*.py", "pygit/storage/objects.py", "pygit/storage/lockfile.py", "pygit/core/config.py"]
 
 [tool.ruff]
 target-version = "py312"

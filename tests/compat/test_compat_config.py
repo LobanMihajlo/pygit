@@ -68,6 +68,7 @@ CONFIG_FILES = [
     pytest.param(b'[remote "origin"]\n\turl = x\n[branch "main"]\n\tremote = origin\n[user]\nname = y\n',
                  id="sections_git_writes_for_a_clone"),
     pytest.param(b"# top\n; top\n[user] ; c\nname = Ivan\n", id="comment_lines"),
+    pytest.param(b"#abc\n[user]\n;x\nname = Ivan\n", id="comments_of_odd_length"),
     pytest.param(b"top = 1\n[user]\nname = x\n", id="key_before_any_section"),
     pytest.param(b"[user]\r\nname = Ivan\r\n", id="crlf_line_ends"),
     pytest.param(b"[user]\nname = a\rb\n", id="lone_cr_is_whitespace"),
@@ -82,6 +83,15 @@ CONFIG_FILES = [
     pytest.param(b'[user "x" ]\nname = x\n', id="space_before_closing_bracket_refused"),
     pytest.param(b"[user]\nna_me = x\n", id="underscore_in_key_refused"),
     pytest.param(b"[user]\n1name = x\n", id="key_starting_with_a_digit_refused"),
+    pytest.param(b"[user]\nXname = aXb\n[userX]\nname = X\n", id="capital_x_in_names_and_values"),
+    pytest.param(b"[size09]\nzip0 = 9\n[Zz9]\nZ0 = z\n", id="z_0_and_9_in_names"),
+    pytest.param(b'[user   "x"]\nname = s\n[user  "y"]\nname = t\n', id="several_spaces_before_a_subsection"),
+    pytest.param(b"[user]\nname X= v\n", id="letter_before_equals_refused"),
+    pytest.param(b"[user]\nname X\n", id="second_word_after_a_key_refused"),
+    pytest.param(b'[user X"x"]\nname = v\n', id="letter_before_a_subsection_refused"),
+    pytest.param(b'[user;"x"]\nname = v\n', id="punctuation_before_a_subsection_refused"),
+    pytest.param(b"[user]\n@name = x\n", id="key_starting_with_at_refused"),
+    pytest.param(b"[user]\n`name = x\n", id="key_starting_with_backquote_refused"),
     pytest.param(b"[user]\nname = x\n\n\n[core\n", id="line_number_counts_every_line"),
     pytest.param(b"[user]\nname = a \\\n b\n[x\n", id="line_number_counts_continued_lines"),
 ]
@@ -124,7 +134,7 @@ def config_files(draw) -> bytes:
             equals = draw(st.sampled_from(EQUALS))
             line = _mostly(draw, KEYS) + equals + (value if equals else b"")
         elif kind == "comment":
-            line = draw(st.sampled_from([b"# c", b"; c", b"  # c"]))
+            line = draw(st.sampled_from([b"# c", b"; c", b"  # c", b"#c"]))
         else:
             line = b""
         lines.append(line + draw(st.sampled_from(LINE_ENDS)))

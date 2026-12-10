@@ -279,9 +279,10 @@ def commit(
     Execute commit domain orchestration (DD Section 2.4 & 7 M2, M5).
     1. Validates that no unmerged conflict stages remain in the index.
     2. Inspects merge state (.pygit/MERGE_HEAD and .pygit/MERGE_MSG).
-    3. Resolves commit message (options -> MERGE_MSG -> error).
+    3. Takes the message: -m, else MERGE_MSG in a merge.
     4. Builds root tree from index.
-    5. Validates changes against parent tree (bypassed if merge).
+    5. Validates changes against parent tree (bypassed if merge), then the message:
+       given and not empty once cleaned up (cleanup_message).
     6. Assembles parent list (single or 2-parent merge).
     7. Creates, serializes, and writes Commit object.
     8. Atomically updates HEAD reference.
@@ -312,6 +313,32 @@ def commit(
         return _commit_under_index_lock(repo_path, index, message, author, date)
 
 
+# The whitespace git's message cleanup removes: its own isspace, without '\v' and '\f'.
+_MESSAGE_SPACE = " \t\n\r"
+
+
+def cleanup_message(text: str) -> str:
+    """
+    The message as git stores it from -m or, without an editor, from MERGE_MSG (git's
+    whitespace cleanup, DD Section 3.4): trailing whitespace removed from every line,
+    blank lines at the start and the end dropped, several blank lines in a row made
+    one; every line ends with a newline. Lines starting with '#' are kept: only an
+    editor's cleanup removes them. '' if nothing is left.
+    """
+    lines: List[str] = []
+    blank_before = False
+    for line in text.split("\n"):
+        line = line.rstrip(_MESSAGE_SPACE)
+        if not line:
+            blank_before = True
+            continue
+        if blank_before and lines:
+            lines.append("")
+        lines.append(line)
+        blank_before = False
+    return "".join(line + "\n" for line in lines)
+
+
 def _commit_under_index_lock(
     repo_path: Path,
     index: Index,
@@ -328,13 +355,11 @@ def _commit_under_index_lock(
     merge_head_sha = _read_merge_head(repo_path)
     is_merge = merge_head_sha is not None
 
-    # 3. Resolve commit message: message -> MERGE_MSG -> error
-    commit_msg = message
-    if (not commit_msg or not commit_msg.strip()) and is_merge and merge_msg_file.is_file():
-        commit_msg = names.from_bytes(merge_msg_file.read_bytes())
-
-    if not commit_msg or not commit_msg.strip():
-        raise EmptyCommitMessageError("no commit message specified (use -m or fix conflicts from merge)")
+    # 3. The message: -m if given (an empty one too, as in git), else MERGE_MSG in a merge.
+    # It is checked after 'nothing to commit' (step 5), the order git checks them in.
+    source_msg = message
+    if source_msg is None and is_merge and merge_msg_file.is_file():
+        source_msg = names.from_bytes(merge_msg_file.read_bytes())
 
     branch_name, parent_sha = get_head(repo_path)
     branch_display = branch_name or "HEAD (detached)"
@@ -354,6 +379,12 @@ def _commit_under_index_lock(
         read_object(repo_path, parent_commit.tree_sha)
         if not is_merge and root_tree_sha == parent_commit.tree_sha:
             raise NothingToCommitError(branch_display=branch_display, is_unborn=False)
+
+    if source_msg is None:
+        raise EmptyCommitMessageError("no commit message specified (use -m or fix conflicts from merge)")
+    commit_msg = cleanup_message(source_msg)
+    if not commit_msg:
+        raise EmptyCommitMessageError("Aborting commit due to empty commit message.")
 
     # 6. Assemble parent list (2 parents if merge)
     parents = [parent_sha] if parent_sha else []

@@ -406,11 +406,36 @@ def test_commit_no_message_when_not_merging_fails(repo: Path, capsys: pytest.Cap
     (repo / "f.txt").write_bytes(b"content\n")
     main(["add", "f.txt"])
 
+    capsys.readouterr()
     ret = main(["commit", "--author", "A <a@ex.com>"])
     assert ret == 1
 
-    captured = capsys.readouterr()
-    assert "no commit message specified" in captured.err
+    assert capsys.readouterr() == ("", "error: no commit message specified (use -m or fix conflicts from merge)\n")
+    assert get_head(repo) == ("main", None)
+
+
+@pytest.mark.parametrize("message", ["", " \t\r\n\n"])
+def test_commit_message_empty_once_cleaned_is_refused(repo: Path, capsys: pytest.CaptureFixture, message: str):
+    (repo / "f.txt").write_bytes(b"content\n")
+    main(["add", "f.txt"])
+    capsys.readouterr()
+
+    assert main(["commit", "-m", message, "--author", "A <a@ex.com>"]) == 1
+
+    assert capsys.readouterr() == ("", "error: Aborting commit due to empty commit message.\n")
+    assert get_head(repo) == ("main", None)
+
+
+def test_nothing_to_commit_is_checked_before_the_message(repo: Path, capsys: pytest.CaptureFixture):
+    """git's order: with nothing staged, an empty message is not the reason given."""
+    (repo / "f.txt").write_bytes(b"content\n")
+    main(["add", "f.txt"])
+    main(["commit", "-m", "first", "--author", "A <a@ex.com>"])
+    capsys.readouterr()
+
+    assert main(["commit", "-m", " ", "--author", "A <a@ex.com>"]) == 1
+
+    assert capsys.readouterr() == ("On branch main\nnothing to commit, working tree clean\n", "")
 
 
 def test_commit_domain_function_direct(repo: Path):
@@ -424,7 +449,7 @@ def test_commit_domain_function_direct(repo: Path):
     assert isinstance(res, CommitResult)
     assert res.is_root_commit is True
     assert res.is_merge is False
-    assert res.message == "domain commit"
+    assert res.message == "domain commit\n"  # as stored: cleaned up, every line ended
     assert res.branch_display == "main"
 
     # Subsequent commit without changes raises NothingToCommitError
