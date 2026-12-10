@@ -529,3 +529,56 @@ def test_merge_of_a_corrupt_commit_reports_the_damage(
         assert main(["merge", "feat"]) == 128
     assert capsys.readouterr().err == f"fatal: {message}\n"
     assert repo_state(repo) == before
+
+
+def test_merge3_conflict_markers_of_a_crlf_file_end_with_crlf():
+    """
+    In a file whose lines end with CRLF, the marker lines end with CRLF too, so the file
+    keeps one line-end style (DD Section 5.3; the bytes git merge writes).
+    """
+    res = merge3(b"a\r\nb\r\nc\r\n", b"a\r\nX\r\nc\r\n", b"a\r\nY\r\nc\r\n", ours_label="HEAD", theirs_label="feature")
+
+    assert res.content == b"a\r\n<<<<<<< HEAD\r\nX\r\n=======\r\nY\r\n>>>>>>> feature\r\nc\r\n"
+
+
+def test_merge3_line_break_added_before_a_crlf_marker_is_crlf():
+    """A side whose last line has no break gets one before the next marker: CRLF when
+    the markers end with CRLF."""
+    res = merge3(b"a\r\nb", b"a\r\nX", b"a\r\nY", ours_label="HEAD", theirs_label="feature")
+
+    assert res.content == b"a\r\n<<<<<<< HEAD\r\nX\r\n=======\r\nY\r\n>>>>>>> feature\r\n"
+
+
+# Two conflicts (lines 2 and 7) apart by 4 lines: the second one's line before is
+# found only by counting the first conflict's 6 lines on ours' side.
+_SEVEN_CRLF = b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n"
+
+
+@pytest.mark.parametrize(("base", "ours", "theirs", "eol"), [
+    pytest.param(b"a\r\nb\r\nc\r\n", b"a\nX\r\nc\r\n", b"a\r\nY\r\nc\r\n", b"\n", id="ours_line_before_lf"),
+    pytest.param(b"a\r\nb\r\nc\r\n", b"a\r\nX\r\nc\r\n", b"a\nY\r\nc\r\n", b"\n", id="theirs_line_before_lf"),
+    pytest.param(b"a\nb\r\nc\r\n", b"a\r\nX\r\nc\r\n", b"a\r\nY\r\nc\r\n", b"\n", id="base_first_line_lf"),
+    pytest.param(b"", b"X\r\n", b"Y\r\n", b"\n", id="empty_base_cannot_tell_so_lf"),
+    pytest.param(b"b\r\nc", b"X\r\nc", b"Y\r\nc", b"\r\n", id="base_first_line_decides_without_a_final_break"),
+    pytest.param(b"a\r\nb\r\n", b"a", b"a\r\nY\r\n", b"\r\n", id="ours_cannot_tell_theirs_and_base_decide"),
+    pytest.param(b"a\r\nb\r\nc\r\n", b"N1\nN2\nN3\na\r\nX\r\nc\r\n", b"a\r\nY\r\nc\r\n", b"\r\n",
+                 id="ours_lines_inserted_before_count"),
+    pytest.param(b"a\r\nb\r\nc\r\n", b"a\r\nX\r\nc\r\n", b"N1\nN2\nN3\na\r\nY\r\nc\r\n", b"\r\n",
+                 id="theirs_lines_inserted_before_count"),
+    pytest.param(_SEVEN_CRLF, b"1\r\nA\nB\nC\nD\nE\nF\n3\r\n4\r\n5\r\n6\r\nX\r\n", b"1\r\nZ\r\n3\r\n4\r\n5\r\n6\r\nY\r\n",
+                 b"\r\n", id="an_earlier_conflicts_lines_count"),
+    pytest.param(_SEVEN_CRLF, b"1\r\nZ\r\n3\r\n4\r\n5\r\n6\r\nX\r\n", b"1\r\nA\nB\nC\nD\nE\nF\n3\r\n4\r\n5\r\n6\r\nY\r\n",
+                 b"\r\n", id="an_earlier_conflicts_lines_count_on_theirs_side"),
+])
+def test_merge3_marker_line_end_follows_gits_rule(base: bytes, ours: bytes, theirs: bytes, eol: bytes):
+    """
+    git's rule for the marker lines (DD Section 5.3): CRLF only when ours' and theirs'
+    line before the conflict do not end in LF only and base's first line ends in CRLF;
+    a file that cannot tell (empty, or one line without a break) leaves it to the
+    next. Each expected end was checked with git merge-file.
+    """
+    res = merge3(base, ours, theirs, ours_label="HEAD", theirs_label="feature")
+
+    markers = [line for line in res.content.splitlines(keepends=True) if line[:7] in (b"<<<<<<<", b"=======", b">>>>>>>")]
+    assert markers and len(markers) % 3 == 0
+    assert all(line.endswith(eol) and not line.endswith(b"\r" + eol) for line in markers)

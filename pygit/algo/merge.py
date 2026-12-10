@@ -6,7 +6,7 @@ and binary file conflict detection.
 """
 
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from pygit import names
 from pygit.algo.diff import Edit, is_binary, myers_diff, split_lines
@@ -93,8 +93,11 @@ class Unchanged:
 
 @dataclass(frozen=True)
 class Resolved:
-    """A region only one side changed: that side's version is taken."""
+    """A region only one side changed: that side's version is taken. The region's
+    length in ours and in theirs tells where the next chunk starts in each side."""
     lines: List[bytes]
+    ours_length: int
+    theirs_length: int
 
 
 @dataclass(frozen=True)
@@ -164,23 +167,55 @@ def _join_close_conflicts(chunks: List[Chunk]) -> List[Chunk]:
     return out
 
 
-def _conflict_lines(conflict: Conflict, ours_label: str, theirs_label: str) -> List[bytes]:
-    """The conflict between git's markers."""
+def _conflict_lines(conflict: Conflict, ours_label: str, theirs_label: str, eol: bytes) -> List[bytes]:
+    """The conflict between git's markers, each marker line ended with eol."""
     return [
-        names.to_bytes(f"<<<<<<< {ours_label}\n"),  # a label names a branch: any bytes
-        *_ending_in_newline(conflict.ours),
-        b"=======\n",
-        *_ending_in_newline(conflict.theirs),
-        names.to_bytes(f">>>>>>> {theirs_label}\n"),
+        names.to_bytes(f"<<<<<<< {ours_label}") + eol,  # a label names a branch: any bytes
+        *_ending_in_newline(conflict.ours, eol),
+        b"=======" + eol,
+        *_ending_in_newline(conflict.theirs, eol),
+        names.to_bytes(f">>>>>>> {theirs_label}") + eol,
     ]
 
 
-def _ending_in_newline(lines: List[bytes]) -> List[bytes]:
-    """A side whose last line has no line break gets one, so the marker after it
-    starts a line of its own (git does the same)."""
+def _ending_in_newline(lines: List[bytes], eol: bytes) -> List[bytes]:
+    """A side whose last line has no line break gets one (the markers' eol), so the
+    marker after it starts a line of its own (git does the same)."""
     if lines and not lines[-1].endswith(b"\n"):
-        return [*lines, b"\n"]
+        return [*lines, eol]
     return lines
+
+
+def _ends_in_crlf(lines: List[bytes], i: int) -> Optional[bool]:
+    """
+    Whether line i of a file ends in CRLF (git's is_eol_crlf); None when the file
+    cannot tell: it is empty, or the line has no line break. The lines asked about
+    (base's first line, a side's line before a conflict or its first line) lack a
+    break only when they are the file's only line: a side's last line without a break
+    is never followed by a conflict, which would need lines after it on that side. So
+    git's rule for a last line without a break (take the line before it) never applies.
+    """
+    if not lines or not lines[i].endswith(b"\n"):
+        return None
+    return lines[i].endswith(b"\r\n")
+
+
+def _marker_line_end(base: List[bytes], ours: List[bytes], ours_at: int,
+                     theirs: List[bytes], theirs_at: int) -> bytes:
+    """
+    How the marker lines of a conflict that starts at line ours_at of ours and
+    theirs_at of theirs end (DD Section 5.3; git's is_cr_needed): CRLF when ours' and
+    theirs' line before the conflict (their first line, for a conflict at the start)
+    do not end in LF only and base's first line ends in CRLF; LF otherwise. A file that
+    cannot tell (see _ends_in_crlf) leaves the answer to the next one; base's answer
+    decides.
+    """
+    answer = _ends_in_crlf(ours, max(ours_at - 1, 0))
+    if answer is not False:
+        answer = _ends_in_crlf(theirs, max(theirs_at - 1, 0))
+    if answer is not False:
+        answer = _ends_in_crlf(base, 0)
+    return b"\r\n" if answer else b"\n"
 
 
 def merge3_lines(
@@ -254,9 +289,9 @@ def merge3_lines(
         if o_content == t_content:
             chunks.append(Unchanged(o_content))  # the same change on both sides: common text now
         elif t_content == base_slice:
-            chunks.append(Resolved(o_content))  # only ours changed
+            chunks.append(Resolved(o_content, len(o_content), len(t_content)))  # only ours changed
         elif o_content == base_slice:
-            chunks.append(Resolved(t_content))  # only theirs changed
+            chunks.append(Resolved(t_content, len(o_content), len(t_content)))  # only theirs changed
         else:
             chunks.extend(_refine_conflict(o_content, t_content))
         curr_base_idx = reg_e
@@ -266,12 +301,22 @@ def merge3_lines(
     # 2. Conflicts close together become one, then everything is written out.
     out_lines: List[bytes] = []
     conflict_count = 0
+    ours_at = theirs_at = 0  # where the next chunk starts in ours and in theirs
     for chunk in _join_close_conflicts(chunks):
         if isinstance(chunk, Conflict):
             conflict_count += 1
-            out_lines.extend(_conflict_lines(chunk, ours_label, theirs_label))
+            eol = _marker_line_end(base, ours, ours_at, theirs, theirs_at)
+            out_lines.extend(_conflict_lines(chunk, ours_label, theirs_label, eol))
+            ours_at += len(chunk.ours)
+            theirs_at += len(chunk.theirs)
+        elif isinstance(chunk, Resolved):
+            out_lines.extend(chunk.lines)
+            ours_at += chunk.ours_length
+            theirs_at += chunk.theirs_length
         else:
             out_lines.extend(chunk.lines)
+            ours_at += len(chunk.lines)
+            theirs_at += len(chunk.lines)
     return out_lines, conflict_count > 0, conflict_count
 
 

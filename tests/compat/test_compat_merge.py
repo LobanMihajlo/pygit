@@ -157,6 +157,30 @@ MERGE_FILE_CASES = [
     pytest.param("а\nсвіт\nя\n".encode("cp1251"), "а\nмир\nя\n".encode("cp1251"), "а\nсвет\nя\n".encode("cp1251"),
                  id="cp1251_edits_of_one_line_conflict"),
     pytest.param(_nul_at(8000), _nul_at(8000, b"X"), _nul_at(8000) + b"more\n", id="nul_at_8000_is_text"),
+    # The marker lines end with CRLF when ours' and theirs' line before the conflict and
+    # base's first line end with CRLF (DD Section 5.3); a file that cannot tell (empty, a
+    # single line without a break) leaves it to the next one.
+    pytest.param(b"a\r\nb\r\nc\r\n", b"a\r\nX\r\nc\r\n", b"a\r\nY\r\nc\r\n", id="crlf_conflict_crlf_markers"),
+    pytest.param(b"a\r\nb\r\nc\r\n", b"a\nX\r\nc\r\n", b"a\r\nY\r\nc\r\n", id="crlf_ours_line_before_lf"),
+    pytest.param(b"a\r\nb\r\nc\r\n", b"a\r\nX\r\nc\r\n", b"a\nY\r\nc\r\n", id="crlf_theirs_line_before_lf"),
+    pytest.param(b"a\nb\r\nc\r\n", b"a\r\nX\r\nc\r\n", b"a\r\nY\r\nc\r\n", id="crlf_base_first_line_lf"),
+    pytest.param(b"a\r\nb\nc\r\n", b"a\r\nX\r\nc\r\n", b"a\r\nY\r\nc\r\n", id="crlf_only_base_first_line_counts"),
+    pytest.param(b"a\r\nb\r\nc\r\n", b"a\r\nX\nc\r\n", b"a\r\nY\nc\r\n", id="crlf_conflicting_lines_do_not_count"),
+    pytest.param(b"b\r\nc\r\n", b"X\r\nc\r\n", b"Y\r\nc\r\n", id="crlf_conflict_at_the_start"),
+    pytest.param(b"b\r\nc\r\n", b"X\nc\r\n", b"Y\r\nc\r\n", id="crlf_conflict_at_the_start_ours_first_lf"),
+    pytest.param(b"", b"X\r\n", b"Y\r\n", id="crlf_empty_base_cannot_tell"),
+    pytest.param(b"b", b"X\r\n", b"Y\r\n", id="crlf_base_single_line_without_break"),
+    pytest.param(b"b\r\nc", b"X\r\nc", b"Y\r\nc", id="crlf_base_first_line_decides_without_a_final_break"),
+    pytest.param(b"a\r\nb\r\n", b"a", b"a\r\nY\r\n", id="crlf_ours_single_line_without_break"),
+    pytest.param(b"a\r\nb", b"a\r\nX", b"a\r\nY", id="crlf_added_line_break_is_crlf"),
+    pytest.param(b"a\r\nb\r\nc\r\n", b"N1\nN2\nN3\na\r\nX\r\nc\r\n", b"a\r\nY\r\nc\r\n",
+                 id="crlf_ours_inserted_lines_before_the_conflict"),
+    pytest.param(b"a\r\nb\r\nc\r\n", b"a\r\nX\r\nc\r\n", b"N1\nN2\nN3\na\r\nY\r\nc\r\n",
+                 id="crlf_theirs_inserted_lines_before_the_conflict"),
+    pytest.param(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n", b"1\r\nA\nB\nC\nD\nE\nF\n3\r\n4\r\n5\r\n6\r\nX\r\n",
+                 b"1\r\nZ\r\n3\r\n4\r\n5\r\n6\r\nY\r\n", id="crlf_second_conflict_after_a_longer_first"),
+    pytest.param(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n", b"1\r\nZ\r\n3\r\n4\r\n5\r\n6\r\nX\r\n",
+                 b"1\r\nA\nB\nC\nD\nE\nF\n3\r\n4\r\n5\r\n6\r\nY\r\n", id="crlf_second_conflict_after_a_longer_first_on_theirs"),
 ]
 
 
@@ -220,7 +244,16 @@ def merge_file_inputs(draw) -> tuple[bytes, bytes, bytes]:
 
     ours, theirs = edited(), edited()
     final = draw(st.sampled_from([b"", b"end"]))  # sometimes no line break at the end
-    return tuple(b"".join(lines) + final for lines in (base, ours, theirs))
+
+    def ended(lines: list[bytes]) -> bytes:
+        # Each file has its own line ends: LF, CRLF, or CRLF on the lines a drawn set
+        # picks (the same lines in every file, so a side can keep base's mixed ends).
+        style = draw(st.sampled_from(["lf", "crlf", "mixed"]))
+        return b"".join(line[:-1] + b"\r\n" if style == "crlf" or (style == "mixed" and line in crlf_lines)
+                        else line for line in lines)
+
+    crlf_lines = set(draw(st.lists(st.sampled_from(base + NEW_LINES), max_size=8)))
+    return tuple(ended(lines) + final for lines in (base, ours, theirs))
 
 
 @settings(max_examples=300, deadline=None)
@@ -396,10 +429,14 @@ MERGE_VERSIONS = [  # (git mode, blob content); edits on lines 1, 3 and 5 of the
     (0o100644, _nul_at(7999)),  # 18
     (0o100644, _nul_at(7999, b"X")),  # 19: line 1 edited
     (0o100644, _nul_at(7999) + b"more\n"),  # 20: a line added at the end
+    # CRLF line ends: conflict markers then end with CRLF too
+    (0o100644, b"1\r\n2\r\n3\r\n4\r\n5\r\n"),  # 21
+    (0o100644, b"1\r\n2\r\nP\r\n4\r\n5\r\n"),  # 22: line 3 edited (conflicts with 23)
+    (0o100644, b"1\r\n2\r\nQ\r\n4\r\n5\r\n"),  # 23: line 3 edited differently
 ]
 # Versions git finds similar enough to pair as a rename; versions of different groups
 # share no line.
-SIMILAR_GROUPS = [set(range(7)), set(range(11, 15)), set(range(15, 21))]
+SIMILAR_GROUPS = [set(range(7)), set(range(11, 15)), set(range(15, 21)), set(range(21, 24))]
 
 
 @dataclass(frozen=True)
@@ -577,6 +614,8 @@ def _assert_merge_matches_git(state: MergeState, repository_check) -> None:
 # STAGED: main adds d/x, feat edits b; the 3-way merge is clean when nothing is staged.
 STAGED_BASE, STAGED_OURS, STAGED_THEIRS = {"a": 0, "b": 0}, {"a": 0, "b": 0, "d/x": 0}, {"a": 0, "b": 1}
 MERGE_SCENARIOS = [
+    # a conflict in a file with CRLF line ends: the marker lines end with CRLF too
+    pytest.param(MergeState({"a": 21}, {"a": 22}, {"a": 23}), id="crlf_content_conflict_crlf_markers"),
     # file/directory conflicts are decided on the merge's outcome
     pytest.param(MergeState({"d": 0, "a": 0}, {"d": 0, "a": 1}, {"d/x": 0, "a": 0}),
                  id="theirs_replaces_file_by_dir_ours_edits_elsewhere_is_clean"),
