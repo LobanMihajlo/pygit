@@ -325,17 +325,20 @@ def is_revision_syntax(repo_root: Path, word: str) -> bool:
     form is not enough: git reads a word as one only when its parts name revisions,
     and otherwise as a path or a name (a file 'notes~' is a path). So:
     - '@' alone (HEAD);
-    - A..B or A...B, each side empty (HEAD) or a revision ('..' alone is a path);
+    - A..B or A...B, split at the first '..' (a third dot after it makes it '...'),
+      each side empty (HEAD) or a single revision: a side holding '..' itself is no
+      revision, so 'a..b..' is a name ('..' alone is a path);
     - a base followed by ~, ^, :, @{, where the base is empty, '@' or a revision
       (HEAD~1, main^{commit}, HEAD@{0}, HEAD:a.txt, :a.txt);
     - 4 to 39 hex digits that begin the SHA of a stored object (a short SHA).
     """
     if word == "@":
         return True
-    for separator in ("...", ".."):
-        if separator in word and word != "..":
-            left, right = word.split(separator, 1)
-            return all(side == "" or _is_revision(repo_root, side) for side in (left, right))
+    dots = word.find("..")
+    if dots != -1 and word != "..":
+        left = word[:dots]
+        right = word[dots + 3:] if word[dots + 2:dots + 3] == "." else word[dots + 2:]
+        return all(side == "" or (".." not in side and _is_revision(repo_root, side)) for side in (left, right))
     operator = _REV_OPERATOR.search(word)
     if operator:
         base = word[:operator.start()]

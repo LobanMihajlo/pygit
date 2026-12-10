@@ -19,7 +19,7 @@ from hypothesis import assume, given, settings, strategies as st
 import pytest
 
 from pygit.cli import main
-from pygit.core.refs import is_valid_refname
+from pygit.core.refs import is_revision_syntax, is_valid_refname
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -145,3 +145,27 @@ def test_ref_name_rules_match_git_check_ref_format(name: str):
     assume(not name.startswith("-"))  # git check-ref-format would read it as an option
     git = subprocess.run(["git", "check-ref-format", "--allow-onelevel", name], capture_output=True)
     assert is_valid_refname(name) == (git.returncode == 0)
+
+
+# Words with dots: a range only when git splits them into sides that are each empty or
+# one revision. main has two commits, so main~1 exists. (pygit does not evaluate ~ or ^:
+# a side like a~1 counts as a revision when a is one, even where git finds no such
+# commit, as a word a~1 alone is refused as revision syntax. Those words are left out.)
+DOTTED_WORDS = ["..a..", "..main..", "a..main..", "a..b...c", "a...main...a", "..a", "a..", "a..main",
+                "a...main", "...a", "a...", "main~1..a", "a..main~1", "@..a", "a..@", "x..a",
+                "a..x", "..a^..", "a..main^{commit}", "...", "....", "a..a..a", "....a", "a....", "a.....main"]
+
+
+@pytest.mark.parametrize("word", DOTTED_WORDS)
+def test_dotted_words_are_ranges_exactly_when_git_reads_them_so(repo: Path, word: str):
+    """
+    pygit refuses a range as revision syntax (DD 1.1) and reads any other word as a name
+    or a path. Whether a word is a range is git's to say: `git rev-parse` accepts it.
+    ('..' alone, which rev-parse also accepts, is a path for checkout: a unit test.)
+    """
+    shas = _history(repo)
+    _git(repo, "branch", "a", shas[0]).check_returncode()
+
+    git_reads_a_revision = _git(repo, "rev-parse", word).returncode == 0
+
+    assert is_revision_syntax(repo, word) == git_reads_a_revision

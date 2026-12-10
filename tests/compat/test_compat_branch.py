@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
-from hypothesis import assume, given, settings, strategies as st
+from hypothesis import assume, example, given, settings, strategies as st
 import pytest
 
 from pygit.cli import main
@@ -416,6 +416,7 @@ def _run_both(pygit_repo: Path, git_repo: Path, args: list[str]) -> None:
 
 @settings(max_examples=150, deadline=None)
 @given(name=st.lists(st.sampled_from(NAME_ALPHABET), min_size=1, max_size=6).map("".join))
+@example(name="..a..")  # no range: git splits at the first '..', and 'a..' is no revision
 def test_generated_branch_names_go_through_branch_and_checkout_like_git(branch_base: Path, repository_check, name: str):
     """
     `branch <name>` then `checkout <name>`; and, from the start, `checkout -b <name>`.

@@ -417,6 +417,14 @@ def test_every_command_refuses_a_revision_form(two_branches: Path, repo_state, c
     pytest.param("nope~", "error: pathspec 'nope~' did not match any file(s) known to git\n", id="tilde_after_no_revision"),
     pytest.param("abcd", "error: pathspec 'abcd' did not match any file(s) known to git\n", id="hex_naming_no_object"),
     pytest.param("..", "PATH", id="two_dots_alone_is_a_path"),
+    # git splits at the first '..' and needs each side to be one revision
+    pytest.param("..feat..", "error: pathspec '..feat..' did not match any file(s) known to git\n",
+                 id="range_side_holding_dots"),
+    pytest.param("main..feat..", "error: pathspec 'main..feat..' did not match any file(s) known to git\n",
+                 id="range_followed_by_dots"),
+    pytest.param("main..feat...main", "error: pathspec 'main..feat...main' did not match any file(s) known to git\n",
+                 id="first_two_dots_decide_not_the_three"),
+    pytest.param("....", "error: pathspec '....' did not match any file(s) known to git\n", id="four_dots"),
 ])
 def test_a_word_that_only_looks_like_revision_syntax_keeps_its_answer(two_branches: Path, capsys, target, message):
     """As in git, a form counts only when its parts name revisions: otherwise the word
