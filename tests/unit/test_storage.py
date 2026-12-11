@@ -3,7 +3,6 @@ Unit tests for storage utilities, object store, and repository initialization.
 """
 
 import hashlib
-import re
 import time
 import zlib
 from pathlib import Path
@@ -311,17 +310,23 @@ def _store_raw(repo: Path, payload: bytes) -> str:
     return sha1
 
 
-@pytest.mark.parametrize("payload", [
-    pytest.param(b"bogus 3\x00abc", id="unknown_type"),
-    pytest.param(b"blob +3\x00abc", id="signed_size"),
-    pytest.param(b"blob  3\x00abc", id="two_spaces"),
-    pytest.param(b"blob 3", id="no_null_byte"),
+@pytest.mark.parametrize(("payload", "shown"), [
+    pytest.param(b"bogus 3\x00abc", b"bogus 3\x00abc", id="unknown_type"),
+    pytest.param(b"blob +3\x00abc", b"blob +3\x00abc", id="signed_size"),
+    pytest.param(b"blob  3\x00abc", b"blob  3\x00abc", id="two_spaces"),
+    pytest.param(b"blob 3", b"blob 3", id="no_null_byte"),
+    pytest.param(b"blob 3\x01abc", b"blob 3\x01abc", id="other_byte_for_the_null"),
+    pytest.param(b"\x00blob 3", b"\x00blob 3", id="null_byte_first"),
+    # the message shows the first 32 bytes only, however long the object is
+    pytest.param(b"blob x" + b"y" * 1000, b"blob x" + b"y" * 26, id="long_object_cut_at_32_bytes"),
 ])
-def test_read_object_refuses_a_bad_header(temp_repo: Path, payload: bytes):
+def test_read_object_refuses_a_bad_header(temp_repo: Path, payload: bytes, shown: bytes):
     sha1 = _store_raw(temp_repo, payload)
 
-    with pytest.raises(CorruptObjectError, match="^" + re.escape(f"Corrupt header in object {sha1}: {payload!r}") + "$"):
+    with pytest.raises(CorruptObjectError) as exc_info:
         read_object(temp_repo, sha1)
+
+    assert str(exc_info.value) == f"Corrupt header in object {sha1}: {shown!r}"
 
 
 def test_read_object_refuses_a_size_that_does_not_match_the_content(temp_repo: Path):

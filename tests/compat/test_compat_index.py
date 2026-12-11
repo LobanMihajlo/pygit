@@ -4,6 +4,7 @@ Verifies that native 'git ls-files --stage' reads PyGit index files without erro
 """
 
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -272,27 +273,70 @@ def _with_unknown_required_extension(index_path: Path) -> None:
     index_path.write_bytes(body + hashlib.sha1(body).digest())
 
 
+@pytest.mark.parametrize("damage", [
+    "unknown_required_extension",
+    pytest.param("unreadable_file", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")),
+])
 @pytest.mark.parametrize(
     "args",
     [["add", "f.txt"], ["commit", "-m", "x"], ["diff"], ["diff", "--cached"], ["checkout", "feat"], ["merge", "feat"], ["gc"]],
     ids=lambda args: "_".join(args[:2]).replace("-", ""),
 )
-def test_every_command_refuses_an_unusable_index_like_git(tmp_path: Path, repo: Path, args: list[str]):
+def test_every_command_refuses_an_unusable_index_like_git(tmp_path: Path, repo: Path, repo_state, args, damage):
+    """
+    An index that cannot be used (a required extension neither tool knows, or a file
+    that cannot be read): every command that needs it is fatal (128), as in git, and
+    changes nothing: the damaged index stays as it was, and so does the rest. The
+    repository has an identity, so commit cannot be refused for lack of one.
+    """
+    (repo / ".pygit" / "config").write_text("[user]\n\tname = A\n\temail = a@example.com\n")
     (repo / "f.txt").write_text("f\n")
     assert main(["add", "f.txt"]) == 0
-    assert main(["commit", "-m", "c", "--author", "A <a@example.com>", "--date", "1700000000 +0000"]) == 0
+    assert main(["commit", "-m", "c", "--date", "1700000000 +0000"]) == 0
     assert main(["branch", "feat"]) == 0
+    (repo / "f.txt").write_text("changed\n")  # something for add, diff and checkout to look at
     index = repo / ".pygit" / "index"
     usable = index.read_bytes()
-    _with_unknown_required_extension(index)
+    before = repo_state(repo)
+    if damage == "unknown_required_extension":
+        _with_unknown_required_extension(index)
+    damaged = index.read_bytes()
     git_copy = tmp_path / "git_copy"
     shutil.copytree(repo, git_copy, symlinks=True)
     (git_copy / ".pygit").rename(git_copy / ".git")
+    if damage == "unreadable_file":
+        index.chmod(0o000)
+        (git_copy / ".git" / "index").chmod(0o000)
 
     git = subprocess.run(["git", *args], cwd=git_copy, capture_output=True)
     code = main(args)
+
+    index.chmod(0o644)
+    assert index.read_bytes() == damaged
     index.write_bytes(usable)  # git fsck (run on every test repo) cannot read it either
     assert code == git.returncode == 128
+    assert repo_state(repo) == before
+
+
+@pytest.mark.parametrize("cut", [0, 1, 2, 4], ids=lambda cut: f"padding_short_by_{cut}")
+def test_the_last_entry_may_lack_padding_like_git(repo: Path, git_listing, cut: int):
+    """
+    An entry is padded with 1-8 NUL bytes after its path ("a.txt": 5); git reads the
+    last entry whatever is left of its padding, as long as the NUL that ends its path
+    is there. pygit reads it the same: the same entries, no refusal. Without that NUL
+    git reads past the entry (bytes of its memory end up in the path); pygit refuses
+    (tests/unit/test_index.py).
+    """
+    write_object(repo, "blob", b"a.txt")
+    idx = Index()
+    idx.add(IndexEntry.for_conflict("a.txt", hash_object("blob", b"a.txt")[0], stage=0))
+    body = idx.to_bytes()[:-20]
+    body = body[:len(body) - cut]
+    (repo / ".pygit" / "index").write_bytes(body + hashlib.sha1(body).digest())
+
+    pygit_listing = [f"{e.mode:o} {e.sha1}\t{p}" for p, e in Index.read_from(repo).entries.items()]
+
+    assert pygit_listing == git_listing.staged(repo)
 
 
 @pytest.mark.parametrize(

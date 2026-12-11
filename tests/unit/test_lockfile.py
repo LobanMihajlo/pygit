@@ -106,31 +106,6 @@ def test_lockfile_rollback_on_keyboard_interrupt(temp_dir: Path):
     assert not target.exists()
 
 
-def test_lockfile_illegal_operations_after_commit(temp_dir: Path):
-    target = temp_dir / "index"
-
-    with LockFile(target) as lock:
-        lock.write(b"payload")
-        lock.commit()
-        with pytest.raises(LockError, match="file descriptor is closed"):
-            lock.write(b"more data")
-        with pytest.raises(LockError, match="already committed"):
-            lock.commit()
-
-
-@pytest.mark.parametrize(
-    "call",
-    [lambda lock: lock.write(b"data"), lambda lock: lock.commit()],
-    ids=["write", "commit"],
-)
-def test_lockfile_refuses_write_and_commit_before_the_lock_is_taken(temp_dir: Path, call):
-    """Used outside `with`, the lock is not held: a LockError, never a write to fd None."""
-    lock = LockFile(temp_dir / "index")
-    with pytest.raises(LockError, match="^Cannot (write to|commit) lockfile for "):
-        call(lock)
-    assert not lock.lock_path.exists()
-
-
 def test_lockfile_failing_dir_fsync_after_commit_keeps_another_process_lock(
     temp_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -189,23 +164,112 @@ def test_lockfile_creates_nested_parent_directories(temp_dir: Path):
     assert target.read_bytes() == b"nested"
 
 
+def _lock_in_state(target: Path, state: str) -> LockFile:
+    """A LockFile for target that is new (never entered), committed, or released (its
+    block left without a commit). The target holds b"before\n" (b"committed\n" once
+    committed)."""
+    target.write_bytes(b"before\n")
+    lock = LockFile(target)
+    if state == "committed":
+        with lock:
+            lock.write(b"committed\n")
+            lock.commit()
+    elif state == "released":
+        with lock:
+            lock.write(b"never committed\n")
+    return lock
+
+
+OPERATIONS = {
+    "read_existing": (lambda lock: lock.read_existing(), "read the target"),
+    "write": (lambda lock: lock.write(b"data"), "write the lock file"),
+    "commit": (lambda lock: lock.commit(), "commit the lock file"),
+}
+
+
+@pytest.mark.parametrize("operation", list(OPERATIONS))
+@pytest.mark.parametrize(("state", "reason", "content"), [
+    pytest.param("new", "the lock is not taken yet", b"before\n", id="new"),
+    pytest.param("committed", "the lock is already committed", b"committed\n", id="committed"),
+    pytest.param("released", "the lock was released without a commit", b"before\n", id="released"),
+])
+def test_lockfile_refuses_every_operation_unless_held(temp_dir: Path, state, reason, content, operation):
+    """
+    Outside its block (before it, after a commit, after a rollback) a lock is not held:
+    every operation is refused with a LockError that says why, and nothing changes on
+    disk: no lock file appears, the target keeps its content. It holds no descriptor
+    either (fd is None: open exactly while held).
+    """
+    target = temp_dir / "index"
+    lock = _lock_in_state(target, state)
+    call, action = OPERATIONS[operation]
+
+    with pytest.raises(LockError) as exc_info:
+        call(lock)
+
+    assert str(exc_info.value) == f"Cannot {action} for {target}: {reason}"
+    assert not lock.lock_path.exists()
+    assert target.read_bytes() == content
+    assert lock.fd is None
+
+
+@pytest.mark.parametrize("operation", ["write", "commit"])
+def test_lockfile_refuses_to_write_or_commit_twice_inside_its_block(temp_dir: Path, operation):
+    """After commit() the lock file is the target: a write or a second commit inside the
+    same block is refused, and the committed content stays."""
+    target = temp_dir / "index"
+    with LockFile(target) as lock:
+        lock.write(b"payload")
+        lock.commit()
+        call, action = OPERATIONS[operation]
+        with pytest.raises(LockError) as exc_info:
+            call(lock)
+
+    assert str(exc_info.value) == f"Cannot {action} for {target}: the lock is already committed"
+    assert target.read_bytes() == b"payload"
+    assert not lock.lock_path.exists()
+
+
+@pytest.mark.parametrize("failing", ["fsync_file", "replace"])
+def test_lockfile_commit_that_fails_before_the_rename_releases_the_lock(
+    temp_dir: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+):
+    """
+    commit() failing before its rename (the fsync of the lock file, or the rename
+    itself) leaves the target unchanged and releases the lock at once: the lock file is
+    gone and the lock refuses further use, even inside its block.
+    """
+    import pygit.storage.lockfile as lockfile_module
+
+    def fail(*args, **kwargs):
+        raise OSError(5, f"simulated EIO from {failing}")
+    if failing == "replace":
+        monkeypatch.setattr(lockfile_module.os, "replace", fail)
+    else:
+        monkeypatch.setattr(lockfile_module, "fsync_file", fail)
+    target = temp_dir / "index"
+    target.write_bytes(b"before\n")
+
+    with LockFile(target) as lock:
+        lock.write(b"after\n")
+        with pytest.raises(OSError, match=f"simulated EIO from {failing}"):
+            lock.commit()
+        assert not lock.lock_path.exists()
+        with pytest.raises(LockError) as exc_info:
+            lock.write(b"retry\n")
+
+    assert str(exc_info.value) == f"Cannot write the lock file for {target}: the lock was released without a commit"
+    assert target.read_bytes() == b"before\n"
+    assert lock.fd is None
+
+
 def test_lockfile_read_existing(temp_dir: Path):
     target = temp_dir / "state.txt"
-    lock = LockFile(target)
-
-    # Calling read_existing before acquiring lock must fail
-    with pytest.raises(LockError, match="lock is not held"):
-        lock.read_existing()
-
     # Target does not exist yet -> returns None under lock
     with LockFile(target) as lock:
         assert lock.read_existing() is None
         lock.write(b"first version\n")
         lock.commit()
-
-    # Calling read_existing after commit must fail
-    with pytest.raises(LockError, match="lock is not held"):
-        lock.read_existing()
 
     # Target exists -> returns bytes under lock
     with LockFile(target) as lock:

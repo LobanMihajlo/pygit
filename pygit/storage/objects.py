@@ -132,14 +132,13 @@ def read_object(repo_dir: Path, sha1: str) -> Tuple[str, bytes]:
             f"Object SHA-1 mismatch for {sha1}: computed {computed_sha}"
         )
 
-    # Header: "<type> <size>\0", a known type and a decimal size
-    # With no NUL byte (find gives -1) the header is empty, which does not match either.
-    null_idx = payload.find(b"\x00")
-    header = _HEADER.fullmatch(payload[:max(null_idx, 0)])
+    # Header: "<type> <size>\0", a known type and a decimal size. The message shows at
+    # most the first 32 bytes: enough to see the header, never the whole object.
+    header_bytes, nul, content = payload.partition(b"\x00")
+    header = _HEADER.fullmatch(header_bytes) if nul else None
     if header is None:
         raise CorruptObjectError(f"Corrupt header in object {sha1}: {payload[:32]!r}")
     obj_type, expected_size = header.group(1).decode("ascii"), int(header.group(2))
-    content = payload[null_idx + 1:]
     if len(content) != expected_size:
         raise CorruptObjectError(
             f"Object {sha1} size mismatch: header specifies {expected_size} bytes, got {len(content)}"

@@ -169,6 +169,12 @@ reads it via `git --git-dir=.pygit`.
   `tests/unit/test_add.py`; the cases git refuses too are compared with git in
   `tests/compat/test_compat_add.py`).
 
+- An index entry whose path has no NUL byte after it (the checksum valid) is refused as
+  corrupt (128). git takes the name length from the entry's flags and reads on past the
+  entry, so the path it shows holds bytes from its memory (test in
+  `tests/unit/test_index.py`; the padding git does accept is compared in
+  `tests/compat/test_compat_index.py`).
+
 ## Known limitations (accepted; remove an entry if it is ever addressed)
 
 - Not in the DD: myers_diff does not slide a change past equal lines as git's xdiff does: for

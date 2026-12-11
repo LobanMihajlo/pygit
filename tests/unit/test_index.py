@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+from typing import Optional
 
 import pytest
 
@@ -376,9 +377,11 @@ def _entry_record(path: str, stage: int = 0) -> bytes:
     return idx.to_bytes()[12:-20]
 
 
-def _index_bytes(*records: bytes) -> bytes:
-    """Assemble entry records in the given order into an index with a VALID checksum."""
-    body = b"DIRC" + (2).to_bytes(4, "big") + len(records).to_bytes(4, "big") + b"".join(records)
+def _index_bytes(*records: bytes, count: Optional[int] = None) -> bytes:
+    """Assemble entry records in the given order into an index with a VALID checksum.
+    The header counts the records, unless `count` says otherwise."""
+    count = len(records) if count is None else count
+    body = b"DIRC" + (2).to_bytes(4, "big") + count.to_bytes(4, "big") + b"".join(records)
     return body + hashlib.sha1(body).digest()
 
 
@@ -394,29 +397,53 @@ def test_from_bytes_accepts_well_formed_conflict_entries():
     assert Index.from_bytes(data).unmerged_paths() == ["c.txt"]
 
 
+ENTRY_PATH_START = 62  # the fixed part of an entry: 10 stat fields, SHA-1, flags
+
+
 @pytest.mark.parametrize(
-    "records, message",
+    "records, count, message",
     [
-        ([_entry_record("a.txt"), _entry_record("a.txt")], "out of order or duplicated"),
-        ([_entry_record("b.txt"), _entry_record("a.txt")], "out of order or duplicated"),
-        ([_entry_record("c.txt", 2), _entry_record("c.txt", 1)], "out of order or duplicated"),
-        ([_entry_record("c.txt", 0), _entry_record("c.txt", 2)], "stage 0 together with conflict stages"),
-        ([_with_flags(_entry_record("a.txt"), 4)], "name length"),
-        ([_with_flags(_entry_record("a.txt"), 0x4000 | 5)], "extended flags"),
-        ([_entry_record("../x")], "unsafe path '../x'"),
-        ([_entry_record("a/../b")], "unsafe path 'a/../b'"),
-        ([_entry_record("/abs")], "unsafe path '/abs'"),
-        ([_entry_record("a//b")], "unsafe path 'a//b'"),
-        ([_entry_record(".pygit/config")], "unsafe path '.pygit/config'"),
-        ([_entry_record("sub/.Git/hooks")], "unsafe path 'sub/.Git/hooks'"),
+        ([_entry_record("a.txt"), _entry_record("a.txt")], None,
+         "Index entries out of order or duplicated at 'a.txt' (stage 0)"),
+        ([_entry_record("b.txt"), _entry_record("a.txt")], None,
+         "Index entries out of order or duplicated at 'a.txt' (stage 0)"),
+        ([_entry_record("c.txt", 2), _entry_record("c.txt", 1)], None,
+         "Index entries out of order or duplicated at 'c.txt' (stage 1)"),
+        ([_entry_record("c.txt", 0), _entry_record("c.txt", 2)], None,
+         "Index entry 'c.txt' has stage 0 together with conflict stages"),
+        ([_with_flags(_entry_record("a.txt"), 4)], None,
+         "Index entry 'a.txt': name length in flags does not match the path"),
+        ([_with_flags(_entry_record("a.txt"), 0x4000 | 5)], None,
+         "Index entry 'a.txt' uses extended flags, not allowed in index v2"),
+        ([_entry_record("../x")], None, "Index entry has an unsafe path '../x'"),
+        ([_entry_record("a/../b")], None, "Index entry has an unsafe path 'a/../b'"),
+        ([_entry_record("/abs")], None, "Index entry has an unsafe path '/abs'"),
+        ([_entry_record("a//b")], None, "Index entry has an unsafe path 'a//b'"),
+        ([_entry_record(".pygit/config")], None, "Index entry has an unsafe path '.pygit/config'"),
+        ([_entry_record("sub/.Git/hooks")], None, "Index entry has an unsafe path 'sub/.Git/hooks'"),
+        # the header counts 2 entries, 1 is present: the second would start at offset
+        # 12 + 72 (the first entry, padded), where only the trailer is left
+        ([_entry_record("a.txt")], 2, "Index corrupted: unexpected EOF reading entry at offset 84"),
+        # the path runs to the end of the entries with no NUL byte to end it
+        ([_entry_record("a.txt")[:ENTRY_PATH_START + len("a.txt")]], None,
+         "Index corrupted: missing null-byte delimiter for path at offset 12"),
     ],
     ids=["duplicate", "unsorted_paths", "unsorted_stages", "stage0_with_stage2",
          "wrong_name_length", "extended_flag",
-         "dotdot", "dotdot_inside", "absolute", "empty_component", "pygit_dir", "git_dir_any_case"],
+         "dotdot", "dotdot_inside", "absolute", "empty_component", "pygit_dir", "git_dir_any_case",
+         "count_beyond_the_entries", "path_without_its_null_byte"],
 )
-def test_from_bytes_rejects_malformed_entries_with_valid_checksum(records, message):
-    with pytest.raises(IndexCorruptError, match=message):
-        Index.from_bytes(_index_bytes(*records))
+def test_from_bytes_rejects_malformed_entries_with_valid_checksum(records, count, message):
+    """
+    A valid checksum only says the file is what its writer wrote; each check of the
+    entries still names its own cause. Without the count and NUL checks, Python's
+    own error (a struct buffer too short, a path running into the trailer) would
+    reach the user instead.
+    """
+    with pytest.raises(IndexCorruptError) as exc_info:
+        Index.from_bytes(_index_bytes(*records, count=count))
+
+    assert str(exc_info.value) == message
 
 
 def test_a_path_that_is_not_utf8_is_read_and_written_back_unchanged():
@@ -692,3 +719,30 @@ def test_index_refuses_a_required_extension(signature: bytes):
 def test_index_refuses_bytes_that_are_not_a_whole_extension(tail: bytes, message: str):
     with pytest.raises(IndexCorruptError, match=message):
         Index.from_bytes(_with_tail(tail))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+@pytest.mark.parametrize("args", [["add", "f.txt"], ["diff", "--cached"]], ids=["under_its_lock", "without_a_lock"])
+def test_an_index_that_cannot_be_read_is_fatal_and_named(repo: Path, capsys: pytest.CaptureFixture, args: list):
+    """
+    A read error is not "no index": the command stops (128) and the message names the
+    file and the cause, whether the index is read under index.lock (add) or without it
+    (diff). Nothing is written: the index keeps its bytes and no lock is left.
+    """
+    (repo / "f.txt").write_text("f\n")
+    assert main(["add", "f.txt"]) == 0
+    (repo / "f.txt").write_text("changed\n")
+    index = repo / ".pygit" / "index"
+    before = index.read_bytes()
+    index.chmod(0o000)
+    capsys.readouterr()
+
+    try:
+        code = main(args)
+    finally:
+        index.chmod(0o644)
+
+    assert code == 128
+    assert capsys.readouterr().err == f"fatal: [Errno 13] Permission denied: '{index}'\n"
+    assert index.read_bytes() == before
+    assert not (repo / ".pygit" / "index.lock").exists()
