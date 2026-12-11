@@ -89,7 +89,7 @@ def _commit_all(repo: Path, message: str, date: str = "1700000000 +0000") -> str
         )
     )
     assert ret == 0
-    _, sha = get_head(repo)
+    sha = get_head(repo).commit
     assert sha is not None
     return sha
 
@@ -184,10 +184,35 @@ def test_merge_fast_forward_untracked_collision(repo: Path, capsys):
     assert "collide.txt" in err
 
     # Verify state was untouched
-    branch, head_sha = get_head(repo)
+    head = get_head(repo)
+    branch, head_sha = head.branch, head.commit
     assert branch == "main"
     assert head_sha == c1
     assert (repo / "collide.txt").read_text(encoding="utf-8") == "untracked data\n"
+
+
+def test_clean_merge_names_each_file_it_merged_line_by_line(repo: Path, capsys):
+    """
+    Both branches change f.txt, on different lines: the merge is clean, and as git does,
+    it first prints "Auto-merging f.txt" for the file whose lines it merged. The file
+    only one branch changed (g.txt) is taken whole, with no note.
+    """
+    (repo / "f.txt").write_text("1\n2\n3\n4\n5\n", encoding="utf-8")
+    (repo / "g.txt").write_text("g\n", encoding="utf-8")
+    _commit_all(repo, "base")
+    checkout(repo, "feature", create_branch_flag=True)
+    (repo / "f.txt").write_text("one\n2\n3\n4\n5\n", encoding="utf-8")
+    (repo / "g.txt").write_text("g changed\n", encoding="utf-8")
+    _commit_all(repo, "feature edits line 1", date="1700000100 +0000")
+    checkout(repo, "main")
+    (repo / "f.txt").write_text("1\n2\n3\n4\nfive\n", encoding="utf-8")
+    _commit_all(repo, "main edits line 5", date="1700000200 +0000")
+    capsys.readouterr()
+
+    assert main(["merge", "feature"]) == 0
+
+    assert capsys.readouterr().out == "Auto-merging f.txt\nMerge made by the '3way' strategy.\n"
+    assert (repo / "f.txt").read_text(encoding="utf-8") == "one\n2\n3\n4\nfive\n"
 
 
 def test_merge_3way_clean(repo: Path, capsys):
@@ -208,14 +233,16 @@ def test_merge_3way_clean(repo: Path, capsys):
     (repo / "main.txt").write_text("main content\n", encoding="utf-8")
     c_main = _commit_all(repo, "Main commit", date="1700000200 +0000")
 
+    capsys.readouterr()
+
     # Perform 3-way merge
     code = main(["merge", "feature"])
     assert code == 0
-    out = capsys.readouterr().out
-    assert "Merge made by the '3way' strategy." in out
+    assert capsys.readouterr().out == "Merge made by the '3way' strategy.\n"
 
     # Verify new commit has 2 parents [c_main, c_feat]
-    branch, merge_sha = get_head(repo)
+    head = get_head(repo)
+    branch, merge_sha = head.branch, head.commit
     assert branch == "main"
     assert merge_sha not in (c_main, c_feat)
 
@@ -311,7 +338,7 @@ def test_merge_3way_clean_with_custom_message(repo: Path, capsys):
     code = main(["merge", "-m", "My custom merge!", "feature"])
     assert code == 0
 
-    _, merge_sha = get_head(repo)
+    merge_sha = get_head(repo).commit
     _, payload = read_object(repo, merge_sha)
     commit = parse_commit(payload)
     assert commit.message == "My custom merge!\n"
@@ -462,13 +489,11 @@ def test_merge_multiple_merge_bases_criss_cross(repo: Path, capsys):
     checkout(repo, "branch_a")
     code_m1 = main(["merge", "branch_b"])
     assert code_m1 == 0
-    _, c_cross_a = get_head(repo)
 
     # Merge A into B (merging original c_a into branch_b): creates cross commit B with parents [c_b, c_a]
     checkout(repo, "branch_b")
     code_m2 = main(["merge", c_a])
     assert code_m2 == 0
-    _, c_cross_b = get_head(repo)
 
     # Now attempt to merge branch_b (c_cross_b) into branch_a (c_cross_a) -> criss cross with 2 LCAs [c_a, c_b]!
     checkout(repo, "branch_a")
@@ -662,7 +687,9 @@ def test_clean_merge_commits_the_second_parent_it_decided(repo: Path, diverged, 
 
     assert main(["merge", "feature"]) == 0
 
-    branch, merge_sha = get_head(repo)
+    head = get_head(repo)
+
+    branch, merge_sha = head.branch, head.commit
     assert branch == "main"
     assert parse_commit(read_object(repo, merge_sha)[1]).parent_shas == [c_main, c_feat]
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
@@ -694,7 +721,8 @@ def test_commands_run_during_a_clean_merge_are_refused_and_the_merge_commits(
     assert main(["merge", "feature"]) == 0
 
     assert second_rc == [128]
-    branch, merge_sha = get_head(repo)
+    head = get_head(repo)
+    branch, merge_sha = head.branch, head.commit
     assert branch == "main"
     assert parse_commit(read_object(repo, merge_sha)[1]).parent_shas == [c_main, c_feat]
     assert resolve_ref(repo, "other") == c_main
@@ -721,7 +749,8 @@ def test_clean_merge_refuses_to_commit_when_head_was_changed_by_hand(
 
     assert main(["merge", "feature"]) == 128
 
-    assert get_head(repo) == (head_after, c_main)
+    head = get_head(repo)
+    assert (head.branch, head.commit) == (head_after, c_main)
     assert (resolve_ref(repo, "main"), resolve_ref(repo, "other")) == (c_main, c_main)
     assert capsys.readouterr().err == (
         f"fatal: HEAD moved during the merge (merged into main at {c_main[:7]}, now {now} at {c_main[:7]}): "

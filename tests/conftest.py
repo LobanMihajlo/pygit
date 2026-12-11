@@ -200,7 +200,7 @@ def repo_with_commit(repo: Path) -> tuple[Path, str]:
             date="1700000000 +0000",
         )
     )
-    _, sha = get_head(repo)
+    sha = get_head(repo).commit
     assert sha is not None
     return repo, sha
 

@@ -27,7 +27,7 @@ def _commit(message: str) -> str:
     _tick[0] += 1
     args = ["commit", "-m", message, "--author", "T <t@example.com>", "--date", f"{_tick[0]} +0000"]
     assert main(args) == 0
-    _, sha = get_head(Path("."))
+    sha = get_head(Path(".")).commit
     return sha
 
 

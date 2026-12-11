@@ -425,7 +425,8 @@ def _commit_under_index_lock(
     if source_msg is None and is_merge and merge_msg_file.is_file():
         source_msg = names.from_bytes(merge_msg_file.read_bytes())
 
-    branch_name, parent_sha = head.read()
+    current = head.read()
+    branch_name, parent_sha = current.branch, current.commit
     branch_display = branch_name or "HEAD (detached)"
     if merge is not None and (branch_name, parent_sha) != (merge.into_branch, merge.into_sha):
         # e.g. a checkout moved HEAD to another branch, or a commit already recorded

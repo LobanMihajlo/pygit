@@ -187,7 +187,7 @@ def test_checkout_started_during_add_fails_and_add_is_kept(
     assert main(["add", "new.txt"]) == 0
     assert checkout_rc == [128]  # index.lock is taken: fatal, as in git
     assert "lock exists" in capsys.readouterr().err
-    assert get_head(repo)[0] == "main"
+    assert get_head(repo).branch == "main"
     assert (repo / "file1.txt").read_text() == "initial version\n"
     assert not (repo / "feat.txt").exists()
     assert git_listing.staged(repo) == expected

@@ -168,7 +168,6 @@ def test_diff_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "file.txt").write_text("initial\n", encoding="utf-8")
     assert main(["add", "file.txt"]) == 0
     assert main(["commit", "-m", "c1", "--author", "A <a@ex.com>"]) == 0
-    _, c1 = get_head(repo)
 
     (repo / "file.txt").write_text("modified\n", encoding="utf-8")
     (repo / "file2.txt").write_text("new\n", encoding="utf-8")
@@ -227,20 +226,21 @@ def test_checkout_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixtu
     (repo / "f.txt").write_text("v1\n", encoding="utf-8")
     assert main(["add", "f.txt"]) == 0
     assert main(["commit", "-m", "c1", "--author", "A <a@ex.com>"]) == 0
-    _, c1 = get_head(repo)
+    c1 = get_head(repo).commit
 
     # 1. checkout -b <branch> (without start_point)
     capsys.readouterr()
     assert main(["checkout", "-b", "feat1"]) == 0
     assert "Switched to a new branch 'feat1'" in capsys.readouterr().err
-    branch, _ = get_head(repo)
+    branch = get_head(repo).branch
     assert branch == "feat1"
 
     # 2. checkout -b <branch> <start_point>
     capsys.readouterr()
     assert main(["checkout", "-b", "feat2", c1]) == 0
     assert "Switched to a new branch 'feat2'" in capsys.readouterr().err
-    branch, head_sha = get_head(repo)
+    head = get_head(repo)
+    branch, head_sha = head.branch, head.commit
     assert branch == "feat2"
     assert head_sha == c1
 
@@ -263,7 +263,8 @@ def test_checkout_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixtu
     capsys.readouterr()
     assert main(["checkout", c1]) == 0
     assert f"HEAD is now at {c1[:7]}" in capsys.readouterr().err
-    branch, head_sha = get_head(repo)
+    head = get_head(repo)
+    branch, head_sha = head.branch, head.commit
     assert branch is None
     assert head_sha == c1
 
@@ -280,7 +281,7 @@ def test_branch_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixture
     (repo / "f.txt").write_text("v1\n", encoding="utf-8")
     assert main(["add", "f.txt"]) == 0
     assert main(["commit", "-m", "first commit", "--author", "A <a@ex.com>"]) == 0
-    _, c1 = get_head(repo)
+    c1 = get_head(repo).commit
 
     # 1. pygit branch (list)
     capsys.readouterr()
@@ -418,6 +419,6 @@ def test_commit_without_a_date_is_dated_now(repo: Path):
     assert main(["commit", "-m", "x", "--author", "A <a@example.com>"]) == 0
     after = int(time.time())
 
-    commit = parse_commit(read_object(repo, get_head(repo)[1])[1])
+    commit = parse_commit(read_object(repo, get_head(repo).commit)[1])
     assert before <= commit.author_time <= after
     assert commit.committer_time == commit.author_time

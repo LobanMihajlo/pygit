@@ -16,6 +16,9 @@ from pygit.core.commit import parse_commit
 from pygit.core.index import Index, IndexEntry, index_file, update_index
 from pygit.core.refs import (
     BrokenRefError,
+    Detached,
+    Head,
+    OnBranch,
     RefError,
     HeadLock,
     clear_merge_state,
@@ -47,14 +50,21 @@ class CheckoutStatus(StrEnum):
     DETACHED = "detached"      # HEAD now points at a commit, not a branch
 
 
-@dataclass
+@dataclass(frozen=True)
 class CheckoutResult:
-    """Summary of checkout operation."""
+    """
+    What a checkout did: its status, HEAD afterwards (OnBranch, whose commit is None
+    after `checkout -b` on an unborn branch, or Detached), and the worktree files it
+    wrote and removed. A Detached head goes with the DETACHED status and no other.
+    """
     status: CheckoutStatus
-    target_commit_sha: Optional[str]  # None after `checkout -b` on an unborn branch
-    branch_name: Optional[str]  # None when DETACHED
+    head: Head
     files_updated: int
     files_removed: int
+
+    def __post_init__(self) -> None:
+        if (self.status == CheckoutStatus.DETACHED) != isinstance(self.head, Detached):
+            raise ValueError(f"checkout status {self.status} with HEAD {self.head}")
 
 
 Version = Optional[Tuple[int, str]]  # (mode, blob sha) of a path, or None if absent
@@ -339,7 +349,7 @@ def _new_branch_at_head(repo_root: Path, head: HeadLock, name: str, head_sha: st
         clear_merge_state(repo_root)
     create_branch(repo_root, name, start_point=head_sha)
     head.point_to_branch(name)
-    return CheckoutResult(CheckoutStatus.NEW_BRANCH, head_sha, name, files_updated=0, files_removed=0)
+    return CheckoutResult(CheckoutStatus.NEW_BRANCH, OnBranch(name, head_sha), files_updated=0, files_removed=0)
 
 
 def _rename_unborn_branch(repo_root: Path, head: HeadLock, name: str) -> CheckoutResult:
@@ -351,7 +361,7 @@ def _rename_unborn_branch(repo_root: Path, head: HeadLock, name: str) -> Checkou
     """
     check_new_branch(repo_root, name, force=False)
     head.point_to_branch(name)
-    return CheckoutResult(CheckoutStatus.NEW_BRANCH, None, name, files_updated=0, files_removed=0)
+    return CheckoutResult(CheckoutStatus.NEW_BRANCH, OnBranch(name, None), files_updated=0, files_removed=0)
 
 
 class PathsNotRestoredError(RefError):
@@ -436,7 +446,8 @@ def _checkout_holding_head(
     create_branch_flag: bool,
     force: bool,
 ) -> CheckoutResult:
-    current_branch, current_commit = head.read()
+    current = head.read()
+    current_branch, current_commit = current.branch, current.commit
     if create_branch_flag and start_point is None:
         if current_commit is None:  # even with --force: git has no commit to reset to
             return _rename_unborn_branch(repo_root, head, target)
@@ -507,8 +518,7 @@ def _checkout_holding_head(
 
     return CheckoutResult(
         status=status,
-        target_commit_sha=target_commit_sha,
-        branch_name=target_branch,
+        head=Detached(target_commit_sha) if target_branch is None else OnBranch(target_branch, target_commit_sha),
         files_updated=files_updated,
         files_removed=files_removed,
     )

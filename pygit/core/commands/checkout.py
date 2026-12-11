@@ -8,6 +8,7 @@ import sys
 from typing import List, Optional, Union
 
 from pygit.core.checkout import CheckoutStatus, checkout
+from pygit.core.refs import Detached, OnBranch
 from pygit.core.commands.base import BaseCommand, CommandLineError
 from pygit.core.worktree import EmptyPathspecError, find_repo_root
 
@@ -103,16 +104,16 @@ class CheckoutCommand(BaseCommand):
         else:
             result = checkout(repo_root=repo_root, target=options.target, force=options.force)
 
-        if result.status == CheckoutStatus.ALREADY_ON:
-            print(f"Already on '{result.branch_name}'", file=sys.stderr)
-        elif result.status == CheckoutStatus.NEW_BRANCH:
-            print(f"Switched to a new branch '{result.branch_name}'", file=sys.stderr)
-        elif result.status == CheckoutStatus.SWITCHED:
-            print(f"Switched to branch '{result.branch_name}'", file=sys.stderr)
-        else:
-            short_sha = result.target_commit_sha[:7]
-            print(f"Note: switching to '{result.target_commit_sha}'.\n", file=sys.stderr)
-            print("You are in 'detached HEAD' state.\n", file=sys.stderr)
-            print(f"HEAD is now at {short_sha}", file=sys.stderr)
+        match result.head:
+            case Detached(commit=sha):
+                print(f"Note: switching to '{sha}'.\n", file=sys.stderr)
+                print("You are in 'detached HEAD' state.\n", file=sys.stderr)
+                print(f"HEAD is now at {sha[:7]}", file=sys.stderr)
+            case OnBranch(branch=name) if result.status == CheckoutStatus.ALREADY_ON:
+                print(f"Already on '{name}'", file=sys.stderr)
+            case OnBranch(branch=name) if result.status == CheckoutStatus.NEW_BRANCH:
+                print(f"Switched to a new branch '{name}'", file=sys.stderr)
+            case OnBranch(branch=name):
+                print(f"Switched to branch '{name}'", file=sys.stderr)
 
         return 0

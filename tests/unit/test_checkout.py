@@ -11,11 +11,11 @@ import pytest
 from pygit.cli import main
 from pygit.core.branch import create_branch
 import pygit.core.checkout as checkout_module
-from pygit.core.checkout import CheckoutConflictError, CheckoutStatus, checkout
+from pygit.core.checkout import CheckoutConflictError, CheckoutResult, CheckoutStatus, checkout
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.index import Index
-from pygit.core.refs import RefError, get_head, resolve_ref, write_merge_state
+from pygit.core.refs import Detached, OnBranch, RefError, get_head, resolve_ref, write_merge_state
 from pygit.core.worktree import remove_worktree_path
 
 
@@ -32,7 +32,7 @@ def _commit(repo: Path, message: str) -> str:
     if files:
         AddCommand.run(argparse.Namespace(paths=files))
     CommitCommand.run(CommitOptions(message=message, author="Tester <test@example.com>", date=None))
-    _, commit_sha = get_head(repo)
+    commit_sha = get_head(repo).commit
     assert commit_sha is not None
     return commit_sha
 
@@ -47,7 +47,7 @@ def test_checkout_switch_branch_success(repo: Path):
 
     res = checkout(repo, "main")
 
-    assert (res.status, res.branch_name) == (CheckoutStatus.SWITCHED, "main")
+    assert (res.status, res.head.branch) == (CheckoutStatus.SWITCHED, "main")
     assert get_head(repo) == ("main", c1)
     assert not (repo / "file_b.txt").exists()
     assert (repo / "file_a.txt").read_text(encoding="utf-8") == "content A"
@@ -60,10 +60,12 @@ def test_checkout_new_branch_flag_b(repo: Path):
     c1 = _commit(repo, "initial commit")
 
     res = checkout(repo, "topic", create_branch_flag=True)
-    assert res.branch_name == "topic"
+    assert res.head.branch == "topic"
     assert res.status == CheckoutStatus.NEW_BRANCH
 
-    branch, head_sha = get_head(repo)
+    head = get_head(repo)
+
+    branch, head_sha = head.branch, head.commit
     assert branch == "topic"
     assert head_sha == c1
 
@@ -81,7 +83,7 @@ def test_checkout_new_branch_with_start_point(repo: Path, git_listing):
     _commit(repo, "second commit")
 
     res = checkout(repo, "from-c1", start_point=c1, create_branch_flag=True)
-    assert res.target_commit_sha == c1
+    assert res.head.commit == c1
     assert (repo / ".pygit" / "refs" / "heads" / "from-c1").read_text() == c1 + "\n"
     assert get_head(repo) == ("from-c1", c1)
     assert git_listing.staged(repo) == git_listing.tree(repo, c1)
@@ -96,7 +98,7 @@ def test_checkout_new_branch_already_exists_fails_without_force(repo: Path):
 
     with pytest.raises(RefError, match="already exists"):
         checkout(repo, "existing-branch", create_branch_flag=True, force=False)
-    assert get_head(repo)[0] == "main"
+    assert get_head(repo).branch == "main"
 
 
 def test_checkout_force_new_branch_that_exists_is_refused(repo: Path):
@@ -117,6 +119,18 @@ def test_checkout_force_new_branch_that_exists_is_refused(repo: Path):
     assert (repo / "f.txt").read_text(encoding="utf-8") == "v1"
 
 
+@pytest.mark.parametrize(("status", "head"), [
+    pytest.param(CheckoutStatus.DETACHED, OnBranch("main", "0" * 40), id="detached_status_on_a_branch"),
+    pytest.param(CheckoutStatus.SWITCHED, Detached("0" * 40), id="switched_status_detached"),
+    pytest.param(CheckoutStatus.ALREADY_ON, Detached("0" * 40), id="already_on_status_detached"),
+])
+def test_checkout_result_refuses_a_status_that_contradicts_head(status, head):
+    """DETACHED goes with a Detached HEAD and with no other: the command prints its
+    message from the status, so a result where the two disagree cannot be built."""
+    with pytest.raises(ValueError, match=f"^checkout status {status} with HEAD "):
+        CheckoutResult(status, head, files_updated=0, files_removed=0)
+
+
 def test_checkout_detached_head(repo: Path):
     """Checking out a commit SHA directly puts repository into detached HEAD state."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
@@ -127,10 +141,11 @@ def test_checkout_detached_head(repo: Path):
 
     res = checkout(repo, c1)
     assert res.status == CheckoutStatus.DETACHED
-    assert res.branch_name is None
-    assert res.target_commit_sha == c1
+    assert res.head == Detached(c1)
 
-    branch, head_sha = get_head(repo)
+    head = get_head(repo)
+
+    branch, head_sha = head.branch, head.commit
     assert branch is None
     assert head_sha == c1
     assert (repo / "f.txt").read_text(encoding="utf-8") == "v1"
@@ -169,7 +184,7 @@ def test_checkout_untracked_conflict_aborts(repo: Path):
 
     # Ensure working tree file was not overwritten
     assert (repo / "extra.txt").read_text(encoding="utf-8") == "untracked collision"
-    branch, _ = get_head(repo)
+    branch = get_head(repo).branch
     assert branch == "main"
 
 
@@ -193,7 +208,7 @@ def test_checkout_dirty_conflict_aborts(repo: Path):
     assert "Your local changes to the following files would be overwritten" in str(exc_info.value)
     assert "f.txt" in str(exc_info.value)
     assert (repo / "f.txt").read_text(encoding="utf-8") == "local uncommitted changes"
-    branch, _ = get_head(repo)
+    branch = get_head(repo).branch
     assert branch == "main"
 
 
@@ -238,7 +253,7 @@ def test_checkout_force_overwrites_conflicts(repo: Path):
     (repo / "untracked.txt").write_text("untracked collision", encoding="utf-8")
 
     res = checkout(repo, "feat", force=True)
-    assert res.branch_name == "feat"
+    assert res.head.branch == "feat"
     assert (repo / "f.txt").read_text(encoding="utf-8") == "v2 on feat"
     assert (repo / "untracked.txt").read_text(encoding="utf-8") == "from feat"
 
@@ -279,7 +294,7 @@ def test_checkout_preserves_dirty_when_file_unchanged(repo: Path):
 
     # Checkout feat should succeed and carry over dirty local edit
     checkout(repo, "feat", force=False)
-    branch, _ = get_head(repo)
+    branch = get_head(repo).branch
     assert branch == "feat"
     assert (repo / "common.txt").read_text(encoding="utf-8") == "dirty local edit"
 
@@ -458,7 +473,7 @@ def test_add_started_during_checkout_fails_and_checkout_is_kept(
 
     assert add_rc == [128]  # index.lock is taken: fatal, as in git
     assert "lock exists" in capsys.readouterr().err
-    assert get_head(repo)[0] == "feat"
+    assert get_head(repo).branch == "feat"
     assert git_listing.staged(repo) == git_listing.tree(repo, "feat")
     assert (repo / "new.txt").read_text() == "new\n"  # still there, untracked
 
@@ -515,7 +530,7 @@ def test_command_started_during_checkout_is_refused_and_all_end_on_one_branch(
     checkout(repo, "feat")
 
     assert git_listing.staged(repo) == git_listing.tree(repo, "HEAD")  # HEAD and the index agree
-    assert get_head(repo)[0] == "feat"
+    assert get_head(repo).branch == "feat"
     assert git_listing.staged(repo) == git_listing.tree(repo, "feat")
     assert set(git_listing.status(repo).splitlines()) == {"?? .pygit/", "?? new.txt"}
     assert git_listing.tree(repo, "main") == main_tree  # main did not move either
@@ -543,7 +558,7 @@ def test_checkout_new_branch_moves_head_last(two_branches: Path, monkeypatch: py
 
     assert capsys.readouterr().err == "fatal: [Errno 28] No space left on device\n"
 
-    assert get_head(repo)[0] == "main"
+    assert get_head(repo).branch == "main"
     assert not (repo / ".pygit" / "HEAD.lock").exists()
 
 
@@ -555,7 +570,7 @@ def test_checkout_new_branch_moves_head_last(two_branches: Path, monkeypatch: py
 def _branch(repo: Path, name: str, files: dict) -> None:
     """Create branch `name` from HEAD whose tree is exactly `files`, then switch back.
     files: path -> text, or path -> ("link", target) for a symlink."""
-    back = get_head(repo)[0]
+    back = get_head(repo).branch
     checkout(repo, name, create_branch_flag=True)
     for path in Index.read_from(repo).all_paths():
         remove_worktree_path(repo, path)
@@ -599,7 +614,7 @@ def test_checkout_refuses_when_feat_changes_a_file_with_a_staged_edit(repo: Path
         checkout(repo, "feat")
     assert exc.value.dirty == ["f.txt"]
     assert (repo / "f.txt").read_text(encoding="utf-8") == "mine\n"
-    assert get_head(repo)[0] == "main"
+    assert get_head(repo).branch == "main"
 
 
 def test_checkout_lists_the_files_it_refuses_for_in_the_order_of_their_bytes(repo: Path):
@@ -745,7 +760,7 @@ def test_switch_refuses_to_replace_an_untracked_symlink_over_a_tracked_dir(repo:
     (repo / "d" / "x").write_bytes(b"2\n")
     assert main(["add", "d"]) == 0 and main([*commit, "feat"]) == 0
     assert main(["checkout", "main"]) == 0
-    _, main_sha = get_head(repo)
+    main_sha = get_head(repo).commit
     (repo / "d" / "x").unlink()
     (repo / "d").rmdir()
     os.symlink("nowhere", repo / "d")

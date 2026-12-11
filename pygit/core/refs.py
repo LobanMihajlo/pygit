@@ -6,7 +6,7 @@ Handles HEAD resolution, name lookup and atomic ref updates via LockFile.
 import os
 from pathlib import Path
 import re
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, NamedTuple, Optional, Tuple, Union
 
 from pygit import names
 from pygit.errors import PygitError, unable_to_remove, warn
@@ -140,9 +140,32 @@ def delete_ref(repo_root: Path, refname: str, may_delete: Callable[[str], None])
     return sha
 
 
-def read_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
-    """HEAD as (symbolic ref name, None) or (None, detached SHA); RefError if HEAD is
-    missing or holds anything else (find_repo_root then sees no repository)."""
+class OnBranch(NamedTuple):
+    """HEAD names a branch. commit is None while the branch has no commit (unborn)."""
+    branch: str
+    commit: Optional[str]
+
+
+class Detached(NamedTuple):
+    """HEAD holds a commit itself, not a branch."""
+    commit: str
+
+    @property
+    def branch(self) -> None:
+        """A detached HEAD names no branch: head.branch is None exactly when detached."""
+        return None
+
+
+# What HEAD is. A branch with no commit is OnBranch(name, None); a detached HEAD always
+# holds a commit, so "no branch and no commit" cannot be written. On either, head.branch
+# is None only when detached and head.commit only when the branch has no commit. Both
+# are tuples, so a test can compare with ("main", sha) or (sha,).
+Head = Union[OnBranch, Detached]
+
+
+def read_head(repo_root: Path) -> Union[str, Detached]:
+    """HEAD as its symbolic ref name ("refs/heads/main"), or Detached; RefError if HEAD
+    is missing or holds anything else (find_repo_root then sees no repository)."""
     head_file = repo_root / ".pygit" / "HEAD"
     raw = _read_file(head_file)
     if raw is None:
@@ -151,25 +174,23 @@ def read_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
         refname = names.from_bytes(raw[4:]).strip()
         if not refname.startswith("refs/") or not is_valid_refname(refname):
             raise RefError("HEAD is corrupt: not a valid symbolic ref")
-        return refname, None
+        return refname
     sha = _sha_in(raw)
     if sha is None:
         raise RefError("HEAD is corrupt: neither a symbolic ref nor a SHA")
-    return None, sha
+    return Detached(sha)
 
 
-def get_head(repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
+def get_head(repo_root: Path) -> Head:
     """
-    Inspect .pygit/HEAD and resolve current branch and parent commit.
-    Returns:
-      (branch_name, commit_sha) for a symbolic ref (commit_sha is None if unborn branch).
-      (None, commit_sha) for a detached HEAD pointing directly to a commit SHA.
-    A current branch whose ref is broken raises BrokenRefError (it is not "unborn").
+    HEAD with the commit it names: OnBranch(branch, commit, None while the branch has
+    no commit) or Detached(commit). A current branch whose ref is broken raises
+    BrokenRefError (it is not "unborn").
     """
-    refname, detached_sha = read_head(repo_root)
-    if refname is None:
-        return None, detached_sha
-    return refname.removeprefix("refs/heads/"), read_ref(repo_root, refname)
+    head = read_head(repo_root)
+    if isinstance(head, Detached):
+        return head
+    return OnBranch(head.removeprefix("refs/heads/"), read_ref(repo_root, head))
 
 
 def head_branch(repo_root: Path) -> Optional[str]:
@@ -177,8 +198,8 @@ def head_branch(repo_root: Path) -> Optional[str]:
     The branch HEAD points at, or None when HEAD is detached. Its ref is not read: the
     branch may have no commits yet, and a broken ref does not change which branch it is.
     """
-    refname, _ = read_head(repo_root)
-    return None if refname is None else refname.removeprefix("refs/heads/")
+    head = read_head(repo_root)
+    return None if isinstance(head, Detached) else head.removeprefix("refs/heads/")
 
 
 class HeadLockedError(RefError):
@@ -214,7 +235,7 @@ class HeadLock:
 
     Usage:
         with HeadLock(repo_root) as head:
-            branch, sha = head.read()
+            current = head.read()    # OnBranch or Detached
             ...                      # index, worktree, refs: under their own locks
             head.point_to_branch(name)   # or head.detach(sha): the last write
     Leaving the block without a final write (a refusal, an error) removes the lock and
@@ -235,7 +256,7 @@ class HeadLock:
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self._lock.__exit__(exc_type, exc_val, exc_tb)
 
-    def read(self) -> Tuple[Optional[str], Optional[str]]:
+    def read(self) -> Head:
         """get_head, read while the lock is held."""
         return get_head(self.repo_root)
 
@@ -249,8 +270,8 @@ class HeadLock:
         HEAD.lock (a ref file edited by hand) is detected instead of overwritten. A
         broken ref is never overwritten.
         """
-        refname, _ = read_head(self.repo_root)
-        if refname is None:
+        refname = read_head(self.repo_root)
+        if isinstance(refname, Detached):
             _expect(self._lock.read_existing(), "HEAD", expected_old_sha)
             self.detach(new_commit_sha)
             return
@@ -361,8 +382,7 @@ class UnsupportedRevisionError(RefError):
 def _lookup(repo_root: Path, ref_name: str) -> Optional[str]:
     """resolve_ref without the revision-syntax check: None if nothing matches."""
     if ref_name == "HEAD":
-        _, sha = get_head(repo_root)
-        return sha
+        return get_head(repo_root).commit
     if _SHA_TEXT.fullmatch(ref_name):
         return ref_name.lower()
     found = _find_ref(repo_root, ref_name)

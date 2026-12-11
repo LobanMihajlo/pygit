@@ -401,7 +401,7 @@ def _commit(repo: Path, message: str) -> str:
             date=None,
         )
     )
-    _, commit_sha = get_head(repo)
+    commit_sha = get_head(repo).commit
     assert commit_sha is not None
     return commit_sha
 

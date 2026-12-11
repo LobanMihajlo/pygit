@@ -28,7 +28,7 @@ def _one_commit(repo: Path) -> str:
     (repo / "dir" / "a.txt").write_text("a\n")
     assert main(["add", "."]) == 0
     assert main(["commit", "-m", "c1", "--author", "T <t@example.com>", "--date", "1700000000 +0000"]) == 0
-    _, sha = get_head(repo)
+    sha = get_head(repo).commit
     return sha
 
 
@@ -253,7 +253,7 @@ def test_gc_keeps_old_objects_a_recent_object_refers_to(repo: Path, capsys):
     garbage. The old commit, its tree and blob stay; only unrelated old garbage goes.
     """
     unrelated = _replaced_blob(repo)
-    old_commit = get_head(repo)[1]
+    old_commit = get_head(repo).commit
     old_tree = parse_commit(read_object(repo, old_commit)[1]).tree_sha
     _age_all_objects(repo, MONTH)
     _recent_commit(repo, old_tree, old_commit)

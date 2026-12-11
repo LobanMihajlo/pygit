@@ -33,7 +33,7 @@ def gc_roots(repo_root: Path) -> List[str]:
     to, and deleting objects without knowing that could lose its history.
     """
     roots = set(list_refs(repo_root).values())
-    _, head_sha = get_head(repo_root)  # None on an unborn branch
+    head_sha = get_head(repo_root).commit  # None on an unborn branch
     if head_sha is not None:
         roots.add(head_sha)
     return sorted(roots)

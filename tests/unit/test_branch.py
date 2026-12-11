@@ -130,7 +130,7 @@ def test_create_branch_overwrite_with_force(repo_with_commit: tuple[Path, str]):
             date="1700000001 +0000",
         )
     )
-    _, second_sha = get_head(repo)
+    second_sha = get_head(repo).commit
 
     # Branch initially at parent
     create_branch(repo, "my-branch", start_point=parent_sha)
@@ -147,7 +147,7 @@ def test_create_branch_force_refuses_the_current_branch(repo_with_commit: tuple[
     (repo / "file2.txt").write_text("v2\n")
     assert main(["add", "file2.txt"]) == 0
     assert main(["commit", "-m", "second", "--author", "A <a@example.com>", "--date", "1700000001 +0000"]) == 0
-    _, second_sha = get_head(repo)
+    second_sha = get_head(repo).commit
 
     with pytest.raises(BranchCreationError) as exc_info:
         create_branch(repo, "main", start_point=first_sha, force=True)
@@ -305,7 +305,7 @@ INVALID_NAMES = ["../../HEAD", "../../index", "foo..bar", "/leading-slash", "tra
 
 
 def _detached(repo: Path) -> None:
-    (repo / ".pygit" / "HEAD").write_text(get_head(repo)[1] + "\n")
+    (repo / ".pygit" / "HEAD").write_text(get_head(repo).commit + "\n")
 
 
 @pytest.mark.parametrize("head", ["on_a_branch", "detached"])
@@ -402,13 +402,13 @@ def _history_with_a_branch_at_the_first_commit(repo: Path) -> tuple[str, str]:
     (repo / "f.txt").write_text("1\n")
     assert main(["add", "f.txt"]) == 0
     assert main(["commit", "-m", "c1", *author, "--date", "1700000000 +0000"]) == 0
-    c1 = get_head(repo)[1]
+    c1 = get_head(repo).commit
     assert main(["branch", "b"]) == 0
     (repo / "f.txt").write_text("2\n")
     assert main(["add", "f.txt"]) == 0
     assert main(["commit", "-m", "c2", *author, "--date", "1700000100 +0000"]) == 0
     assert main(["branch", "at_head"]) == 0
-    return c1, get_head(repo)[1]
+    return c1, get_head(repo).commit
 
 
 @pytest.mark.parametrize("name", ["b", "at_head"], ids=["tip_is_the_missing_commit", "tip_is_HEAD_s_commit"])

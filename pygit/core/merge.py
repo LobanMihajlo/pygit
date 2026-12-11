@@ -456,25 +456,37 @@ def _apply_tree_merge(
             index.add(IndexEntry.for_conflict(path, sha, mode, stage=stage))
 
 
-class MergeStatus(StrEnum):
-    """How a merge ended."""
-    ALREADY_UP_TO_DATE = "already up to date"  # the target is already in HEAD's history
-    FAST_FORWARD = "fast-forward"  # HEAD moved to the target, no merge commit
-    CLEAN = "clean"  # a merge commit was created
-    CONFLICT = "conflict"  # conflicts recorded; MERGE_HEAD left for commit or --abort
+# How a merge ended: one class per outcome, each with the fields that outcome has.
+
+@dataclass(frozen=True)
+class AlreadyUpToDate:
+    """The target is already in HEAD's history: nothing changed."""
 
 
 @dataclass(frozen=True)
-class MergeResult:
-    """High-level result of a branch or commit merge operation."""
-    status: MergeStatus
-    head_sha: str
-    target_sha: str
-    merge_base: Optional[str] = None  # None when merged into a branch with no commit
-    merge_commit_sha: Optional[str] = None
-    old_head_sha: Optional[str] = None  # None when merged into a branch with no commit
-    conflicts: List[str] = field(default_factory=list)
-    messages: List[str] = field(default_factory=list)
+class FastForward:
+    """HEAD's branch (or HEAD) moved to the target; no merge commit. old_head_sha is
+    None when the branch had no commit before (a fast-forward from nothing)."""
+    old_head_sha: Optional[str]
+    new_head_sha: str
+
+
+@dataclass(frozen=True)
+class Merged:
+    """A merge commit with two parents was made; messages are the line merges' notes."""
+    commit_sha: str
+    messages: List[str]
+
+
+@dataclass(frozen=True)
+class Conflicted:
+    """Conflicts are recorded in the index and worktree; MERGE_HEAD is left for commit
+    or --abort. conflicts are the conflicted paths, in the order of their bytes."""
+    conflicts: List[str]
+    messages: List[str]
+
+
+MergeResult = Union[AlreadyUpToDate, FastForward, Merged, Conflicted]
 
 
 def _reset_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, str]]) -> None:
@@ -527,7 +539,7 @@ def abort_merge(repo_root: Path) -> None:
         if not merge_head_path.exists():
             raise NoMergeToAbortError("There is no merge to abort (MERGE_HEAD missing).")
 
-        _, head_sha = head.read()
+        head_sha = head.read().commit
         if head_sha is None:
             raise NoMergeToAbortError("There is no merge to abort.")
 
@@ -596,7 +608,8 @@ def _merge_holding_head(
         raise UnresolvedMergeError()
 
     # Resolve HEAD and Target
-    current_branch, head_sha = head.read()
+    current = head.read()
+    current_branch, head_sha = current.branch, current.commit
     try:
         target_sha = resolve_commit(repo_root, branch_or_commit)
     except UnsupportedRevisionError:
@@ -616,7 +629,7 @@ def _merge_holding_head(
         update_index(repo_root, lambda index: _fast_forward_worktree(repo_root, index, {}, target_tree,
                                                                      REFUSED_INTO_UNBORN))
         head.move(target_sha, expected_old_sha=None)
-        return MergeResult(status=MergeStatus.FAST_FORWARD, head_sha=target_sha, target_sha=target_sha)
+        return FastForward(old_head_sha=None, new_head_sha=target_sha)
 
     # Build Commit DAG & Compute Merge Base (LCA)
     graph = load_commit_graph(repo_root, [head_sha, target_sha])
@@ -629,12 +642,7 @@ def _merge_holding_head(
 
     # Case 1: Already up to date
     if merge_base == target_sha:
-        return MergeResult(
-            status=MergeStatus.ALREADY_UP_TO_DATE,
-            head_sha=head_sha,
-            target_sha=target_sha,
-            merge_base=merge_base,
-        )
+        return AlreadyUpToDate()
 
     ours_tree_sha = tree_of(head_sha)
     head_tree = flatten_tree(repo_root, ours_tree_sha)
@@ -645,13 +653,7 @@ def _merge_holding_head(
         target_tree = flatten_tree(repo_root, tree_of(target_sha))
         update_index(repo_root, lambda index: _fast_forward_worktree(repo_root, index, head_tree, target_tree))
         head.move(target_sha, expected_old_sha=head_sha)
-        return MergeResult(
-            status=MergeStatus.FAST_FORWARD,
-            head_sha=target_sha,
-            old_head_sha=head_sha,
-            target_sha=target_sha,
-            merge_base=merge_base,
-        )
+        return FastForward(old_head_sha=head_sha, new_head_sha=target_sha)
 
     # Case 3: True 3-way merge: merge in memory, then update worktree + index under the lock
     res = merge_trees(
@@ -677,14 +679,7 @@ def _merge_holding_head(
     if not res.clean:
         # MERGE_HEAD and MERGE_MSG are written: `commit` finishes the merge once the
         # conflicts are resolved, `merge --abort` undoes it.
-        return MergeResult(
-            status=MergeStatus.CONFLICT,
-            head_sha=head_sha,
-            target_sha=target_sha,
-            merge_base=merge_base,
-            conflicts=sorted(res.conflicts, key=names.to_bytes),
-            messages=res.messages,
-        )
+        return Conflicted(conflicts=sorted(res.conflicts, key=names.to_bytes), messages=res.messages)
 
     # Recorded by the same commit as `pygit commit` (DD 2.4): under index.lock it reads
     # the merged index, writes the two-parent commit, moves HEAD, and removes the merge
@@ -694,12 +689,4 @@ def _merge_holding_head(
     commit_sha = commit_holding_head(
         head, message=merge_msg, merge=MergeParent(sha=target_sha, into_branch=current_branch, into_sha=head_sha),
     ).commit_sha
-    return MergeResult(
-        status=MergeStatus.CLEAN,
-        head_sha=commit_sha,
-        old_head_sha=head_sha,
-        target_sha=target_sha,
-        merge_base=merge_base,
-        merge_commit_sha=commit_sha,
-        messages=res.messages,
-    )
+    return Merged(commit_sha=commit_sha, messages=res.messages)

@@ -65,7 +65,7 @@ def test_crash_before_ref_lock_replace_leaves_stale_lock(tmp_path: Path, monkeyp
         )
     )
 
-    _, parent_sha = get_head(repo)
+    parent_sha = get_head(repo).commit
     assert parent_sha is not None
 
     # Stage changes for second commit
@@ -99,7 +99,7 @@ sys.exit(main(["commit", "-m", "Crashed commit", "--author", "Author <author@exa
     assert head_lock.is_file(), "Stale HEAD.lock was not left on disk"
 
     # Invariant 2: Ref is NOT modified (still at parent commit)
-    branch, current_sha = get_head(repo)
+    current_sha = get_head(repo).commit
     assert current_sha == parent_sha, (
         f"HEAD was prematurely updated: expected {parent_sha}, got {current_sha}"
     )
@@ -125,7 +125,7 @@ sys.exit(main(["commit", "-m", "Crashed commit", "--author", "Author <author@exa
         text=True,
     )
     assert success_res.returncode == 0
-    _, new_sha = get_head(repo)
+    new_sha = get_head(repo).commit
     assert new_sha != parent_sha
 
     # Invariant 5: git fsck --strict returns 0
@@ -158,7 +158,7 @@ def test_crash_after_ref_lock_replace_commits_atomically(tmp_path: Path, monkeyp
         )
     )
 
-    _, parent_sha = get_head(repo)
+    parent_sha = get_head(repo).commit
 
     (repo / "data.txt").write_text("second\n")
     AddCommand.run(argparse.Namespace(paths=["."]))
@@ -185,7 +185,7 @@ sys.exit(main(["commit", "-m", "Commit 2", "--author", "Author <author@example.c
     assert not (repo / ".pygit" / "refs" / "heads" / "main.lock").exists()
 
     # Invariant 2: Ref was updated atomically to new commit
-    _, current_sha = get_head(repo)
+    current_sha = get_head(repo).commit
     assert current_sha is not None
     assert current_sha != parent_sha
     assert len(current_sha) == 40
@@ -220,7 +220,7 @@ def test_crash_during_object_write_leaves_orphan_tmp(tmp_path: Path, monkeypatch
         )
     )
 
-    _, parent_sha = get_head(repo)
+    parent_sha = get_head(repo).commit
 
     (repo / "doc.txt").write_text("modified doc\n")
     AddCommand.run(argparse.Namespace(paths=["."]))
@@ -246,7 +246,7 @@ sys.exit(main(["commit", "-m", "Crashing commit", "--author", "Author <author@ex
     assert len(tmp_objs) >= 1, f"Expected orphaned tmp_obj_*, found none: {tmp_objs}"
 
     # Invariant 2: Ref is unchanged
-    _, current_sha = get_head(repo)
+    current_sha = get_head(repo).commit
     assert current_sha == parent_sha
 
     # Invariant 3: git fsck --strict is clean (unlinked tmp files do not corrupt repo)
@@ -366,7 +366,7 @@ worktree.write_file = write_then_die
     assert (repo / "a.txt").read_text() == "a2\n"  # the first file was updated...
     assert (repo / "run.sh").read_text() == "echo run\n"  # ...later ones were not
     assert (repo / ".pygit" / "index").read_bytes() == index_before
-    assert get_head(repo)[0] == "main"
+    assert get_head(repo).branch == "main"
     assert (repo / ".pygit" / "index.lock").exists()
     assert (repo / ".pygit" / "HEAD.lock").exists()
     assert run_git_fsck(repo).returncode == 0
@@ -380,12 +380,12 @@ worktree.write_file = write_then_die
     (repo / ".pygit" / "HEAD.lock").unlink()
     refused = retry()
     assert refused.returncode == 128 and "index.lock" in refused.stderr
-    assert get_head(repo)[0] == "main"
+    assert get_head(repo).branch == "main"
 
     (repo / ".pygit" / "index.lock").unlink()
     assert subprocess.run([sys.executable, "-m", "pygit", "checkout", "--force", "feat"],
                           cwd=repo, capture_output=True).returncode == 0
-    assert get_head(repo)[0] == "feat"
+    assert get_head(repo).branch == "feat"
     assert git_listing.staged(repo) == git_listing.tree(repo, "feat")
     assert git_listing.status(repo) == ""
 
@@ -416,7 +416,7 @@ os.replace = replace_unless_head
 """
     assert _run_pygit_until(repo, patch, ["checkout", "feat"]) == 137
 
-    assert get_head(repo)[0] == "main"
+    assert get_head(repo).branch == "main"
     assert git_listing.staged(repo) == git_listing.tree(repo, "feat")
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
     assert not (repo / ".pygit" / "MERGE_MSG").exists()
@@ -426,7 +426,7 @@ os.replace = replace_unless_head
     (repo / ".pygit" / "HEAD.lock").unlink()
     assert subprocess.run([sys.executable, "-m", "pygit", "checkout", "feat"],
                           cwd=repo, capture_output=True).returncode == 0
-    assert get_head(repo)[0] == "feat"
+    assert get_head(repo).branch == "feat"
     assert git_listing.status(repo) == ""
 
 
@@ -498,7 +498,7 @@ def test_crash_between_the_merge_index_and_the_merge_commit(
     repo.mkdir()
     monkeypatch.chdir(repo)
     merge_template(repo)
-    main_sha = get_head(repo)[1]
+    main_sha = get_head(repo).commit
     feat_sha = (repo / ".pygit" / "refs" / "heads" / "feat").read_text().strip()
     merged_tree = subprocess.run(
         ["git", f"--git-dir={repo / '.pygit'}", "merge-tree", "--write-tree", "main", "feat"],
@@ -555,7 +555,7 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
     repo.mkdir()
     monkeypatch.chdir(repo)
     merge_template(repo)
-    main_sha = get_head(repo)[1]
+    main_sha = get_head(repo).commit
     feat_sha = (repo / ".pygit" / "refs" / "heads" / "feat").read_text().strip()
     die_at = "os._exit(137)"
 
@@ -571,7 +571,7 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
         assert _run_pygit_until(repo, patch, args) == 137
 
     git = ["git", f"--git-dir={repo / '.pygit'}"]
-    head_sha = get_head(repo)[1]
+    head_sha = get_head(repo).commit
     parents = subprocess.run([*git, "rev-parse", "HEAD^@"], capture_output=True, text=True, check=True).stdout
     assert parents.split() == [main_sha, feat_sha]  # the merge commit is in the history
     assert (repo / ".pygit" / "MERGE_HEAD").read_text() == f"{feat_sha}\n"  # ...and the state survived
@@ -583,7 +583,7 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
     refused = _pygit(repo, "merge", "feat")
     assert refused.returncode == 128 and "lock" not in refused.stderr  # refused for MERGE_HEAD
     assert _pygit(repo, "merge", "--abort").returncode == 0
-    assert get_head(repo)[1] == head_sha
+    assert get_head(repo).commit == head_sha
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
     assert not (repo / ".pygit" / "MERGE_MSG").exists()
     assert git_listing.status(repo) == ""
@@ -615,7 +615,7 @@ def test_crash_after_gc_sets_an_object_aside(tmp_path: Path):
     (repo / "a.txt").write_text("on tmp\n")
     assert _pygit(repo, "add", "a.txt").returncode == 0
     assert _pygit(repo, "commit", "-m", "on tmp", *author).returncode == 0
-    tmp_sha = get_head(repo)[1]
+    tmp_sha = get_head(repo).commit
     assert _pygit(repo, "checkout", "main").returncode == 0
     assert _pygit(repo, "branch", "-D", "tmp").returncode == 0
     old = 1_600_000_000
@@ -659,12 +659,12 @@ def test_crash_before_branch_force_renames_the_ref(tmp_path: Path):
     (repo / "f.txt").write_text("1\n")
     assert _pygit(repo, "add", "f.txt").returncode == 0
     assert _pygit(repo, "commit", "-m", "c1", *author, "--date", "1700000000 +0000").returncode == 0
-    c1 = get_head(repo)[1]
+    c1 = get_head(repo).commit
     assert _pygit(repo, "branch", "side").returncode == 0
     (repo / "f.txt").write_text("2\n")
     assert _pygit(repo, "add", "f.txt").returncode == 0
     assert _pygit(repo, "commit", "-m", "c2", *author, "--date", "1700000100 +0000").returncode == 0
-    c2 = get_head(repo)[1]
+    c2 = get_head(repo).commit
     side = repo / ".pygit" / "refs" / "heads" / "side"
     head_lock, side_lock = repo / ".pygit" / "HEAD.lock", side.with_name("side.lock")
 

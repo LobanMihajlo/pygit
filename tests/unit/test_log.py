@@ -38,7 +38,7 @@ def test_log_single_commit_default(repo: Path, capsys: pytest.CaptureFixture):
     assert res == 0
 
     captured = capsys.readouterr()
-    _, head_sha = get_head(repo)
+    head_sha = get_head(repo).commit
 
     assert f"commit {head_sha}" in captured.out
     assert "Author: Alice Smith <alice@example.com>" in captured.out
@@ -52,19 +52,19 @@ def test_log_multiple_commits_linear(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_bytes(b"1\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "first", "--author", "A <a@ex.com>", "--date", "1700000000 +0000"])
-    _, sha1 = get_head(repo)
+    sha1 = get_head(repo).commit
 
     # Commit 2
     (repo / "f.txt").write_bytes(b"2\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "second", "--author", "A <a@ex.com>", "--date", "1700000100 +0000"])
-    _, sha2 = get_head(repo)
+    sha2 = get_head(repo).commit
 
     # Commit 3
     (repo / "f.txt").write_bytes(b"3\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "third", "--author", "A <a@ex.com>", "--date", "1700000200 +0000"])
-    _, sha3 = get_head(repo)
+    sha3 = get_head(repo).commit
 
     res = main(["log"])
     assert res == 0
@@ -122,7 +122,7 @@ def test_log_custom_revision(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_bytes(b"1\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "first", "--author", "A <a@ex.com>"])
-    _, sha1 = get_head(repo)
+    sha1 = get_head(repo).commit
 
     (repo / "f.txt").write_bytes(b"2\n")
     main(["add", "f.txt"])
@@ -144,7 +144,7 @@ def test_log_merge_commit_formatting(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_bytes(b"base\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "base", "--author", "A <a@ex.com>"])
-    _, base_sha = get_head(repo)
+    base_sha = get_head(repo).commit
 
     # Directly forge two child commits and one merge commit
     tree_sha = write_object(repo, "tree", b"")
@@ -172,7 +172,7 @@ def test_log_first_parent_flag(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_bytes(b"base\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "base", "--author", "A <a@ex.com>"])
-    _, base_sha = get_head(repo)
+    base_sha = get_head(repo).commit
 
     tree_sha = write_object(repo, "tree", b"")
     c1 = Commit(tree_sha, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "c1", [base_sha])

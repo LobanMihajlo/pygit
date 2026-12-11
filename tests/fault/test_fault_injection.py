@@ -330,7 +330,7 @@ def _commit_template(template_dir: Path) -> str:
     (template_dir / "nested" / "inner.txt").write_text("modified inner\n")
     (template_dir / "file2.txt").write_text("new file2\n")
     assert main(["add", "."]) == 0
-    return get_head(template_dir)[1]
+    return get_head(template_dir).commit
 
 
 def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
@@ -359,7 +359,7 @@ def test_systematic_commit_fault_injection(tmp_path: Path, monkeypatch: pytest.M
     tracer = traced(trace_dir, lambda: main(COMMIT))
     K = tracer.call_count
     assert_durable_replaces(tracer.calls)
-    new_sha = get_head(trace_dir)[1]
+    new_sha = get_head(trace_dir).commit
     assert new_sha != parent_sha
     ref = str((trace_dir / ".pygit" / "refs" / "heads" / "main").resolve())
     commit_point = next(
@@ -638,7 +638,7 @@ def test_systematic_checkout_fault_injection(
         assert leftover_locks(run_dir) == ([warned] if warned and warned.endswith(".lock") else []), where
         if warned and warned.endswith(".lock"):
             os.unlink(warned)
-        branch, _ = get_head(run_dir)
+        branch = get_head(run_dir).branch
         assert branch in ("main", "feat"), where
         Index.read_from(run_dir)  # must parse
         if branch == "feat":
@@ -648,7 +648,7 @@ def test_systematic_checkout_fault_injection(
 
         # Recovery documented in DD 4.4: checkout --force <branch>
         assert main(["checkout", "--force", "feat"]) == 0, where
-        assert get_head(run_dir)[0] == "feat", where
+        assert get_head(run_dir).branch == "feat", where
         assert git_listing.staged(run_dir) == feat_tree, where
         assert git_listing.status(run_dir) == "", where
         capsys.readouterr()
@@ -679,7 +679,7 @@ def test_systematic_merge_fault_injection(
     template.mkdir()
     monkeypatch.chdir(template)
     merge_template(template)
-    main_sha = get_head(template)[1]
+    main_sha = get_head(template).commit
     feat_sha = (template / ".pygit" / "refs" / "heads" / "feat").read_text().strip()
     main_tree = git_listing.tree(template, "main")
     added_by_feat = {line.split("\t")[1] for line in git_listing.tree(template, "feat")} - {
@@ -717,7 +717,7 @@ def test_systematic_merge_fault_injection(
         fsck = run_git_fsck(run_dir)
         assert fsck.returncode == 0, f"{where}: {fsck.stderr}"
 
-        head_sha = get_head(run_dir)[1]
+        head_sha = get_head(run_dir).commit
         merging = (run_dir / ".pygit" / "MERGE_HEAD").exists()
         if not merging and head_sha != main_sha:
             seen.add("done")
@@ -748,7 +748,7 @@ def test_systematic_merge_fault_injection(
             assert main(["merge", "--abort"]) == 0, where
         seen.add(state)
 
-        assert get_head(run_dir)[1] == head_sha, f"{where} ({state}): recovery moved HEAD"
+        assert get_head(run_dir).commit == head_sha, f"{where} ({state}): recovery moved HEAD"
         assert git_listing.staged(run_dir) == git_listing.tree(run_dir, "HEAD"), f"{where} ({state})"
         leftovers = {f"?? {p}" for p in added_by_feat} if state == "worktree" else set()
         assert set(git_listing.status(run_dir).splitlines()) <= leftovers, f"{where} ({state})"
@@ -783,7 +783,7 @@ def test_systematic_merge_abort_fault_injection(
     assert main(["add", "b.txt"]) == 0
     assert main(["commit", "-m", "main2", "--author", "A <a@example.com>", "--date", "1700000300 +0000"]) == 0
     assert main(["merge", "feat"]) == 1
-    head_sha = get_head(template)[1]
+    head_sha = get_head(template).commit
     head_tree = git_listing.tree(template, "HEAD")
 
     trace_dir = tmp_path / "trace"
@@ -911,11 +911,11 @@ def _branch_template(base: Path) -> Dict[str, str]:
     assert main(["init"]) == 0
     (base / "f.txt").write_text("1\n")
     assert main(["add", "f.txt"]) == 0 and main(["commit", "-m", "c1", *author, "--date", "1700000000 +0000"]) == 0
-    c1 = get_head(base)[1]
+    c1 = get_head(base).commit
     assert main(["branch", "merged"]) == 0 and main(["branch", "side"]) == 0
     (base / "f.txt").write_text("2\n")
     assert main(["add", "f.txt"]) == 0 and main(["commit", "-m", "c2", *author, "--date", "1700000100 +0000"]) == 0
-    return {"c1": c1, "c2": get_head(base)[1]}
+    return {"c1": c1, "c2": get_head(base).commit}
 
 
 BRANCH_CHANGES = [

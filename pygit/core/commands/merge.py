@@ -9,7 +9,10 @@ from typing import Optional, Union
 
 from pygit.core.commands.base import BaseCommand, CommandLineError
 from pygit.core.merge import (
-    MergeStatus,
+    AlreadyUpToDate,
+    Conflicted,
+    FastForward,
+    Merged,
     abort_merge,
     merge,
 )
@@ -75,21 +78,21 @@ class MergeCommand(BaseCommand):
             abort_merge(repo_root)
             return 0
 
-        result = merge(repo_root, options.target, message=options.message)
-        for msg in result.messages:
-            print(msg)
-
-        if result.status == MergeStatus.ALREADY_UP_TO_DATE:
-            print("Already up to date.")
-            return 0
-        elif result.status == MergeStatus.FAST_FORWARD:
-            if result.old_head_sha is not None:  # else the branch had no commit to update from
-                print(f"Updating {result.old_head_sha[:7]}..{result.head_sha[:7]}")
-            print("Fast-forward")
-            return 0
-        elif result.status == MergeStatus.CLEAN:
-            print("Merge made by the '3way' strategy.")
-            return 0
-        elif result.status == MergeStatus.CONFLICT:
-            return 1
-        return 0
+        match merge(repo_root, options.target, message=options.message):
+            case AlreadyUpToDate():
+                print("Already up to date.")
+                return 0
+            case FastForward(old_head_sha=old, new_head_sha=new):
+                if old is not None:  # else the branch had no commit to update from
+                    print(f"Updating {old[:7]}..{new[:7]}")
+                print("Fast-forward")
+                return 0
+            case Merged(messages=messages):
+                for message in messages:
+                    print(message)
+                print("Merge made by the '3way' strategy.")
+                return 0
+            case Conflicted(messages=messages):
+                for message in messages:  # the CONFLICT lines: the conflicted paths
+                    print(message)
+                return 1

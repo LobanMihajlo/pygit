@@ -28,7 +28,7 @@ def _commit_pygit(repo: Path, message: str) -> str:
     if files:
         AddCommand.run(argparse.Namespace(paths=files))
     CommitCommand.run(CommitOptions(message=message, author=None, date=None))
-    _, sha = get_head(repo)
+    sha = get_head(repo).commit
     assert sha is not None
     return sha
 
@@ -89,7 +89,7 @@ def test_compat_checkout_force_parity(compat_repo: Path):
 
     # Force checkout with PyGit
     res = checkout(compat_repo, "feat", force=True)
-    assert res.branch_name == "feat"
+    assert res.head.branch == "feat"
     assert (compat_repo / "f.txt").read_text(encoding="utf-8") == "v2"
 
     # Native git confirms clean status

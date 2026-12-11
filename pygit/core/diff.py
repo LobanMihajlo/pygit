@@ -247,7 +247,7 @@ def diff_staged(
     index = Index.read_from(repo_root)
     if tree_sha is None:
         try:
-            head_sha = get_head(repo_root)[1]
+            head_sha = get_head(repo_root).commit
         except BrokenRefError:  # git diffs against the empty tree, as for an unborn HEAD
             head_sha = None
         tree_sha = _tree_of(repo_root, head_sha) if head_sha else None

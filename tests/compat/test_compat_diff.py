@@ -36,7 +36,7 @@ def _commit(repo: Path, message: str) -> str:
         )
     )
     from pygit.core.refs import get_head
-    _, commit_sha = get_head(repo)
+    commit_sha = get_head(repo).commit
     assert commit_sha is not None
     return commit_sha
 

@@ -91,7 +91,7 @@ class LogCommand(BaseCommand):
             return 128
         if not start_sha:
             if options.revision == "HEAD":
-                branch_name, _ = get_head(repo_root)
+                branch_name = get_head(repo_root).branch
                 sys.stderr.write(
                     f"fatal: your current branch '{branch_name}' does not have any commits yet\n"
                 )

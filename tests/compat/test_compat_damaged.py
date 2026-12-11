@@ -72,7 +72,7 @@ def history(repo: Path) -> Path:
 
 
 def _head_commit(repo: Path) -> str:
-    return get_head(repo)[1]
+    return get_head(repo).commit
 
 
 def _root_tree(repo: Path) -> str:

@@ -9,6 +9,7 @@ from pygit.cli import main
 from pygit.core.refs import (
     BrokenRefError,
     ConcurrencyError,
+    Detached,
     HeadLock,
     RefError,
     clear_merge_state,
@@ -26,7 +27,8 @@ def _move_head(repo: Path, sha: str, expected_old_sha):
 
 
 def test_get_head_unborn_branch(repo: Path):
-    branch_name, commit_sha = get_head(repo)
+    head = get_head(repo)
+    branch_name, commit_sha = head.branch, head.commit
     assert branch_name == "main"
     assert commit_sha is None
 
@@ -36,7 +38,9 @@ def test_get_head_existing_branch(repo: Path, make_commit):
     commit_sha = make_commit(repo, "existing branch")
     target_ref.write_text(f"{commit_sha}\n")
 
-    branch_name, actual_commit_sha = get_head(repo)
+    head = get_head(repo)
+
+    branch_name, actual_commit_sha = head.branch, head.commit
     assert branch_name == "main"
     assert actual_commit_sha == commit_sha
 
@@ -46,9 +50,9 @@ def test_get_head_detached(repo: Path, make_commit):
     commit_sha = make_commit(repo, "detached head")
     head_file.write_text(f"{commit_sha}\n")
 
-    branch_name, actual_commit_sha = get_head(repo)
-    assert branch_name is None
-    assert actual_commit_sha == commit_sha
+    head = get_head(repo)
+
+    assert (type(head), head.branch, head.commit) == (Detached, None, commit_sha)
 
 
 def test_move_head_initial_commit(repo: Path, make_commit):
@@ -122,7 +126,7 @@ def test_commit_fails_if_ref_moves_between_check_and_lock(
             if self.target.name != "main":  # HEAD.lock, taken first: not the branch's lock yet
                 return super().__enter__()
             monkeypatch.setattr(refs_module, "LockFile", LockFile)  # interleave only once
-            other = make_commit(repo, "B", parents=[get_head(repo)[1]])
+            other = make_commit(repo, "B", parents=[get_head(repo).commit])
             (repo / ".pygit" / "refs" / "heads" / "main").write_text(f"{other}\n")
             other_commit.append(other)
             return super().__enter__()
@@ -132,7 +136,7 @@ def test_commit_fails_if_ref_moves_between_check_and_lock(
     ret = main(["commit", "-m", "A", "--author", "A <a@example.com>", "--date", "1700000200 +0000"])
 
     assert ret == 128  # git dies: "cannot lock ref 'HEAD': is at <other> but expected <old>"
-    assert get_head(repo)[1] == other_commit[0]
+    assert get_head(repo).commit == other_commit[0]
 
 
 def test_commit_detached_head_fails_when_head_locked(repo: Path, make_commit):
@@ -468,7 +472,7 @@ def test_a_branch_named_like_a_short_sha_is_the_branch(two_branches: Path):
     short = _feat_short(two_branches)
     assert main(["branch", short, "main"]) == 0
     assert main(["checkout", short]) == 0
-    assert get_head(two_branches)[0] == short
+    assert get_head(two_branches).branch == short
 
 
 def test_at_alone_is_refused_even_where_a_branch_at_exists(two_branches: Path, capsys):
@@ -477,4 +481,4 @@ def test_at_alone_is_refused_even_where_a_branch_at_exists(two_branches: Path, c
     capsys.readouterr()
     assert main(["checkout", "@"]) == 128
     assert capsys.readouterr().err == _unsupported("@")
-    assert get_head(two_branches)[0] == "main"
+    assert get_head(two_branches).branch == "main"

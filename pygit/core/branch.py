@@ -93,7 +93,7 @@ def list_branches(repo_root: Path) -> List[Tuple[str, bool]]:
     if not heads_dir.is_dir():
         return []
 
-    current_branch, _ = get_head(repo_root)
+    current_branch = get_head(repo_root).branch
 
     branches: List[Tuple[str, bool]] = []
     # Walk heads_dir recursively to discover hierarchical branches (e.g., feature/ui)
@@ -177,7 +177,8 @@ def delete_branch(
 def _delete_branch_holding_head(
     repo_root: Path, head: HeadLock, branch_name: str, force: bool, not_found: RefError
 ) -> str:
-    current_branch, head_sha = head.read()
+    current = head.read()
+    current_branch, head_sha = current.branch, current.commit
     if current_branch == branch_name:
         raise RefError(f"cannot delete branch '{branch_name}' used by worktree at '{repo_root}'", exit_code=1)
 

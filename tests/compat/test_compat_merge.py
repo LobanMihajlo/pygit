@@ -363,7 +363,7 @@ def test_checkout_refuses_while_index_is_unmerged(content_conflict: Path, capsys
     assert capsys.readouterr().err == (
         "error: you need to resolve your current index first\nc.txt: needs merge\n"
     )
-    assert get_head(content_conflict)[0] == "main"
+    assert get_head(content_conflict).branch == "main"
     assert Index.read_from(content_conflict).unmerged_paths() == ["c.txt"]
     assert "<<<<<<<" in (content_conflict / "c.txt").read_text()
     assert (content_conflict / ".pygit" / "MERGE_HEAD").is_file()
