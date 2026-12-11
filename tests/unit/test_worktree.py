@@ -186,8 +186,9 @@ def test_materialize_does_not_modify_a_hard_linked_copy(tmp_path: Path):
 
 @pytest.mark.parametrize("bad_mode", [0o040000, 0o160000, 0o100664])
 def test_materialize_rejects_modes_that_are_not_blob_modes(tmp_path: Path, bad_mode: int):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as exc_info:
         materialize_entry(tmp_path, "p", bad_mode, b"x")
+    assert str(exc_info.value) == f"Cannot materialize 'p': unsupported mode {bad_mode:o}"
     assert not (tmp_path / "p").exists()
 
 

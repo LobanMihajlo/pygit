@@ -344,8 +344,9 @@ def test_clear_merge_state_raises_when_merge_head_cannot_be_removed(repo: Path):
     """A MERGE_HEAD that silently survives would make the next commit a merge commit."""
     (repo / ".pygit" / "MERGE_HEAD").mkdir()  # unlink() of a directory fails
 
-    with pytest.raises(OSError):
+    with pytest.raises(IsADirectoryError) as exc_info:
         clear_merge_state(repo)
+    assert exc_info.value.filename == str((repo / ".pygit" / "MERGE_HEAD").resolve())
     (repo / ".pygit" / "MERGE_HEAD").rmdir()  # leave a valid repo for the fsck fixture
 
 

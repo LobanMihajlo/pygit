@@ -424,10 +424,12 @@ def test_atomic_replace_failure_rolls_back_lock(tmp_path: Path):
         error_to_raise=OSError(errno.EIO, "Filesystem pointer swap failed"),
     ):
         lock = LockFile(target)
-        with pytest.raises(OSError):
+        with pytest.raises(OSError) as exc_info:
             with lock:
                 lock.write(b"new_sha_0987654321\n")
                 lock.commit()
+
+    assert str(exc_info.value) == "[Errno 5] Filesystem pointer swap failed"  # the injected error, not another
 
     assert not lock.lock_path.exists(), "Lockfile remained after replace failure"
     assert target.read_text() == "old_sha_1234567890\n"
@@ -482,8 +484,10 @@ def test_read_fault_injection_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         error_to_raise=OSError(errno.EIO, "Read error on ref file"),
         track_reads=True,
     ):
-        with pytest.raises(RefError):
+        with pytest.raises(RefError) as exc_info:
             get_head(repo)
+
+    assert str(exc_info.value) == f"cannot read {repo / '.pygit' / 'refs' / 'heads' / 'main'}: [Errno 5] Read error on ref file"
 
     # Ensure git fsck is clean
     fsck = run_git_fsck(repo)

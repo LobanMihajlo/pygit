@@ -520,12 +520,14 @@ def test_command_started_during_checkout_is_refused_and_all_end_on_one_branch(
     assert set(git_listing.status(repo).splitlines()) == {"?? .pygit/", "?? new.txt"}
     assert git_listing.tree(repo, "main") == main_tree  # main did not move either
     assert second_rc == [128]
-    assert f"lock exists: {(repo / '.pygit' / 'HEAD.lock').resolve()}" in capsys.readouterr().err
+    assert capsys.readouterr().err == (
+        f"fatal: lock exists: {(repo / '.pygit' / 'HEAD.lock').resolve()}; if pygit is not running, "
+        "delete the lock file.\n")
 
 
 @pytest.mark.parametrize("args", [pytest.param(["-b", "new"], id="at_HEAD"),
                                   pytest.param(["-b", "new", "feat"], id="from_a_start_point")])
-def test_checkout_new_branch_moves_head_last(two_branches: Path, monkeypatch: pytest.MonkeyPatch, args):
+def test_checkout_new_branch_moves_head_last(two_branches: Path, monkeypatch: pytest.MonkeyPatch, capsys, args):
     """
     Pointing HEAD at the new branch is checkout's last write: when the branch's ref
     cannot be written, HEAD still names main, and HEAD.lock is gone with the refusal.
@@ -535,8 +537,11 @@ def test_checkout_new_branch_moves_head_last(two_branches: Path, monkeypatch: py
     def ref_write_fails(*args, **kwargs):
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(checkout_module, "create_branch", ref_write_fails)
+    capsys.readouterr()
 
     assert main(["checkout", *args]) == 128
+
+    assert capsys.readouterr().err == "fatal: [Errno 28] No space left on device\n"
 
     assert get_head(repo)[0] == "main"
     assert not (repo / ".pygit" / "HEAD.lock").exists()
@@ -726,7 +731,7 @@ def test_checkout_reports_what_it_did(repo: Path, capsys: pytest.CaptureFixture,
 
 
 @pytest.mark.parametrize("command", [["checkout", "feat"], ["merge", "feat"]], ids=["checkout", "fast_forward"])
-def test_switch_refuses_to_replace_an_untracked_symlink_over_a_tracked_dir(repo: Path, command: list[str]):
+def test_switch_refuses_to_replace_an_untracked_symlink_over_a_tracked_dir(repo: Path, capsys, command: list[str]):
     """
     d/x is tracked, but d was replaced by a dangling symlink; the target changes d/x.
     Writing it means deleting the link, which is untracked data, so pygit refuses.
@@ -744,15 +749,21 @@ def test_switch_refuses_to_replace_an_untracked_symlink_over_a_tracked_dir(repo:
     (repo / "d" / "x").unlink()
     (repo / "d").rmdir()
     os.symlink("nowhere", repo / "d")
+    capsys.readouterr()
 
     assert main(command) == 1
+
+    operation, action = ("checkout", "switch branches") if command[0] == "checkout" else ("merge", "merge")
+    assert capsys.readouterr().err == (
+        f"error: The following untracked working tree files would be overwritten by {operation}:\n"
+        f"\td\nPlease move or remove them before you {action}.\nAborting\n")
 
     assert os.readlink(repo / "d") == "nowhere"
     assert get_head(repo) == ("main", main_sha)
 
 
 @pytest.mark.parametrize("existing, new", [("a", "a/b"), ("a/b", "a")], ids=["a_exists", "a_b_exists"])
-def test_checkout_new_branch_blocked_by_a_ref_changes_nothing(repo_with_commit, existing: str, new: str):
+def test_checkout_new_branch_blocked_by_a_ref_changes_nothing(repo_with_commit, capsys, existing: str, new: str):
     """
     refs/heads/<new> cannot be created: a refusal before any write, so worktree, index,
     HEAD and merge state are as they were. (git switches the worktree and index first
@@ -765,8 +776,13 @@ def test_checkout_new_branch_blocked_by_a_ref_changes_nothing(repo_with_commit, 
     assert main(["branch", existing]) == 0
     write_merge_state(repo, first, "merge in progress\n")
     head, index_bytes = get_head(repo), (repo / ".pygit" / "index").read_bytes()
+    capsys.readouterr()
 
     assert main(["checkout", "-b", new, first]) == 128
+
+    assert capsys.readouterr().err == (
+        f"fatal: cannot lock ref 'refs/heads/{new}': 'refs/heads/{existing}' exists; "
+        f"cannot create 'refs/heads/{new}'\n")
 
     assert (repo / "file1.txt").read_text(encoding="utf-8") == "second version\n"
     assert (repo / ".pygit" / "index").read_bytes() == index_bytes
@@ -775,7 +791,7 @@ def test_checkout_new_branch_blocked_by_a_ref_changes_nothing(repo_with_commit, 
 
 
 def test_checkout_force_refuses_a_corrupt_index_and_recovers_once_it_is_deleted(
-    repo_with_commit: tuple[Path, str], git_listing
+    repo_with_commit: tuple[Path, str], git_listing, capsys
 ):
     """
     An unreadable index is refused even with --force: pygit never guesses what it held
@@ -786,8 +802,11 @@ def test_checkout_force_refuses_a_corrupt_index_and_recovers_once_it_is_deleted(
     (repo / "file1.txt").write_text("local edit\n", encoding="utf-8")
     index = repo / ".pygit" / "index"
     index.write_bytes(b"not an index")
+    capsys.readouterr()
 
     assert main(["checkout", "--force", "main"]) == 128
+    assert capsys.readouterr().err == (
+        f"fatal: {index}: Index data truncated: size is 12 bytes, minimum required is 32\n")
     assert index.read_bytes() == b"not an index"
     assert (repo / "file1.txt").read_text(encoding="utf-8") == "local edit\n"
 

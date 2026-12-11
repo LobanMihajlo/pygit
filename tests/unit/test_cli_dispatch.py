@@ -145,16 +145,18 @@ def test_log_max_count_like_git(argv: list, max_count):
     assert LogOptions.from_namespace(build_parser().parse_args(argv)).max_count == max_count
 
 
-@pytest.mark.parametrize("argv", [
-    pytest.param(["branch", "-d"], id="branch"),
-    pytest.param(["checkout", "main", "x"], id="checkout"),
-    pytest.param(["merge"], id="merge"),
+@pytest.mark.parametrize(("argv", "refusal"), [
+    pytest.param(["branch", "-d"], (128, "fatal: branch name required\n"), id="branch"),
+    pytest.param(["checkout", "main", "x"], (1, "error: pygit checkout does not restore paths: 'x'\n"), id="checkout"),
+    pytest.param(["merge"], (128, "fatal: No commit specified to merge.\n"), id="merge"),
 ])
-def test_a_refused_command_line_changes_nothing(repo_with_commit, repo_state, argv: list):
+def test_a_refused_command_line_changes_nothing(repo_with_commit, repo_state, capsys, argv: list, refusal):
     """The refusal comes from the command line alone, before anything is read or written."""
     repo, _ = repo_with_commit
     before = repo_state(repo)
-    assert main(argv) != 0
+    capsys.readouterr()
+    code = main(argv)
+    assert (code, capsys.readouterr().err) == refusal
     assert repo_state(repo) == before
 
 

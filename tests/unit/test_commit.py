@@ -527,7 +527,21 @@ def _conflicting_branches(repo: Path) -> None:
     assert main(["add", "f.txt"]) == 0 and main(["commit", "-m", "main", *_AUTHOR]) == 0
 
 
-def test_commit_during_a_merge_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch):
+def _sneaked_in_commit(capsys: pytest.CaptureFixture) -> tuple[int, str]:
+    """A commit run inside another command (a test double calls it): its exit code and
+    its stderr, with whatever the outer command printed before cleared."""
+    capsys.readouterr()
+    code = main(["commit", "-m", "sneaked in", *_AUTHOR])
+    return code, capsys.readouterr().err
+
+
+def _refused_for_head_lock(repo: Path) -> tuple[int, str]:
+    """The answer of a command that finds HEAD.lock taken by the command it runs inside."""
+    lock = (repo / ".pygit" / "HEAD.lock").resolve()
+    return 128, f"fatal: lock exists: {lock}; if pygit is not running, delete the lock file.\n"
+
+
+def test_commit_during_a_merge_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
     """
     A commit that starts once merge has written MERGE_HEAD, before the merged index is
     in place: without the lock it would read the old index (HEAD's tree) with the new
@@ -542,12 +556,12 @@ def test_commit_during_a_merge_is_refused(repo: Path, monkeypatch: pytest.Monkey
 
     def write_then_commit(*args, **kwargs):
         real_write_merge_state(*args, **kwargs)
-        commit_codes.append(main(["commit", "-m", "sneaked in", *_AUTHOR]))
+        commit_codes.append(_sneaked_in_commit(capsys))
 
     monkeypatch.setattr(merge_module, "write_merge_state", write_then_commit)
 
     assert main(["merge", "feat"]) == 1  # the merge conflicts
-    assert commit_codes == [128]  # git: "Unable to create '.../index.lock': File exists"
+    assert commit_codes == [_refused_for_head_lock(repo)]
     assert get_head(repo) == ("main", main_sha)
     assert Index.read_from(repo).has_conflicts()
     assert (repo / ".pygit" / "MERGE_HEAD").is_file()
@@ -561,7 +575,7 @@ def _tree_files(repo: Path, rev: str) -> list[str]:
     ).stdout.splitlines()
 
 
-def test_commit_during_merge_abort_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch):
+def test_commit_during_merge_abort_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
     """
     A commit that starts once --abort has reset the index to HEAD, before MERGE_HEAD is
     gone: without the lock it would record a "merge" commit with none of feat's changes,
@@ -576,18 +590,18 @@ def test_commit_during_merge_abort_is_refused(repo: Path, monkeypatch: pytest.Mo
     commit_codes = []
 
     def commit_then_clear(*args, **kwargs):
-        commit_codes.append(main(["commit", "-m", "sneaked in", *_AUTHOR]))
+        commit_codes.append(_sneaked_in_commit(capsys))
         real_clear(*args, **kwargs)
 
     monkeypatch.setattr(merge_module, "clear_merge_state", commit_then_clear)
 
     assert main(["merge", "--abort"]) == 0
-    assert commit_codes == [128]
+    assert commit_codes == [_refused_for_head_lock(repo)]
     assert get_head(repo) == ("main", main_sha)
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
 
 
-def test_commit_during_a_checkout_that_abandons_a_merge_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch):
+def test_commit_during_a_checkout_that_abandons_a_merge_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
     """
     checkout leaves a conflicted merge behind. A commit that starts once the new index is
     in place, before MERGE_HEAD is gone, would record feat's tree as a "merge" commit on
@@ -602,19 +616,19 @@ def test_commit_during_a_checkout_that_abandons_a_merge_is_refused(repo: Path, m
     commit_codes = []
 
     def commit_then_clear(*args, **kwargs):
-        commit_codes.append(main(["commit", "-m", "sneaked in", *_AUTHOR]))
+        commit_codes.append(_sneaked_in_commit(capsys))
         real_clear(*args, **kwargs)
 
     monkeypatch.setattr(checkout_module, "clear_merge_state", commit_then_clear)
 
     assert main(["checkout", "--force", "feat"]) == 0
-    assert commit_codes == [128]
+    assert commit_codes == [_refused_for_head_lock(repo)]
     assert (repo / ".pygit" / "refs" / "heads" / "main").read_text() == f"{main_sha}\n"
     assert get_head(repo)[0] == "feat"
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
 
 
-def test_commit_during_a_clean_merge_commit_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch):
+def test_commit_during_a_clean_merge_commit_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys):
     """
     A clean merge records its commit, then removes MERGE_HEAD. A commit that starts in
     between would find MERGE_HEAD still there and record a second merge of feat on top.
@@ -638,12 +652,12 @@ def test_commit_during_a_clean_merge_commit_is_refused(repo: Path, monkeypatch: 
     def move_then_commit(self, *args, **kwargs):
         real_move(self, *args, **kwargs)
         if not commit_codes:  # once: the sneaked-in commit moves HEAD through here too
-            commit_codes.append(main(["commit", "-m", "sneaked in", *_AUTHOR]))
+            commit_codes.append(_sneaked_in_commit(capsys))
 
     monkeypatch.setattr(HeadLock, "move", move_then_commit)
 
     assert main(["merge", "feat"]) == 0
-    assert commit_codes == [128]
+    assert commit_codes == [_refused_for_head_lock(repo)]
     merge_sha = get_head(repo)[1]
     assert parse_commit(read_object(repo, merge_sha)[1]).parent_shas == [main_sha, feat_sha]
     git_merged_tree = subprocess.run(

@@ -108,23 +108,31 @@ def test_add_deleted_tracked_file_stages_deletion(repo: Path):
     assert "to_delete.txt" not in idx2.entries
 
 
-def test_add_nonexistent_path_fails(repo: Path):
-    res = main(["add", "nonexistent.txt"])
-    assert res != 0
+def test_add_nonexistent_path_fails(repo: Path, repo_state, capsys: pytest.CaptureFixture):
+    """A path that matches nothing is fatal (128, as in git), named in the message, and
+    nothing is staged."""
+    before = repo_state(repo)
+
+    assert main(["add", "nonexistent.txt"]) == 128
+
+    assert capsys.readouterr().err == "fatal: pathspec 'nonexistent.txt' did not match any files\n"
+    assert repo_state(repo) == before
 
 
 @pytest.mark.parametrize(("where", "outside"), [
     pytest.param(".", "../outside.txt", id="from_the_root"),
     pytest.param("sub", "../../outside.txt", id="from_a_subdirectory"),  # relative to the cwd
 ])
-def test_add_outside_repo_fails(repo: Path, monkeypatch: pytest.MonkeyPatch, where: str, outside: str):
-    """Exit 128 (git's code for this), and nothing is staged."""
+def test_add_outside_repo_fails(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+                                where: str, outside: str):
+    """Exit 128 (git's code for this), the message names the path, and nothing is staged."""
     (repo.parent / "outside.txt").write_bytes(b"outside")
     (repo / "sub").mkdir()
     (repo / "sub" / "inside.txt").write_bytes(b"inside")
     monkeypatch.chdir(repo / where)
 
     assert main(["add", outside, str(repo / "sub" / "inside.txt")]) == 128
+    assert capsys.readouterr().err == f"fatal: {outside}: '{outside}' is outside repository at '{repo}'\n"
     assert not (repo / ".pygit" / "index").exists()
 
 
@@ -284,29 +292,39 @@ def _git_repository_with_a_commit(repo: Path) -> None:
                    cwd=repo / "n", check=True)
 
 
+NESTED = "fatal: 'n' is a repository of its own: pygit does not add nested repositories\n"
+
+
 def _pygit_repository(repo: Path) -> None:
     _files(repo, "n/f")
     (repo / "n" / ".pygit").mkdir()
 
 
-@pytest.mark.parametrize(("prepare", "pathspec"), [
-    pytest.param(lambda repo: _files(repo, ".PYGIT/f"), ".PYGIT/f", id="dotpygit_in_capitals"),
-    pytest.param(lambda repo: _files(repo, ".PYGIT/f"), ".", id="dotpygit_in_capitals_through_dot"),
-    pytest.param(lambda repo: _files(repo, "s/.Pygit/f"), "s", id="dotpygit_in_a_subdirectory"),
-    pytest.param(_pygit_repository, ".", id="nested_pygit_repository_through_dot"),
-    pytest.param(_pygit_repository, "n", id="nested_pygit_repository"),
-    pytest.param(_pygit_repository, "n/f", id="file_of_a_nested_pygit_repository"),
-    pytest.param(_git_repository_with_a_commit, ".", id="nested_git_repository_with_a_commit_through_dot"),
-    pytest.param(_git_repository_with_a_commit, "n", id="nested_git_repository_with_a_commit"),
-    pytest.param(_git_repository_with_a_commit, "n/f", id="file_of_a_nested_git_repository"),
+@pytest.mark.parametrize(("prepare", "pathspec", "message"), [
+    pytest.param(lambda repo: _files(repo, ".PYGIT/f"), ".PYGIT/f", "fatal: invalid path '.PYGIT/f'\n",
+                 id="dotpygit_in_capitals"),
+    pytest.param(lambda repo: _files(repo, ".PYGIT/f"), ".", "fatal: invalid path '.PYGIT'\n",
+                 id="dotpygit_in_capitals_through_dot"),
+    pytest.param(lambda repo: _files(repo, "s/.Pygit/f"), "s", "fatal: invalid path 's/.Pygit'\n",
+                 id="dotpygit_in_a_subdirectory"),
+    pytest.param(_pygit_repository, ".", NESTED, id="nested_pygit_repository_through_dot"),
+    pytest.param(_pygit_repository, "n", NESTED, id="nested_pygit_repository"),
+    pytest.param(_pygit_repository, "n/f", NESTED, id="file_of_a_nested_pygit_repository"),
+    pytest.param(_git_repository_with_a_commit, ".", NESTED, id="nested_git_repository_with_a_commit_through_dot"),
+    pytest.param(_git_repository_with_a_commit, "n", NESTED, id="nested_git_repository_with_a_commit"),
+    pytest.param(_git_repository_with_a_commit, "n/f", NESTED, id="file_of_a_nested_git_repository"),
 ])
-def test_add_refuses_a_path_that_never_enters_the_index(repo: Path, prepare, pathspec: str):
-    """Refused with 128, and the index keeps what was staged before."""
+def test_add_refuses_a_path_that_never_enters_the_index(repo: Path, capsys: pytest.CaptureFixture, prepare,
+                                                         pathspec: str, message: str):
+    """Refused with 128, the message names the path and why, and the index keeps what
+    was staged before."""
     _files(repo, "staged", "ok")
     assert main(["add", "staged"]) == 0
     prepare(repo)
+    capsys.readouterr()
 
     assert main(["add", pathspec]) == 128
+    assert capsys.readouterr().err == message
     assert list(Index.read_from(repo).entries) == ["staged"]
 
 

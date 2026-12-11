@@ -41,33 +41,34 @@ def test_validate_branch_name_valid():
         validate_branch_name(name)
 
 
-def test_validate_branch_name_invalid():
-    invalid_names = [
-        "",
-        "HEAD",
-        "/leading-slash",
-        "trailing-slash/",
-        ".leading-dot",
-        "trailing-dot.",
-        "two..dots",
-        "two//slashes",
-        "has space",
-        "has\ttab",
-        "has\nnewline",
-        "has~tilde",
-        "has^caret",
-        "has:colon",
-        "has?question",
-        "has*asterisk",
-        "has[bracket",
-        "has\\backslash",
-        "has@{brace",
-        "feature/.hidden",
-        "feature.lock",
-    ]
-    for name in invalid_names:
-        with pytest.raises(RefError):
-            validate_branch_name(name)
+@pytest.mark.parametrize("name", [
+    "",
+    "HEAD",
+    "/leading-slash",
+    "trailing-slash/",
+    ".leading-dot",
+    "trailing-dot.",
+    "two..dots",
+    "two//slashes",
+    "has space",
+    "has\ttab",
+    "has\nnewline",
+    "has~tilde",
+    "has^caret",
+    "has:colon",
+    "has?question",
+    "has*asterisk",
+    "has[bracket",
+    "has\\backslash",
+    "has@{brace",
+    "feature/.hidden",
+    "feature.lock",
+])
+def test_validate_branch_name_invalid(name: str):
+    """Each invalid name is refused by the one name rule, with the name in the message."""
+    with pytest.raises(BranchCreationError) as exc_info:
+        validate_branch_name(name)
+    assert str(exc_info.value) == f"'{name}' is not a valid branch name"
 
 
 def test_list_branches_unborn_repo(repo: Path):
@@ -281,8 +282,9 @@ def test_create_branch_rejects_missing_object(repo_with_commit: tuple[Path, str]
     A 40-hex start point that is not an object in the repository must be rejected.
     """
     repo, _ = repo_with_commit
-    with pytest.raises(RefError):
+    with pytest.raises(RefError) as exc_info:
         create_branch(repo, "ghost", start_point="0123456789abcdef0123456789abcdef01234567")
+    assert str(exc_info.value) == "not a valid branch point: '0123456789abcdef0123456789abcdef01234567'"
     assert not (repo / ".pygit" / "refs" / "heads" / "ghost").exists()
 
 
