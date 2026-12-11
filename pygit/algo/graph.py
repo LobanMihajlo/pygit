@@ -6,7 +6,9 @@ the object store is core/log.py's job (DD 2.3: algo does no I/O).
 """
 
 from collections import deque
-from typing import Dict, List, Optional, Set
+from typing import List, Mapping, Optional, Sequence, Set
+
+CommitGraph = Mapping[str, Sequence[str]]
 
 
 class GraphError(Exception):
@@ -30,7 +32,16 @@ class MultipleMergeBasesError(GraphError):
         self.candidates: List[str] = candidates or []
 
 
-def get_ancestors(graph: Dict[str, List[str]], start_sha: str) -> Set[str]:
+def _parents(graph: CommitGraph, sha: str) -> Sequence[str]:
+    """
+    The parents of sha. A commit the graph has no key for has none: the graph may hold
+    only part of a history (a caller can build it from some commits only), and an id
+    that is in no history reaches nothing. Every search reads parents through here.
+    """
+    return graph.get(sha, [])
+
+
+def get_ancestors(graph: CommitGraph, start_sha: str) -> Set[str]:
     """
     Compute the reflexive-transitive closure of ancestors reachable from start_sha.
     Uses Breadth-First Search (BFS) in O(V + E) time.
@@ -41,7 +52,7 @@ def get_ancestors(graph: Dict[str, List[str]], start_sha: str) -> Set[str]:
 
     while queue:
         curr = queue.popleft()
-        for parent in graph.get(curr, []):
+        for parent in _parents(graph, curr):
             if parent not in visited:
                 visited.add(parent)
                 queue.append(parent)
@@ -49,7 +60,7 @@ def get_ancestors(graph: Dict[str, List[str]], start_sha: str) -> Set[str]:
     return visited
 
 
-def is_ancestor(graph: Dict[str, List[str]], potential_ancestor: str, descendant: str) -> bool:
+def is_ancestor(graph: CommitGraph, potential_ancestor: str, descendant: str) -> bool:
     """
     Check if potential_ancestor is an ancestor of descendant (reflexive).
     Returns True if potential_ancestor == descendant or reachable via parent links.
@@ -59,7 +70,7 @@ def is_ancestor(graph: Dict[str, List[str]], potential_ancestor: str, descendant
     return potential_ancestor in get_ancestors(graph, descendant)
 
 
-def find_merge_bases(graph: Dict[str, List[str]], sha_a: str, sha_b: str) -> List[str]:
+def find_merge_bases(graph: CommitGraph, sha_a: str, sha_b: str) -> List[str]:
     """
     Find all Lowest Common Ancestors (LCAs / merge-bases) between sha_a and sha_b.
 
@@ -72,7 +83,8 @@ def find_merge_bases(graph: Dict[str, List[str]], sha_a: str, sha_b: str) -> Lis
       5. The remaining candidates are the LCAs, sorted deterministically.
 
     Complexity, with V = commits in the graph and E = parent links: steps 1, 3 and 4
-    are one BFS each, so O(V + E) in total. Step 4 is a single BFS started from the
+    are one BFS each, so O(V + E) in total; each reads the parents of a commit at most
+    once, plus once per candidate to start step 4. Step 4 is a single BFS started from the
     parents of all candidates at once, not one per candidate: there can be many
     candidates (a branch that merged the shared history in again and again reaches
     many shared commits), and one search per candidate would be O(C * (V + E)).
@@ -95,7 +107,7 @@ def find_merge_bases(graph: Dict[str, List[str]], sha_a: str, sha_b: str) -> Lis
             candidates.add(curr)
             # Prune search along this branch: any ancestor of curr cannot be a lowest common ancestor
             continue
-        for parent in graph.get(curr, []):
+        for parent in _parents(graph, curr):
             if parent not in visited:
                 visited.add(parent)
                 queue.append(parent)
@@ -107,18 +119,18 @@ def find_merge_bases(graph: Dict[str, List[str]], sha_a: str, sha_b: str) -> Lis
     # an LCA. The strict ancestors of all candidates are exactly the commits reachable
     # from their parents, so one BFS from all those parents together finds them.
     strict_ancestors: Set[str] = set()
-    queue = deque(parent for cand in candidates for parent in graph.get(cand, []))
+    queue = deque(parent for cand in candidates for parent in _parents(graph, cand))
     while queue:
         curr = queue.popleft()
         if curr not in strict_ancestors:
             strict_ancestors.add(curr)
-            queue.extend(graph.get(curr, []))
+            queue.extend(_parents(graph, curr))
 
     lcas = [c for c in candidates if c not in strict_ancestors]
     return sorted(lcas)
 
 
-def find_merge_base(graph: Dict[str, List[str]], sha_a: str, sha_b: str) -> str:
+def find_merge_base(graph: CommitGraph, sha_a: str, sha_b: str) -> str:
     """
     Find a single unique Lowest Common Ancestor.
 

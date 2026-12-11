@@ -423,6 +423,29 @@ def test_merge_of_a_wide_name_records_the_name_like_git(tmp_path: Path, forked, 
 NAME_ALPHABET = ["a", "b", "ü", "я", "日", "🙂", "\udcff", "/", "@", "-", "."]
 
 
+def _git_long_options(command: str) -> list[str]:
+    """Every long option git knows for the command, hidden ones and --no- forms included,
+    as git lists them for its shell completion."""
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", tmp], check=True)
+        listed = subprocess.run(["git", command, "--git-completion-helper-all"], cwd=tmp, check=True,
+                                capture_output=True, text=True).stdout
+    return [option.rstrip("=") for option in listed.split() if option.startswith("--") and option != "--"]
+
+
+GIT_LONG_OPTIONS = {command: _git_long_options(command) for command in ("branch", "checkout")}
+
+
+def _abbreviates_a_git_option(name: str) -> bool:
+    """git reads a prefix of exactly one of a command's long options as that option
+    (`branch --ab` is `branch --abbrev`); pygit refuses every abbreviation (an
+    intentional divergence, see CLAUDE.md). A prefix of several (`--a`) git refuses
+    too, so only a unique one is left out."""
+    return name.startswith("--") and any(
+        [option.startswith(name) for option in options].count(True) == 1 and name not in options
+        for options in GIT_LONG_OPTIONS.values())
+
+
 @pytest.fixture(scope="module")
 def branch_base(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """main: c1 -> c2 (adds g); branch a at c1, so a name a/... is refused (a ref is in
@@ -460,10 +483,11 @@ def _run_both(pygit_repo: Path, git_repo: Path, args: list[str]) -> None:
 @settings(max_examples=150, deadline=None)
 @given(name=st.lists(st.sampled_from(NAME_ALPHABET), min_size=1, max_size=6).map("".join))
 @example(name="..a..")  # no range: git splits at the first '..', and 'a..' is no revision
+@example(name="--a")  # ambiguous in git (--abbrev, --all, ...): refused by both (129)
 def test_generated_branch_names_go_through_branch_and_checkout_like_git(branch_base: Path, repository_check, name: str):
     """
     `branch <name>` then `checkout <name>`; and, from the start, `checkout -b <name>`.
-    Three names are not compared, each for a stated reason:
+    Some names are not compared, each for a stated reason:
     - one that is the root as a path ('.', 'a/..'): git restores the files of the
       index from it (exit 0); pygit does not restore paths (DD 1.1) and refuses (1);
     - '@' alone, and a name with '...': git reads them as revisions (HEAD, and A...B,
@@ -471,9 +495,12 @@ def test_generated_branch_names_go_through_branch_and_checkout_like_git(branch_b
     - a name A..B whose sides are empty, @ or the branches main and a: a range, which
       pygit refuses as revision syntax (128); git's checkout reads no range and takes
       the name as a path ("did not match", 1);
-    - '--' alone: git's path mode with no path (exit 0); pygit has no path mode.
+    - '--' alone: git's path mode with no path (exit 0); pygit has no path mode;
+    - a prefix of one of git's long options ('--ab' for '--abbrev'): git takes the
+      abbreviation as the option, pygit refuses every abbreviation (129).
     """
     assume(os.path.normpath(name) != "." and name not in ("@", "--") and "..." not in name)
+    assume(not _abbreviates_a_git_option(name))
     assume(not (".." in name and name != ".." and all(side in ("", "@", "a", "main") for side in name.split("..", 1))))
     with tempfile.TemporaryDirectory() as tmp:
         for scenario in ([["branch", name], ["checkout", name]], [["checkout", "-b", name]]):

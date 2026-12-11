@@ -181,6 +181,18 @@ MERGE_FILE_CASES = [
                  b"1\r\nZ\r\n3\r\n4\r\n5\r\n6\r\nY\r\n", id="crlf_second_conflict_after_a_longer_first"),
     pytest.param(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n", b"1\r\nZ\r\n3\r\n4\r\n5\r\n6\r\nX\r\n",
                  b"1\r\nA\nB\nC\nD\nE\nF\n3\r\n4\r\n5\r\n6\r\nY\r\n", id="crlf_second_conflict_after_a_longer_first_on_theirs"),
+    # The line before the second conflict ends in CRLF, the one before it in LF ('5' in
+    # every file): reading any other line than the one just before the conflict gives LF
+    # markers. The first region is a conflict or a change of one side, and three lines
+    # long on one side, one on the other, so a miscounted position lands elsewhere.
+    pytest.param(b"1\r\n2\r\n3\r\n4\r\n5\n6\r\n7\r\n", b"1\r\nA\nB\nC\n3\r\n4\r\n5\n6\r\nX\r\n",
+                 b"1\r\nZ\r\n3\r\n4\r\n5\n6\r\nY\r\n", id="crlf_reads_the_line_just_before_after_a_conflict_ours_longer"),
+    pytest.param(b"1\r\n2\r\n3\r\n4\r\n5\n6\r\n7\r\n", b"1\r\nZ\r\n3\r\n4\r\n5\n6\r\nX\r\n",
+                 b"1\r\nA\nB\nC\n3\r\n4\r\n5\n6\r\nY\r\n", id="crlf_reads_the_line_just_before_after_a_conflict_theirs_longer"),
+    pytest.param(b"1\r\n2\r\n3\r\n4\r\n5\n6\r\n7\r\n", b"1\r\nA\nB\nC\n3\r\n4\r\n5\n6\r\nX\r\n",
+                 b"1\r\n2\r\n3\r\n4\r\n5\n6\r\nY\r\n", id="crlf_reads_the_line_just_before_after_a_change_of_ours"),
+    pytest.param(b"1\r\n2\r\n3\r\n4\r\n5\n6\r\n7\r\n", b"1\r\n2\r\n3\r\n4\r\n5\n6\r\nX\r\n",
+                 b"1\r\nA\nB\nC\n3\r\n4\r\n5\n6\r\nY\r\n", id="crlf_reads_the_line_just_before_after_a_change_of_theirs"),
 ]
 
 
