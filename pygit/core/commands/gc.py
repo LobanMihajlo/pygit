@@ -70,4 +70,6 @@ class GcCommand(BaseCommand):
                 sys.stdout.write("Run 'pygit gc --prune' to remove them.\n")
         if plan.recent:
             sys.stdout.write(f"Kept {len(plan.recent)} unreachable object(s) younger than 2 weeks.\n")
+        if plan.protected:
+            sys.stdout.write(f"Kept {len(plan.protected)} older unreachable object(s) they refer to.\n")
         return 0

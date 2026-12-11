@@ -143,3 +143,46 @@ def test_prune_leaves_exactly_the_objects_git_needs(repo: Path):
     assert main(["gc", "--prune"]) == 0
 
     assert _all_objects(repo) == _git_reachable(repo)
+
+
+def _git_would_prune(repo: Path) -> set[str]:
+    """The objects `git prune --dry-run` with git's default grace period would remove."""
+    out = subprocess.run(
+        ["git", f"--git-dir={repo / '.pygit'}", "prune", "--dry-run", "--expire=2.weeks.ago"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    return {line.split()[0] for line in out.splitlines()}
+
+
+@pytest.mark.parametrize("recent_on_top", [False, True], ids=["old_garbage_only", "recent_commit_on_old_garbage"])
+def test_prune_removes_what_git_prune_removes(repo: Path, recent_on_top: bool):
+    """
+    With the history's garbage past the grace period, pygit removes exactly what git's
+    prune removes. A recent commit written on top of the deleted branch's commit keeps
+    that commit, its tree and blob in both (recent objects are roots, DD Section 4.3).
+    """
+    _history_with_garbage(repo)
+    old = time.time() - 30 * 24 * 3600
+    for path in (repo / ".pygit" / "objects").rglob("*"):
+        if path.is_file():
+            os.utime(path, (old, old))
+    if recent_on_top:
+        dangling = subprocess.run(
+            ["git", f"--git-dir={repo / '.pygit'}", "fsck", "--no-reflogs", "--unreachable"],
+            capture_output=True, text=True, check=True,
+        ).stdout.split()
+        tmp_commit = dangling[dangling.index("commit") + 1]
+        subprocess.run(
+            ["git", f"--git-dir={repo / '.pygit'}", "commit-tree", f"{tmp_commit}^{{tree}}", "-p", tmp_commit,
+             "-m", "recent"],
+            capture_output=True, text=True, check=True,
+            env={**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.com",
+                 "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.com"},
+        )
+    before = _all_objects(repo)
+    git_removes = _git_would_prune(repo)
+
+    assert main(["gc", "--prune"]) == 0
+
+    assert before - _all_objects(repo) == git_removes
+    assert len(git_removes) == (1 if recent_on_top else 4)

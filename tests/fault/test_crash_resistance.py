@@ -11,6 +11,7 @@ Verifies that:
 """
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -593,3 +594,51 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
                   "--date", "1700000400 +0000").returncode == 0
     later_parents = subprocess.run([*git, "rev-parse", "HEAD^@"], capture_output=True, text=True, check=True).stdout
     assert later_parents.split() == [head_sha]
+
+
+def test_crash_after_gc_sets_an_object_aside(tmp_path: Path):
+    """
+    DD Section 4.3: prune moves an expired object aside before its last age check, and
+    is killed there. Meanwhile a command that freshened the object just before the move
+    points a ref at it: the ref now names a missing object. The next gc (a dry run
+    too) puts the object back before marking, so it sees the ref's history whole and
+    the repository is complete again.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    author = ["--author", "A <a@example.com>", "--date", "1700000000 +0000"]
+    assert _pygit(repo, "init").returncode == 0
+    (repo / "a.txt").write_text("a\n")
+    assert _pygit(repo, "add", "a.txt").returncode == 0
+    assert _pygit(repo, "commit", "-m", "c1", *author).returncode == 0
+    assert _pygit(repo, "checkout", "-b", "tmp").returncode == 0
+    (repo / "a.txt").write_text("on tmp\n")
+    assert _pygit(repo, "add", "a.txt").returncode == 0
+    assert _pygit(repo, "commit", "-m", "on tmp", *author).returncode == 0
+    tmp_sha = get_head(repo)[1]
+    assert _pygit(repo, "checkout", "main").returncode == 0
+    assert _pygit(repo, "branch", "-D", "tmp").returncode == 0
+    old = 1_600_000_000
+    for path in (repo / ".pygit" / "objects").rglob("*"):
+        if path.is_file():
+            os.utime(path, (old, old))
+
+    patch = f"""
+real_rename = os.rename
+def rename_then_die(src, dst):
+    real_rename(src, dst)
+    if str(dst).endswith("gc_pruning_{tmp_sha[2:]}"):
+        os._exit(137)
+os.rename = rename_then_die
+"""
+    assert _run_pygit_until(repo, patch, ["gc", "--prune"]) == 137
+    obj = repo / ".pygit" / "objects" / tmp_sha[:2] / tmp_sha[2:]
+    assert not obj.exists() and obj.with_name("gc_pruning_" + obj.name).exists()
+    (repo / ".pygit" / "refs" / "heads" / "tmp").write_text(tmp_sha + "\n")  # the command that freshened it
+
+    assert _pygit(repo, "gc").returncode == 0
+
+    assert obj.exists() and not obj.with_name("gc_pruning_" + obj.name).exists()
+    assert run_git_fsck(repo).returncode == 0
+    assert _pygit(repo, "gc", "--prune").returncode == 0
+    assert run_git_fsck(repo).returncode == 0

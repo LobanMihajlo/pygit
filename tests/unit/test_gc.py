@@ -16,7 +16,8 @@ import pytest
 
 from pygit.cli import main
 from pygit.core.commit import parse_commit
-from pygit.core.gc import find_reachable, gc_roots, plan_gc, prune
+import pygit.core.gc as gc_module
+from pygit.core.gc import SET_ASIDE_PREFIX, find_reachable, gc_roots, plan_gc, prune
 from pygit.core.refs import BrokenRefError, get_head
 from pygit.core.tree import parse_tree
 from pygit.storage.objects import ObjectNotFoundError, get_object_path, hash_object, read_object, write_object
@@ -209,6 +210,133 @@ def test_prune_skips_an_object_freshened_after_the_plan(repo: Path):
     os.utime(get_object_path(repo, garbage))  # written again after the plan was made
     assert prune(repo, plan, now) == []
     assert garbage in _all_objects(repo)
+
+
+def test_prune_keeps_an_object_written_again_while_it_is_being_removed(repo: Path, monkeypatch):
+    """
+    A command writes an expired object again (write_object) after prune checked its
+    age, right before the file is removed. The command must find the object afterwards:
+    prune sets the file aside first, so the write finds no file and stores a new copy,
+    and only the set-aside copy is removed (DD Section 4.3).
+    """
+    garbage = _replaced_blob(repo)
+    _age_all_objects(repo, MONTH)
+    real_unlink = os.unlink
+    written = []
+
+    def write_then_unlink(path, *args, **kwargs):
+        if not written:
+            written.append(write_object(repo, "blob", b"staged, then replaced\n"))
+        return real_unlink(path, *args, **kwargs)
+    monkeypatch.setattr(gc_module.os, "unlink", write_then_unlink)
+
+    assert main(["gc", "--prune"]) == 0
+
+    monkeypatch.undo()
+    assert written == [garbage]
+    assert read_object(repo, garbage) == ("blob", b"staged, then replaced\n")
+    assert get_object_path(repo, garbage).stat().st_mtime > time.time() - 60
+    assert not list((repo / ".pygit" / "objects").rglob(SET_ASIDE_PREFIX + "*"))
+
+
+def _recent_commit(repo: Path, tree_sha: str, parent_sha: str) -> str:
+    """A commit object no ref names, written now (as a command about to move a ref has)."""
+    data = (f"tree {tree_sha}\nparent {parent_sha}\n"
+            "author T <t@example.com> 1700000000 +0000\ncommitter T <t@example.com> 1700000000 +0000\n\nrecent\n")
+    return write_object(repo, "commit", data.encode())
+
+
+def test_gc_keeps_old_objects_a_recent_object_refers_to(repo: Path, capsys):
+    """
+    Recent unreachable objects are roots too (DD Section 4.3): a command that wrote a
+    new commit on top of old garbage (and is about to point a ref at it) needs that
+    garbage. The old commit, its tree and blob stay; only unrelated old garbage goes.
+    """
+    unrelated = _replaced_blob(repo)
+    old_commit = get_head(repo)[1]
+    old_tree = parse_commit(read_object(repo, old_commit)[1]).tree_sha
+    _age_all_objects(repo, MONTH)
+    _recent_commit(repo, old_tree, old_commit)
+    before = _all_objects(repo)
+    (repo / ".pygit" / "refs" / "heads" / "main").unlink()  # now only the recent commit leads to c1
+    (repo / ".pygit" / "HEAD").write_text("ref: refs/heads/other\n")
+    capsys.readouterr()
+
+    assert main(["gc", "--prune"]) == 0
+
+    assert capsys.readouterr().out == (
+        f"Removed {_object_file(unrelated)}\n"
+        "Kept 1 unreachable object(s) younger than 2 weeks.\n"
+        "Kept 4 older unreachable object(s) they refer to.\n"  # c1, its tree, dir's tree, a.txt's blob
+    )
+    assert _all_objects(repo) == before - {unrelated}
+    (repo / ".pygit" / "HEAD").write_text("ref: refs/heads/main\n")
+    (repo / ".pygit" / "refs" / "heads" / "main").write_text(old_commit + "\n")
+
+
+@pytest.mark.parametrize("missing", ["commit_parent", "blob_in_tree"])
+def test_gc_skips_a_missing_object_a_recent_object_refers_to(repo: Path, capsys, missing: str):
+    """
+    A recent unreachable commit whose parent is gone, or tree whose blob is gone
+    (removed earlier as garbage), does not stop gc: only reachable objects must all be
+    there, as in git's prune.
+    """
+    head = _one_commit(repo)
+    tree = parse_commit(read_object(repo, head)[1]).tree_sha
+    if missing == "commit_parent":
+        recent = _recent_commit(repo, tree, "1" * 40)
+    else:
+        recent = write_object(repo, "tree", b"100644 gone.txt\x00" + bytes.fromhex("2" * 40))
+    capsys.readouterr()
+
+    assert main(["gc", "--prune"]) == 0
+
+    assert capsys.readouterr().out == "Kept 1 unreachable object(s) younger than 2 weeks.\n"
+    get_object_path(repo, recent).unlink()  # git fsck would report the missing object
+
+
+def test_gc_puts_back_an_object_an_interrupted_prune_set_aside(repo: Path, capsys):
+    """
+    A prune killed between setting an object aside and removing it leaves the object
+    missing from its place. The next gc (a dry run too) puts it back before marking:
+    an object that was set aside, then found fresh, may be reachable by now.
+    """
+    head = _one_commit(repo)
+    path = get_object_path(repo, head)
+    path.rename(path.with_name(SET_ASIDE_PREFIX + path.name))
+    capsys.readouterr()
+
+    assert main(["gc"]) == 0
+
+    assert capsys.readouterr().out == ""
+    assert read_object(repo, head)[0] == "commit"
+    assert not path.with_name(SET_ASIDE_PREFIX + path.name).exists()
+
+
+@pytest.mark.parametrize("leftover_age", [MONTH, 0], ids=["old_leftover", "fresh_leftover"])
+def test_gc_removes_a_set_aside_copy_whose_object_was_written_again(repo: Path, capsys, leftover_age: int):
+    """
+    When the object was written anew after it was set aside, the new copy stays (it
+    is fresh, and putting an old one back would make it old again); the leftover is a
+    duplicate, listed by the dry run and removed by --prune, however recent its mtime
+    (it is the mtime of the object it copies, which may have been freshened).
+    """
+    head = _one_commit(repo)
+    path = get_object_path(repo, head)
+    aside = path.with_name(SET_ASIDE_PREFIX + path.name)
+    aside.write_bytes(path.read_bytes())
+    os.utime(aside, (time.time() - leftover_age, time.time() - leftover_age))
+    fresh_mtime = path.stat().st_mtime
+    shown = f".pygit/objects/{head[:2]}/{aside.name}"
+    capsys.readouterr()
+
+    assert main(["gc"]) == 0
+    assert capsys.readouterr().out == f"Would remove {shown}\nRun 'pygit gc --prune' to remove them.\n"
+    assert main(["gc", "--prune"]) == 0
+
+    assert capsys.readouterr().out == f"Removed {shown}\n"
+    assert not aside.exists()
+    assert path.stat().st_mtime == fresh_mtime
 
 
 def test_gc_removes_stale_temporary_files_but_not_fresh_ones(repo: Path, capsys):
