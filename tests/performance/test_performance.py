@@ -13,6 +13,10 @@ inputs and checking the result are not.
 
 Every test also checks that the result is right, against an oracle that does not
 depend on the code under test: a fast wrong answer must fail too.
+
+A budget generous enough for a busy machine lets a many-times slowdown through, so
+these are smoke tests; test_work.py bounds the work itself with exact counts (fsync
+calls, Python instructions, parent lists read) and runs by default.
 """
 
 import gc
@@ -21,7 +25,7 @@ import subprocess
 import time
 import tracemalloc
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import List, Tuple
 
 import pytest
 
@@ -31,6 +35,7 @@ from pygit.algo.merge import merge3
 from pygit.cli import main
 from pygit.core.index import MODE_REGULAR, Index, IndexEntry
 from pygit.storage.objects import read_object, write_object
+from workload import branchy_history
 
 pytestmark = pytest.mark.performance
 
@@ -284,51 +289,9 @@ def test_merge3_of_10000_lines_with_scattered_changes(tmp_path: Path):
 # Merge base: a DAG of 5,000 commits with many merges
 # ---------------------------------------------------------------------------
 
-def _branchy_history(
-    seed: int, shared_count: int = 2_000, line_count: int = 1_500
-) -> Tuple[Dict[str, List[str]], str, str, str]:
-    """
-    A commit graph (commit -> parents) of 5,000 commits by default: 2,000 shared
-    commits, then two lines of 1,500 commits each. Every commit has the previous commit of its
-    line as first parent, and one in three is a merge whose second parent is a
-    random earlier commit of its own line or of the shared history.
-
-    Returns (graph, tip_a, tip_b, fork). The merge base of the tips is the fork,
-    the last shared commit: every shared commit is an ancestor of it (the shared
-    history is a chain), and no commit of one line is an ancestor of the other.
-    """
-    rng = random.Random(seed)
-    graph: Dict[str, List[str]] = {}
-    counter = iter(range(10**9))
-
-    def grow(first_parent: str | None, count: int, merge_from: List[str]) -> List[str]:
-        line: List[str] = []
-        for _ in range(count):
-            sha = f"{next(counter):040x}"
-            parents = [first_parent] if first_parent else []
-            if parents and rng.random() < 1 / 3:
-                # A random earlier commit of either list, without building their concatenation
-                # (that copy per merge made generating a large history quadratic).
-                pick = rng.randrange(len(merge_from) + len(line))
-                second = merge_from[pick] if pick < len(merge_from) else line[pick - len(merge_from)]
-                if second != first_parent:
-                    parents.append(second)
-            graph[sha] = parents
-            line.append(sha)
-            first_parent = sha
-        return line
-
-    shared = grow(None, shared_count, [])
-    fork = shared[-1]
-    line_a = grow(fork, line_count, shared)
-    line_b = grow(fork, line_count, shared)
-    assert len(graph) == shared_count + 2 * line_count
-    return graph, line_a[-1], line_b[-1], fork
-
-
 def test_merge_base_in_a_5000_commit_dag():
     """DD 6.5's example budget: under 2 s for 5,000 commits."""
-    graph, tip_a, tip_b, fork = _branchy_history(seed=3)
+    graph, tip_a, tip_b, fork = branchy_history(seed=3)
 
     base, seconds = _timed(find_merge_base, graph, tip_a, tip_b)
 
@@ -422,7 +385,7 @@ def _merge_base_input(n: int):
     even a plain BFS slows down more than 2x when its input doubles, because its sets
     and dicts outgrow the CPU caches; the ratio would measure the hardware.
     """
-    graph, tip_a, tip_b, fork = _branchy_history(seed=7, shared_count=2 * n // 5, line_count=3 * n // 10)
+    graph, tip_a, tip_b, fork = branchy_history(seed=7, shared_count=2 * n // 5, line_count=3 * n // 10)
 
     def run():
         for _ in range(80):

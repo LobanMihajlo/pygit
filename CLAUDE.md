@@ -88,7 +88,9 @@ reads it via `git --git-dir=.pygit`.
   short-write and `os._exit(137)` kill loops at every call, and `test_contention.py`: six real processes released by
   a barrier, checking invariants, not one window; `PYGIT_CONTENTION_ROUNDS` sets the rounds),
   `property/` (Hypothesis), `performance/` (DD 6.5: a time budget and a correctness oracle per
-  scenario, plus n vs 2n scaling; marked `performance`).
+  scenario, plus n vs 2n scaling; marked `performance`; `test_work.py` there counts the work
+  instead (fsync calls, Python instructions, parent lists read: exact, so tightly bounded) and
+  runs by default; its inputs and counters are in `tests/workload.py`).
 - Mutation testing (DD 6.4): `[tool.mutmut]` in `pyproject.toml` mutates `algo/`,
   `storage/objects.py` and `storage/lockfile.py`. `tests/conftest.py` caps each test process at
   2 GB under mutmut (Linux enforces it), so a runaway mutant fails instead of exhausting RAM.

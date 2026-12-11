@@ -3,8 +3,6 @@ Unit tests for the Lowest Common Ancestor (merge base) algorithms.
 Validates Design Document Section 5.2 and 6.3.
 """
 
-from collections.abc import Iterator, Mapping
-
 import pytest
 
 from pygit.algo.graph import (
@@ -15,6 +13,7 @@ from pygit.algo.graph import (
     get_ancestors,
     is_ancestor,
 )
+from workload import CountingGraph
 
 
 def test_get_ancestors_single_and_unknown():
@@ -189,24 +188,6 @@ def test_find_merge_bases_reads_a_commit_without_a_key_as_one_without_parents(gr
     completed = {sha: graph.get(sha, []) for sha in listed}
 
     assert find_merge_bases(graph, a, b) == bases == find_merge_bases(completed, a, b)
-
-
-class CountingGraph(Mapping):
-    """A commit graph that counts the parent lists read from it: the work of a search."""
-
-    def __init__(self, parents: dict[str, list[str]]):
-        self._parents = parents
-        self.lookups = 0
-
-    def __getitem__(self, sha: str) -> list[str]:
-        self.lookups += 1
-        return self._parents[sha]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._parents)
-
-    def __len__(self) -> int:
-        return len(self._parents)
 
 
 def _chain_of_diamonds(count: int) -> dict[str, list[str]]:
