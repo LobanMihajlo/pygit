@@ -456,17 +456,27 @@ def test_add_started_during_checkout_fails_and_checkout_is_kept(
     assert (repo / "new.txt").read_text() == "new\n"  # still there, untracked
 
 
+@pytest.mark.parametrize("second", [
+    pytest.param(["checkout", "other"], id="checkout"),
+    pytest.param(["commit", "-m", "sneaked in", "--author", "A <a@example.com>"], id="commit"),
+    pytest.param(["merge", "other"], id="merge"),
+    pytest.param(["branch", "-f", "feat", "other"], id="branch_force_the_target"),
+    pytest.param(["branch", "-D", "feat"], id="branch_delete_the_target"),
+])
 @pytest.mark.parametrize("when", ["before", "after"])
-def test_checkout_started_during_checkout_is_refused_and_both_end_on_one_branch(
-    two_branches: Path, git_listing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, when: str
+def test_command_started_during_checkout_is_refused_and_all_end_on_one_branch(
+    two_branches: Path, git_listing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, when: str,
+    second: list
 ):
     """
-    'checkout other' runs while 'checkout feat' is between reading HEAD and moving it:
+    A second command runs while 'checkout feat' is between reading HEAD and moving it:
     just before or just after feat's index and worktree are written (index.lock is free
-    then). HEAD.lock is held for the whole first checkout (DD Section 4.4), so the
-    second is refused with "lock exists" and the first ends with HEAD, the index and
-    the worktree on feat. Without it, HEAD could end on one branch and the files on the
-    other.
+    then). HEAD.lock is held for the whole checkout (DD Section 4.4), and every command
+    that reads HEAD and changes what depends on it takes it too, so the second is
+    refused with "lock exists" and the checkout ends with HEAD, the index and the
+    worktree on feat. Without it: a checkout could leave HEAD on one branch and the
+    files on the other, a commit could record feat's files on main, a merge could merge
+    into the wrong state, and feat could be moved or deleted under the switch.
     """
     repo = two_branches
     checkout(repo, "other", create_branch_flag=True)
@@ -474,6 +484,7 @@ def test_checkout_started_during_checkout_is_refused_and_both_end_on_one_branch(
     assert main(["add", "other.txt"]) == 0
     assert main(["commit", "-m", "other", "--author", "A <a@example.com>", "--date", "1700000200 +0000"]) == 0
     checkout(repo, "main")
+    main_tree = git_listing.tree(repo, "main")
     second_rc = []
     started = []
     real_update_index = checkout_module.update_index
@@ -481,7 +492,7 @@ def test_checkout_started_during_checkout_is_refused_and_both_end_on_one_branch(
     def second_checkout() -> None:
         if not started:  # once: the second checkout goes through this double too
             started.append(True)
-            second_rc.append(main(["checkout", "other"]))
+            second_rc.append(main(second))
 
     def update_index_with_a_second_checkout(*args, **kwargs):
         if when == "before":
@@ -500,6 +511,7 @@ def test_checkout_started_during_checkout_is_refused_and_both_end_on_one_branch(
     assert get_head(repo)[0] == "feat"
     assert git_listing.staged(repo) == git_listing.tree(repo, "feat")
     assert set(git_listing.status(repo).splitlines()) == {"?? .pygit/", "?? new.txt"}
+    assert git_listing.tree(repo, "main") == main_tree  # main did not move either
     assert second_rc == [128]
     assert f"lock exists: {(repo / '.pygit' / 'HEAD.lock').resolve()}" in capsys.readouterr().err
 

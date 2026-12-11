@@ -11,7 +11,7 @@ from typing import Callable, Dict, Optional, Tuple
 from pygit import names
 from pygit.errors import PygitError
 from pygit.storage.fs import atomic_write, fsync_dir
-from pygit.storage.lockfile import LockFile
+from pygit.storage.lockfile import LockExistsError, LockFile
 from pygit.storage.objects import ObjectNotFoundError, read_object
 
 
@@ -181,39 +181,12 @@ def head_branch(repo_root: Path) -> Optional[str]:
     return None if refname is None else refname.removeprefix("refs/heads/")
 
 
-def update_head(
-    repo_root: Path,
-    new_commit_sha: str,
-    expected_old_sha: Optional[str],
-) -> None:
+class HeadLockedError(RefError):
     """
-    Atomically move the current branch (or a detached HEAD) to new_commit_sha.
-
-    expected_old_sha is the value the caller based its work on; None means "no value"
-    (an unborn branch). It is compared with the current value under the lock
-    (DD Section 2.4), so a concurrent update is detected instead of overwritten.
-    A broken ref is never overwritten.
+    HEAD.lock is taken: another command that reads and changes HEAD is running (or one
+    crashed and left the lock). Fatal (128) for the whole command, git's answer to a
+    taken lock; a command that tries several names (branch -d a b) stops at once.
     """
-    refname, _ = read_head(repo_root)
-    target = repo_root / ".pygit" / (refname or "HEAD")
-    name = refname or "HEAD"
-    target.parent.mkdir(parents=True, exist_ok=True)
-
-    with LockFile(target) as lock:
-        raw = lock.read_existing()
-        current_sha = None if raw is None else _sha_in(raw)
-        if raw is not None and current_sha is None:
-            raise BrokenRefError(name)
-
-        if current_sha != expected_old_sha:
-            if expected_old_sha is None:
-                raise ConcurrencyError(f"Expected unborn branch {name}, but ref already exists at {current_sha}")
-            if current_sha is None:
-                raise ConcurrencyError(f"Expected ref {name} to be {expected_old_sha}, but it does not exist")
-            raise ConcurrencyError(f"Ref {name} was concurrently modified from {expected_old_sha} to {current_sha}")
-
-        lock.write(f"{new_commit_sha}\n".encode("ascii"))
-        lock.commit()
 
 
 class HeadLock:
@@ -226,6 +199,18 @@ class HeadLock:
 
     Locks are always taken in one order: HEAD.lock, then index.lock, then a branch's
     own lock, so two commands never wait for each other's lock.
+
+    Who holds it, what they read to decide, and what they then write:
+      commit         HEAD, index, MERGE_HEAD   -> commit object, branch or HEAD, merge state
+      checkout       HEAD, index, worktree     -> worktree, index, merge state, -b branch, HEAD
+      merge          HEAD, index, MERGE_HEAD,  -> merge state, worktree, index, then (fast-
+                     worktree                     forward or merge commit) branch or HEAD
+      merge --abort  HEAD, index, MERGE_HEAD   -> worktree, index, then merge state
+      branch -d/-f   HEAD (its branch, commit) -> the named branch's ref
+    Not held: add (decides on the index alone, under index.lock), branch <new> (writes
+    only a ref that does not exist yet, under that ref's lock), gc (cannot lock every
+    object; it checks an object's age again right before removing it, DD Section 4.3),
+    and the readers (log, diff).
 
     Usage:
         with HeadLock(repo_root) as head:
@@ -241,7 +226,10 @@ class HeadLock:
         self._lock = LockFile(self.repo_root / ".pygit" / "HEAD")
 
     def __enter__(self) -> "HeadLock":
-        self._lock.__enter__()
+        try:
+            self._lock.__enter__()
+        except LockExistsError as e:
+            raise HeadLockedError(str(e)) from None
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
@@ -250,6 +238,26 @@ class HeadLock:
     def read(self) -> Tuple[Optional[str], Optional[str]]:
         """get_head, read while the lock is held."""
         return get_head(self.repo_root)
+
+    def move(self, new_commit_sha: str, expected_old_sha: Optional[str]) -> None:
+        """
+        Move what HEAD names to new_commit_sha: the current branch, under that branch's
+        own lock (HEAD.lock stays held), or a detached HEAD, written through HEAD.lock
+        (its last write). expected_old_sha is the value the caller based its work on;
+        None means none (a branch with no commit yet). It is compared with the current
+        value under the lock (DD Section 2.4), so an update that did not go through
+        HEAD.lock (a ref file edited by hand) is detected instead of overwritten. A
+        broken ref is never overwritten.
+        """
+        refname, _ = read_head(self.repo_root)
+        if refname is None:
+            _expect(self._lock.read_existing(), "HEAD", expected_old_sha)
+            self.detach(new_commit_sha)
+            return
+        with LockFile(self.repo_root / ".pygit" / refname) as lock:
+            _expect(lock.read_existing(), refname, expected_old_sha)
+            lock.write(f"{new_commit_sha}\n".encode("ascii"))
+            lock.commit()
 
     def point_to_branch(self, branch: str) -> None:
         """Point HEAD at refs/heads/<branch> (a symbolic ref): the last write."""
@@ -263,6 +271,19 @@ class HeadLock:
         """HEAD.lock, written, replaces HEAD atomically; that also releases the lock."""
         self._lock.write(names.to_bytes(content))
         self._lock.commit()
+
+
+def _expect(raw: Optional[bytes], name: str, expected_sha: Optional[str]) -> None:
+    """Raise unless the ref's content `raw` (None: no file) holds expected_sha."""
+    current_sha = None if raw is None else _sha_in(raw)
+    if raw is not None and current_sha is None:
+        raise BrokenRefError(name)
+    if current_sha != expected_sha:
+        if expected_sha is None:
+            raise ConcurrencyError(f"Expected unborn branch {name}, but ref already exists at {current_sha}")
+        if current_sha is None:
+            raise ConcurrencyError(f"Expected ref {name} to be {expected_sha}, but it does not exist")
+        raise ConcurrencyError(f"Ref {name} was concurrently modified from {expected_sha} to {current_sha}")
 
 
 MERGE_STATE_FILES = ("MERGE_HEAD", "MERGE_MSG")

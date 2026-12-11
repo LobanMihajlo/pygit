@@ -651,15 +651,10 @@ def test_systematic_merge_abort_fault_injection(
     DD Section 4.4: fail each of the K I/O calls of `merge --abort` in turn. The merge
     conflicts on b.txt and adds n.txt. After every failure: the abort reports it, no
     lock is left, fsck passes, and the documented recovery ends in HEAD's tree with a
-    clean worktree and no merge state:
-      merging     - MERGE_HEAD still there: `merge --abort` again. A file the merge added
-                    that the failed abort already removed does not block it.
-      unmerged    - MERGE_HEAD removed, the index not yet written: `checkout --force`.
-                    (The abort removes the merge state before it writes the index, so a
-                    commit waiting for index.lock never sees the reset index with
-                    MERGE_HEAD; once HEAD.lock serializes the two, git's order, index
-                    first, lets a second abort recover here too.)
-      done        - only the final directory sync failed: nothing left to do.
+    clean worktree and no merge state. The abort writes the index first and removes the
+    merge state last (git's order), so every failure leaves MERGE_HEAD, and the
+    recovery is always the same: `merge --abort` again. A file the merge added that the
+    failed abort already removed does not block it.
     """
     from pygit.cli import main
 
@@ -697,14 +692,9 @@ def test_systematic_merge_abort_fault_injection(
         fsck = run_git_fsck(run_dir)
         assert fsck.returncode == 0, f"{where}: {fsck.stderr}"
 
-        if (run_dir / ".pygit" / "MERGE_HEAD").exists():
-            state = "merging_after_removal" if not (run_dir / "n.txt").exists() else "merging"
-            assert main(["merge", "--abort"]) == 0, where
-        elif Index.read_from(run_dir).unmerged_paths():
-            state = "unmerged"
-            assert main(["checkout", "--force", "main"]) == 0, where
-        else:
-            state = "done"
+        assert (run_dir / ".pygit" / "MERGE_HEAD").exists(), where
+        state = "merging_after_removal" if not (run_dir / "n.txt").exists() else "merging"
+        assert main(["merge", "--abort"]) == 0, where
         seen.add(state)
 
         assert get_head(run_dir) == ("main", head_sha), f"{where} ({state})"
@@ -714,4 +704,4 @@ def test_systematic_merge_abort_fault_injection(
         assert not (run_dir / ".pygit" / "MERGE_MSG").exists(), f"{where} ({state})"
 
     # merging_after_removal is Bug 33 through a crash: the abort removed n.txt, then failed
-    assert seen == {"merging", "merging_after_removal", "unmerged", "done"}, seen
+    assert seen == {"merging", "merging_after_removal"}, seen

@@ -9,7 +9,7 @@ from typing import List, Optional
 
 from pygit.core.identity import TZ_OFFSET, resolve_committer, resolve_identity, resolve_timestamp
 from pygit.core.index import Index, index_file
-from pygit.core.refs import clear_merge_state, get_head, update_head
+from pygit.core.refs import HeadLock, clear_merge_state
 from pygit.core.tree import build_tree_from_index
 from pygit import names
 from pygit.errors import PygitError
@@ -337,17 +337,30 @@ def commit(
     9. Cleans up MERGE_HEAD and MERGE_MSG upon successful ref update.
     Returns CommitResult.
 
-    All of it runs under index.lock (as in git), from reading the index until HEAD has
-    moved and the merge state is gone. merge and checkout change the index and the merge
-    state under the same lock, so a commit never mixes their old and new state: e.g. the
-    old index with a MERGE_HEAD that a running merge has just written, which would
-    record a "merge" commit without the other side's changes. A commit that finds the
-    lock taken fails instead (LockExistsError).
+    All of it runs under HEAD.lock and index.lock (DD Section 4.2), from reading HEAD,
+    the index and MERGE_HEAD until HEAD has moved and the merge state is gone. checkout,
+    merge and merge --abort hold HEAD.lock for their whole run, so a commit never mixes
+    their old and new state: e.g. a checkout's new index with the old HEAD (the
+    target's tree committed onto the old branch), or the old index with the MERGE_HEAD
+    a running merge has just written (a "merge" commit without the other side's
+    changes). A commit that finds a lock taken fails instead (LockExistsError).
 
-    commit does not change the index, so the lock is never committed: leaving the `with`
-    removes it. Moving HEAD stays the single commit point (DD Section 2.4).
+    commit does not change the index, so index.lock is never committed: leaving the
+    `with` removes it. Moving HEAD stays the single commit point (DD Section 2.4).
     """
-    repo_path = Path(repo_root)
+    with HeadLock(Path(repo_root)) as head:
+        return commit_holding_head(head, message, author, date, merge)
+
+
+def commit_holding_head(
+    head: HeadLock,
+    message: Optional[str] = None,
+    author: Optional[str] = None,
+    date: Optional[str] = None,
+    merge: Optional[MergeParent] = None,
+) -> CommitResult:
+    """commit() for a command that already holds HEAD.lock (merge records its commit so)."""
+    repo_path = head.repo_root
     # Like git, a malformed --date or --author is refused first, as a bad option: before
     # the index is read, so "nothing to commit" never hides it; with --author, so is a
     # committer identity that cannot be read from the config files.
@@ -358,7 +371,7 @@ def commit(
     with LockFile(index_file(repo_path)) as lock:
         raw = lock.read_existing()
         index = Index() if raw is None else Index.from_file_bytes(raw, index_file(repo_path))
-        return _commit_under_index_lock(repo_path, index, message, author, date, merge)
+        return _commit_under_index_lock(repo_path, head, index, message, author, date, merge)
 
 
 # The whitespace git's message cleanup removes: its own isspace, without '\v' and '\f'.
@@ -389,6 +402,7 @@ def cleanup_message(text: str) -> str:
 
 def _commit_under_index_lock(
     repo_path: Path,
+    head: HeadLock,
     index: Index,
     message: Optional[str],
     author: Optional[str],
@@ -411,7 +425,7 @@ def _commit_under_index_lock(
     if source_msg is None and is_merge and merge_msg_file.is_file():
         source_msg = names.from_bytes(merge_msg_file.read_bytes())
 
-    branch_name, parent_sha = get_head(repo_path)
+    branch_name, parent_sha = head.read()
     branch_display = branch_name or "HEAD (detached)"
     if merge is not None and (branch_name, parent_sha) != (merge.into_branch, merge.into_sha):
         # e.g. a checkout moved HEAD to another branch, or a commit already recorded
@@ -457,7 +471,7 @@ def _commit_under_index_lock(
     )
 
     # 8. Single point of commit: update ref atomically
-    update_head(repo_path, commit_sha, expected_old_sha=parent_sha)
+    head.move(commit_sha, expected_old_sha=parent_sha)
 
     # 9. The merge (if any) is now recorded in the commit: forget the merge state
     clear_merge_state(repo_path)

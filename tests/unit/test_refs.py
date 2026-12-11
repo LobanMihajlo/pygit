@@ -9,14 +9,20 @@ from pygit.cli import main
 from pygit.core.refs import (
     BrokenRefError,
     ConcurrencyError,
+    HeadLock,
     RefError,
     clear_merge_state,
     get_head,
     head_branch,
     resolve_commit,
     resolve_ref,
-    update_head,
 )
+
+
+def _move_head(repo: Path, sha: str, expected_old_sha):
+    """Move what HEAD names, as a command does: through HEAD.lock."""
+    with HeadLock(repo) as head:
+        head.move(sha, expected_old_sha=expected_old_sha)
 
 
 def test_get_head_unborn_branch(repo: Path):
@@ -45,40 +51,40 @@ def test_get_head_detached(repo: Path, make_commit):
     assert actual_commit_sha == commit_sha
 
 
-def test_update_head_initial_commit(repo: Path, make_commit):
+def test_move_head_initial_commit(repo: Path, make_commit):
     commit_sha = make_commit(repo, "initial commit")
-    update_head(repo, commit_sha, expected_old_sha=None)
+    _move_head(repo, commit_sha, expected_old_sha=None)
 
     ref_file = repo / ".pygit" / "refs" / "heads" / "main"
     assert ref_file.is_file()
     assert ref_file.read_text().strip() == commit_sha
 
 
-def test_update_head_advance_branch(repo: Path, make_commit):
+def test_move_head_advance_branch(repo: Path, make_commit):
     sha1 = make_commit(repo, "commit 1")
     sha2 = make_commit(repo, "commit 2", parents=[sha1])
 
-    update_head(repo, sha1, expected_old_sha=None)
-    update_head(repo, sha2, expected_old_sha=sha1)
+    _move_head(repo, sha1, expected_old_sha=None)
+    _move_head(repo, sha2, expected_old_sha=sha1)
 
     ref_file = repo / ".pygit" / "refs" / "heads" / "main"
     assert ref_file.read_text().strip() == sha2
 
 
-def test_update_head_concurrency_conflict(repo: Path, make_commit):
+def test_move_head_concurrency_conflict(repo: Path, make_commit):
     sha1 = make_commit(repo, "commit 1")
     sha2 = make_commit(repo, "commit 2", parents=[sha1])
     wrong_old = make_commit(repo, "wrong old")
 
-    update_head(repo, sha1, expected_old_sha=None)
+    _move_head(repo, sha1, expected_old_sha=None)
 
     with pytest.raises(ConcurrencyError, match="concurrently modified"):
-        update_head(repo, sha2, expected_old_sha=wrong_old)
+        _move_head(repo, sha2, expected_old_sha=wrong_old)
 
 
-def test_update_head_unborn_branch_concurrency(repo: Path, make_commit):
+def test_move_head_unborn_branch_concurrency(repo: Path, make_commit):
     """
-    On an unborn branch, if a commit ref already exists, update_head must raise ConcurrencyError.
+    On an unborn branch, if a commit ref already exists, HeadLock.move must raise ConcurrencyError.
     """
     sha1 = make_commit(repo, "commit 1")
     sha2 = make_commit(repo, "commit 2")
@@ -89,7 +95,7 @@ def test_update_head_unborn_branch_concurrency(repo: Path, make_commit):
     ref_file.write_text(f"{sha1}\n")
 
     with pytest.raises(ConcurrencyError, match="Expected unborn branch"):
-        update_head(repo, sha2, expected_old_sha=None)
+        _move_head(repo, sha2, expected_old_sha=None)
 
 
 def test_commit_fails_if_ref_moves_between_check_and_lock(
@@ -97,8 +103,8 @@ def test_commit_fails_if_ref_moves_between_check_and_lock(
 ):
     """
     If the branch moves after our commit read HEAD, before it takes the branch's lock,
-    the commit must fail and not silently replace the other commit. Another pygit commit
-    cannot do this (it waits for index.lock); a writer that does not take index.lock
+    the commit must fail and not silently replace the other commit. Another pygit
+    command cannot do this (it waits for HEAD.lock); a writer that takes neither lock
     can, e.g. another tool moving the branch.
     """
     (repo / "f.txt").write_text("0\n")
@@ -113,6 +119,8 @@ def test_commit_fails_if_ref_moves_between_check_and_lock(
 
     class OtherCommitLandsFirst(LockFile):
         def __enter__(self):
+            if self.target.name != "main":  # HEAD.lock, taken first: not the branch's lock yet
+                return super().__enter__()
             monkeypatch.setattr(refs_module, "LockFile", LockFile)  # interleave only once
             other = make_commit(repo, "B", parents=[get_head(repo)[1]])
             (repo / ".pygit" / "refs" / "heads" / "main").write_text(f"{other}\n")
@@ -146,14 +154,14 @@ def test_commit_detached_head_fails_when_head_locked(repo: Path, make_commit):
     assert (repo / ".pygit" / "HEAD").read_text().strip() == sha1
 
 
-def test_update_head_detached(repo: Path, make_commit):
+def test_move_head_detached(repo: Path, make_commit):
     sha1 = make_commit(repo, "commit 1")
     sha2 = make_commit(repo, "commit 2", parents=[sha1])
 
     # Set detached HEAD
     (repo / ".pygit" / "HEAD").write_text(f"{sha1}\n")
 
-    update_head(repo, sha2, expected_old_sha=sha1)
+    _move_head(repo, sha2, expected_old_sha=sha1)
     assert (repo / ".pygit" / "HEAD").read_text().strip() == sha2
 
 
@@ -172,7 +180,7 @@ def test_resolve_ref(repo: Path, make_commit):
     pytest.param(None, id="none_means_no_value"),
     pytest.param("0" * 40, id="another_sha"),
 ])
-def test_update_head_detached_checks_the_expected_value(repo: Path, make_commit, expected):
+def test_move_head_detached_checks_the_expected_value(repo: Path, make_commit, expected):
     """None means "expect no value" on a detached HEAD too, not "don't check": a detached
     HEAD always has a value, so a caller passing None is working from a stale view."""
     sha1 = make_commit(repo, "commit 1")
@@ -180,19 +188,19 @@ def test_update_head_detached_checks_the_expected_value(repo: Path, make_commit,
     (repo / ".pygit" / "HEAD").write_text(f"{sha1}\n")
 
     with pytest.raises(ConcurrencyError):
-        update_head(repo, sha2, expected_old_sha=expected)
+        _move_head(repo, sha2, expected_old_sha=expected)
 
     assert (repo / ".pygit" / "HEAD").read_text() == f"{sha1}\n"
 
 
-def test_update_head_never_overwrites_a_broken_ref(repo: Path, make_commit):
+def test_move_head_never_overwrites_a_broken_ref(repo: Path, make_commit):
     """A branch holding no SHA is broken, not unborn: moving it would start a new history over it."""
     sha = make_commit(repo, "commit")
     ref = repo / ".pygit" / "refs" / "heads" / "main"
     ref.write_text("garbage\n")
 
     with pytest.raises(BrokenRefError):
-        update_head(repo, sha, expected_old_sha=None)
+        _move_head(repo, sha, expected_old_sha=None)
 
     assert ref.read_text() == "garbage\n"
     ref.write_text(f"{sha}\n")  # a valid repository for the fsck at teardown

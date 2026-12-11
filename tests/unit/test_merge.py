@@ -633,20 +633,16 @@ def diverged(repo: Path) -> tuple[str, str]:
 def _between_the_lock_sections(monkeypatch: pytest.MonkeyPatch, second_command) -> None:
     """
     A test double for the moment between merge's two index.lock sections: the merged
-    index is written and the lock is free, the commit not yet recorded. second_command
-    runs exactly there, as another process could.
+    index is written and index.lock is free, the commit not yet recorded (HEAD.lock is
+    still held). second_command runs exactly there, as another process could.
     """
     import pygit.core.merge as merge_module
-    real_commit = merge_module.commit
+    real_commit = merge_module.commit_holding_head
 
     def commit_after_the_second_command(*args, **kwargs):
         second_command()
         return real_commit(*args, **kwargs)
-    monkeypatch.setattr(merge_module, "commit", commit_after_the_second_command)
-
-
-def _write_merge_head(content: str):
-    return lambda: (Path(".pygit") / "MERGE_HEAD").write_text(content)
+    monkeypatch.setattr(merge_module, "commit_holding_head", commit_after_the_second_command)
 
 
 @pytest.mark.parametrize("second_command", [
@@ -658,8 +654,8 @@ def _write_merge_head(content: str):
 def test_clean_merge_commits_the_second_parent_it_decided(repo: Path, diverged, monkeypatch, second_command):
     """
     The merge commit's second parent is the commit merge decided to merge, passed to
-    commit() (DD Section 4.4): not read again from MERGE_HEAD, which another command
-    can have removed or changed by then.
+    commit() (DD Section 4.4): not read again from MERGE_HEAD, which something else can
+    have removed or changed by then.
     """
     c_main, c_feat = diverged
     _between_the_lock_sections(monkeypatch, second_command)
@@ -672,21 +668,56 @@ def test_clean_merge_commits_the_second_parent_it_decided(repo: Path, diverged, 
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
 
 
-@pytest.mark.parametrize(("second_command", "head_after", "now"), [
-    pytest.param(lambda: main(["checkout", "other"]), "other", "other", id="checkout_of_a_branch_at_the_same_commit"),
-    pytest.param(lambda: main(["checkout", resolve_ref(Path("."), "main")]), None, "detached HEAD",
-                 id="checkout_detaching_at_the_same_commit"),
+@pytest.mark.parametrize("args", [
+    pytest.param(["checkout", "other"], id="checkout_of_a_branch_at_the_same_commit"),
+    pytest.param(["checkout", "{main}"], id="checkout_detaching_at_the_same_commit"),
+    pytest.param(["commit", "-m", "by commit", "--author", "A <a@example.com>"], id="commit_of_the_merged_index"),
+    pytest.param(["merge", "--abort"], id="merge_abort"),
+    pytest.param(["branch", "-d", "other"], id="branch_delete"),
+    pytest.param(["branch", "-f", "other", "feature"], id="branch_force"),
 ])
-def test_clean_merge_refuses_to_commit_when_head_moved_to_another_branch(
-    repo: Path, diverged, monkeypatch, capsys, second_command, head_after, now
+def test_commands_run_during_a_clean_merge_are_refused_and_the_merge_commits(
+    repo: Path, diverged, monkeypatch, capsys, args
 ):
     """
-    A clean merge records its commit only on the branch and commit it merged into. If
-    a checkout moved HEAD in between (even to a branch or a detached HEAD at the same
-    commit), merge refuses (128) and commits nothing: no branch moves.
+    merge holds HEAD.lock from reading HEAD to recording its commit (DD Section 4.4):
+    a command that reads HEAD and changes what depends on it, run while the merge is
+    between writing the index and committing, is refused ("lock exists", 128) and
+    changes nothing; the merge then records its two-parent commit on main.
+    """
+    c_main, c_feat = diverged
+    second_rc = []
+    args = [a.format(main=c_main) for a in args]
+    _between_the_lock_sections(monkeypatch, lambda: (second_rc.append(main(args)), capsys.readouterr()))
+    capsys.readouterr()
+
+    assert main(["merge", "feature"]) == 0
+
+    assert second_rc == [128]
+    branch, merge_sha = get_head(repo)
+    assert branch == "main"
+    assert parse_commit(read_object(repo, merge_sha)[1]).parent_shas == [c_main, c_feat]
+    assert resolve_ref(repo, "other") == c_main
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+
+
+@pytest.mark.parametrize(("head_file", "head_after", "now"), [
+    pytest.param("ref: refs/heads/other\n", "other", "other", id="HEAD_naming_a_branch_at_the_same_commit"),
+    pytest.param("{main}\n", None, "detached HEAD", id="HEAD_detached_at_the_same_commit"),
+])
+def test_clean_merge_refuses_to_commit_when_head_was_changed_by_hand(
+    repo: Path, diverged, monkeypatch, capsys, head_file, head_after, now
+):
+    """
+    A clean merge records its commit only on the branch and commit it merged into. A
+    pygit command cannot move HEAD in between (HEAD.lock), but a write that bypasses the
+    lock can (another tool, an edit by hand): then merge refuses (128) and commits
+    nothing, even when HEAD now names a branch or a detached HEAD at the same commit.
     """
     c_main, _ = diverged
-    _between_the_lock_sections(monkeypatch, lambda: (second_command(), capsys.readouterr()))
+    content = head_file.format(main=c_main)
+    _between_the_lock_sections(monkeypatch, lambda: (repo / ".pygit" / "HEAD").write_text(content))
+    capsys.readouterr()
 
     assert main(["merge", "feature"]) == 128
 
@@ -697,27 +728,9 @@ def test_clean_merge_refuses_to_commit_when_head_moved_to_another_branch(
         "nothing committed\n")
 
 
-def test_clean_merge_refuses_when_a_commit_recorded_the_merge_first(repo: Path, diverged, monkeypatch):
-    """
-    A `pygit commit` run in between finds MERGE_HEAD and the merged index, and records
-    the merge itself. merge then refuses (128) instead of recording a second merge
-    commit on top of it.
-    """
-    c_main, c_feat = diverged
-    _between_the_lock_sections(monkeypatch, lambda: main(["commit", "-m", "by commit", "--author", "A <a@example.com>",
-                                                          "--date", "1700000300 +0000"]))
-
-    assert main(["merge", "feature"]) == 128
-
-    branch, head_sha = get_head(repo)
-    recorded = parse_commit(read_object(repo, head_sha)[1])
-    assert (branch, recorded.parent_shas, recorded.message) == ("main", [c_main, c_feat], "by commit\n")
-    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
-
-
 def test_clean_merge_refuses_when_the_branch_lost_its_commit(repo: Path, diverged, monkeypatch, capsys):
-    """HEAD still names main, but main's ref was removed in between (main has no commit
-    now): that is not where the merge was made either, so merge refuses and says so."""
+    """HEAD still names main, but main's ref was removed by hand in between (main has
+    no commit now): that is not where the merge was made either, so merge refuses."""
     c_main, _ = diverged
     _between_the_lock_sections(monkeypatch, lambda: (repo / ".pygit" / "refs" / "heads" / "main").unlink())
     capsys.readouterr()

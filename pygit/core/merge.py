@@ -25,18 +25,17 @@ from pygit import names
 from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError, find_merge_base
 from pygit.algo.merge import merge3
 from pygit.core.checkout import CheckoutPlan, Version, apply_checkout_plan, plan_checkout
-from pygit.core.commit import MergeParent, commit, parse_commit
+from pygit.core.commit import MergeParent, commit_holding_head, parse_commit
 from pygit.core.identity import resolve_identity
 from pygit.core.index import MODE_SYMLINK, Index, IndexEntry, update_index
 from pygit.core.log import load_commit_graph
 from pygit.core.refs import (
+    HeadLock,
     RefError,
     UnsupportedRevisionError,
     clear_merge_state,
-    get_head,
     matched_ref,
     resolve_commit,
-    update_head,
     write_merge_state,
 )
 from pygit.core.worktree import BeyondSymlinkError, is_gone, is_modified, symlinked_parent
@@ -480,7 +479,8 @@ class MergeResult:
 
 def _reset_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, str]]) -> None:
     """
-    git's `reset --merge` to HEAD, then forget the merge state. Runs inside update_index().
+    git's `reset --merge` to HEAD. Runs inside update_index(); the caller forgets the
+    merge state once the index is written.
 
     Since a merge starts only when the index equals HEAD, every path whose index entry
     now differs from HEAD (conflicted, or merged differently) was changed by the merge,
@@ -509,27 +509,31 @@ def _reset_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, 
         removes=[p for p in changed if p not in head_tree],
     )
     apply_checkout_plan(repo_root, plan, index)
-    # Forgotten while index.lock is held: a commit waiting for the lock must not find the
-    # reset index (HEAD's tree) with MERGE_HEAD still there, which would record a "merge"
-    # commit without any of the other branch's changes.
-    clear_merge_state(repo_root)
 
 
 def abort_merge(repo_root: Path) -> None:
     """
     Abort the in-progress merge: restore the paths the merge changed to HEAD (keeping
     unrelated local edits), then forget the merge state.
+
+    git's order (DD Section 4.4): the index is written first and the merge state is
+    removed last, so an abort that fails or is interrupted on the way leaves MERGE_HEAD,
+    and running `merge --abort` again finishes it. All of it runs under HEAD.lock: a
+    commit cannot run in between and record the reset index (HEAD's tree) as a "merge"
+    with the MERGE_HEAD still there.
     """
-    merge_head_path = repo_root / ".pygit" / "MERGE_HEAD"
-    if not merge_head_path.exists():
-        raise NoMergeToAbortError("There is no merge to abort (MERGE_HEAD missing).")
+    with HeadLock(repo_root) as head:
+        merge_head_path = repo_root / ".pygit" / "MERGE_HEAD"
+        if not merge_head_path.exists():
+            raise NoMergeToAbortError("There is no merge to abort (MERGE_HEAD missing).")
 
-    _, head_sha = get_head(repo_root)
-    if head_sha is None:
-        raise NoMergeToAbortError("There is no merge to abort.")
+        _, head_sha = head.read()
+        if head_sha is None:
+            raise NoMergeToAbortError("There is no merge to abort.")
 
-    head_tree = flatten_tree(repo_root, parse_commit(read_object(repo_root, head_sha)[1]).tree_sha)
-    update_index(repo_root, lambda index: _reset_merge(repo_root, index, head_tree))
+        head_tree = flatten_tree(repo_root, parse_commit(read_object(repo_root, head_sha)[1]).tree_sha)
+        update_index(repo_root, lambda index: _reset_merge(repo_root, index, head_tree))
+        clear_merge_state(repo_root)
 
 
 # What a merged name is called in the default message, by the ref it resolved through.
@@ -571,14 +575,28 @@ def merge(
     High-level merge orchestrator (DD Section 5.2, 5.3, 7 M5).
     Already up to date, fast-forward (a two-tree switch to the target, like checkout),
     or a 3-way merge with the Lowest Common Ancestor as base.
+
+    All of it runs under HEAD.lock (DD Section 4.4), from reading HEAD and the merge
+    state to moving HEAD or recording the merge commit: no other command can switch
+    branches, commit or end the merge in between.
     """
+    with HeadLock(repo_root) as head:
+        return _merge_holding_head(repo_root, head, branch_or_commit, message)
+
+
+def _merge_holding_head(
+    repo_root: Path,
+    head: HeadLock,
+    branch_or_commit: str,
+    message: Optional[str],
+) -> MergeResult:
     # Guard against starting a merge while an unmerged conflict exists
     merge_head_path = repo_root / ".pygit" / "MERGE_HEAD"
     if merge_head_path.exists() or Index.read_from(repo_root).has_conflicts():
         raise UnresolvedMergeError()
 
     # Resolve HEAD and Target
-    current_branch, head_sha = get_head(repo_root)
+    current_branch, head_sha = head.read()
     try:
         target_sha = resolve_commit(repo_root, branch_or_commit)
     except UnsupportedRevisionError:
@@ -597,7 +615,7 @@ def merge(
         target_tree = flatten_tree(repo_root, tree_of(target_sha))
         update_index(repo_root, lambda index: _fast_forward_worktree(repo_root, index, {}, target_tree,
                                                                      REFUSED_INTO_UNBORN))
-        update_head(repo_root, target_sha, expected_old_sha=None)
+        head.move(target_sha, expected_old_sha=None)
         return MergeResult(status=MergeStatus.FAST_FORWARD, head_sha=target_sha, target_sha=target_sha)
 
     # Build Commit DAG & Compute Merge Base (LCA)
@@ -626,7 +644,7 @@ def merge(
     if merge_base == head_sha:
         target_tree = flatten_tree(repo_root, tree_of(target_sha))
         update_index(repo_root, lambda index: _fast_forward_worktree(repo_root, index, head_tree, target_tree))
-        update_head(repo_root, target_sha, expected_old_sha=head_sha)
+        head.move(target_sha, expected_old_sha=head_sha)
         return MergeResult(
             status=MergeStatus.FAST_FORWARD,
             head_sha=target_sha,
@@ -673,8 +691,9 @@ def merge(
     # state last. The second parent and the HEAD merged into are passed, not read again
     # (DD 4.4): a command run since the index was written cannot change them, and if it
     # moved HEAD the commit refuses.
-    commit_sha = commit(repo_root, message=merge_msg,
-                        merge=MergeParent(sha=target_sha, into_branch=current_branch, into_sha=head_sha)).commit_sha
+    commit_sha = commit_holding_head(
+        head, message=merge_msg, merge=MergeParent(sha=target_sha, into_branch=current_branch, into_sha=head_sha),
+    ).commit_sha
     return MergeResult(
         status=MergeStatus.CLEAN,
         head_sha=commit_sha,

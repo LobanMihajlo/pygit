@@ -32,17 +32,21 @@ reads it via `git --git-dir=.pygit`.
   options record per mode (e.g. `ListBranches`/`CreateBranch`/`DeleteBranches`), or a
   `CommandLineError` with git's exit code; no flag of one mode is silently ignored in another.
 - Every state-file mutation (HEAD, refs, index) goes through `storage.lockfile.LockFile`;
-  read-check-write must happen while the lock is held. Write-once merge state (MERGE_HEAD,
-  MERGE_MSG) uses `storage.fs.atomic_write`, written while index.lock is held (DD 4.4). Objects are written tmp → fsync → `os.replace`
-  → fsync dir (DD 4.1).
+  read-check-write must happen while the lock is held. A command that reads HEAD and changes
+  what depends on it (`commit`, `checkout`, `merge`, `merge --abort`, `branch -d`/`-f`) holds
+  `refs.HeadLock` (HEAD.lock) for its whole run (DD 4.2); HEAD is written only through it.
+  Locks are taken in one order: HEAD.lock, index.lock, a branch's lock. Write-once merge
+  state (MERGE_HEAD, MERGE_MSG) uses `storage.fs.atomic_write`, written while index.lock is
+  held (DD 4.4). Objects are written tmp → fsync → `os.replace` → fsync dir (DD 4.1).
 - Worktree ↔ index rules live in `core/worktree.py` (`read_worktree_blob`, `is_modified`,
   `materialize_entry`; index entries from a stat: `IndexEntry.from_stat`). Reuse them; don't re-derive modes or stat checks elsewhere.
 - Where the other shared rules live:
   - index read-modify-write: `update_index` (`core/index.py`), which holds index.lock from the
     read to the write; `commit` holds index.lock too (from reading the index and MERGE_HEAD to
     moving HEAD and clearing the merge state) without writing the index; a clean merge records
-    its commit through `commit()`, and checkout and `merge --abort` clear the merge state inside
-    their `update_index` callback, so the merge state never changes outside index.lock;
+    its commit through `commit_holding_head()` under its own HEAD.lock; every command that
+    reads or changes the merge state holds HEAD.lock, so the merge state never changes under a
+    command that has read it;
   - two-tree switches, used by checkout and by fast-forward merges: `plan_checkout` /
     `apply_checkout_plan` (`core/checkout.py`);
   - 3-way tree merge: the pure `plan_tree_merge` in `core/merge.py`;
@@ -179,10 +183,6 @@ reads it via `git --git-dir=.pygit`.
   Unicode database, git's from its own table; where their Unicode versions differ, so
   can a width (a character Python's version does not assign yet, such as U+2FFC, is
   one column for pygit and two for a newer git). The tests use assigned characters.
-- Shared with git: checkout and fast-forward merges release index.lock when they write the new
-  index and move HEAD afterwards (the DD 4.4 order: files, index, HEAD). A `commit` running in
-  that gap reads the new index with the old HEAD and commits the target's tree onto the old
-  branch. Closing it would mean moving HEAD while index.lock is held.
 - Tests only: the syscall fault injector does not hook os.symlink/os.unlink/os.rmdir, so symlink
   creation and deletions are never failure points (covered by targeted crash tests where it
   matters).

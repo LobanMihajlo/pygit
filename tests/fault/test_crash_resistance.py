@@ -40,7 +40,8 @@ def test_crash_before_ref_lock_replace_leaves_stale_lock(tmp_path: Path, monkeyp
 
     Verifies:
     1. Process terminates with code 137 without running context manager rollback.
-    2. Stale main.lock remains on disk, and index.lock too: commit holds it throughout.
+    2. Stale main.lock remains on disk, and HEAD.lock and index.lock too: commit holds
+       them throughout.
     3. refs/heads/main retains its previous valid commit SHA (atomic protection).
     4. Subsequent commit attempt fails-fast with 'lock exists' diagnostic.
     5. Manual deletion of the stale locks cleanly unblocks subsequent commits.
@@ -91,8 +92,10 @@ sys.exit(main(["commit", "-m", "Crashed commit", "--author", "Author <author@exa
     # Invariant 1: Stale lock exists on disk because __exit__ could not run
     lock_file = repo / ".pygit" / "refs" / "heads" / "main.lock"
     index_lock = repo / ".pygit" / "index.lock"
+    head_lock = repo / ".pygit" / "HEAD.lock"
     assert lock_file.is_file(), "Stale main.lock was not left on disk"
     assert index_lock.is_file(), "Stale index.lock was not left on disk"
+    assert head_lock.is_file(), "Stale HEAD.lock was not left on disk"
 
     # Invariant 2: Ref is NOT modified (still at parent commit)
     branch, current_sha = get_head(repo)
@@ -113,6 +116,7 @@ sys.exit(main(["commit", "-m", "Crashed commit", "--author", "Author <author@exa
     # Invariant 4: User manually removes the stale locks -> subsequent commit succeeds
     lock_file.unlink()
     index_lock.unlink()
+    head_lock.unlink()
     success_res = subprocess.run(
         [sys.executable, "-m", "pygit", "commit", "-m", "Success commit", "--author", "Author <author@example.com>", "--date", "1700000002 +0000"],
         cwd=repo,
@@ -435,9 +439,9 @@ def test_crash_in_the_middle_of_the_merge_worktree_update(
     """
     DD Section 4.4: killed after the merge's first worktree file is written. MERGE_HEAD
     and MERGE_MSG are already there (they are written before any worktree file), so the
-    interrupted merge is recognisable; index and HEAD are untouched and index.lock is
-    left behind. The documented recovery: remove the lock, `checkout --force <branch>`,
-    which also ends the merge.
+    interrupted merge is recognisable; index and HEAD are untouched, and HEAD.lock (held
+    for the whole merge) and index.lock are left behind. The documented recovery: remove
+    both locks, `checkout --force <branch>`, which also ends the merge.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -467,9 +471,11 @@ worktree.write_file = write_then_die
     assert (repo / ".pygit" / "index").read_bytes() == index_before
     assert get_head(repo) == head_before
     assert (repo / ".pygit" / "index.lock").exists()
+    assert (repo / ".pygit" / "HEAD.lock").exists()
     assert run_git_fsck(repo).returncode == 0
 
     (repo / ".pygit" / "index.lock").unlink()
+    (repo / ".pygit" / "HEAD.lock").unlink()
     assert _pygit(repo, "checkout", "--force", "main").returncode == 0
     assert git_listing.status(repo) == ""
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()
@@ -483,8 +489,9 @@ def test_crash_between_the_merge_index_and_the_merge_commit(
     """
     DD Section 4.4: a clean merge killed after the index and worktree hold the merge
     result, before the merge commit is written. MERGE_HEAD marks the merge as in
-    progress, so both documented recoveries work: `commit` finishes the merge (two
-    parents, the merged tree), `merge --abort` goes back to HEAD.
+    progress, and HEAD.lock (held for the whole merge) is left behind. Once it is
+    removed, both documented recoveries work: `commit` finishes the merge (two parents,
+    the merged tree), `merge --abort` goes back to HEAD.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -501,7 +508,7 @@ def test_crash_between_the_merge_index_and_the_merge_commit(
 import pygit.core.merge as merge
 def die(*args, **kwargs):
     os._exit(137)
-merge.commit = die
+merge.commit_holding_head = die
 """
     assert _run_pygit_until(repo, patch, ["merge", "feat"]) == 137
 
@@ -510,6 +517,7 @@ merge.commit = die
     assert git_listing.staged(repo) == git_listing.tree(repo, merged_tree)
     assert not (repo / ".pygit" / "index.lock").exists()
     assert run_git_fsck(repo).returncode == 0
+    (repo / ".pygit" / "HEAD.lock").unlink()
 
     if recovery == "commit":
         assert _pygit(repo, "commit", "--author", "A <a@example.com>", "--date", "1700000300 +0000").returncode == 0
@@ -535,9 +543,9 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
     reverse would risk losing the second parent silently. The leftover is visible: a new
     `merge` refuses, and the next commit would get a second parent again. The
     documented recovery, `merge --abort`, only clears the merge state (the index equals
-    HEAD), so the next commit has one parent. The commit dies holding index.lock (a clean
-    merge records its commit with `commit` too), so the stale lock is removed first (as
-    for any lock left by a crash).
+    HEAD), so the next commit has one parent. The commit dies holding HEAD.lock and
+    index.lock (a clean merge records its commit with `commit` too), so the stale locks
+    are removed first (as for any lock left by a crash).
 
     committed_by: the clean merge commits itself, or `commit` finishes an interrupted
     merge (state left by a crash just before the merge's own commit).
@@ -554,8 +562,9 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
         patch = f"import pygit.core.commit as c\nc.clear_merge_state = lambda *a, **k: {die_at}\n"
         assert _run_pygit_until(repo, patch, ["merge", "feat"]) == 137
     else:
-        patch = f"import pygit.core.merge as m\nm.commit = lambda *a, **k: {die_at}\n"
+        patch = f"import pygit.core.merge as m\nm.commit_holding_head = lambda *a, **k: {die_at}\n"
         assert _run_pygit_until(repo, patch, ["merge", "feat"]) == 137
+        (repo / ".pygit" / "HEAD.lock").unlink()  # the crash left it; the commit below needs it
         patch = f"import pygit.core.commit as c\nc.clear_merge_state = lambda *a, **k: {die_at}\n"
         args = ["commit", "--author", "A <a@example.com>", "--date", "1700000300 +0000"]
         assert _run_pygit_until(repo, patch, args) == 137
@@ -565,12 +574,13 @@ def test_crash_between_the_merge_commit_and_clearing_the_merge_state(
     parents = subprocess.run([*git, "rev-parse", "HEAD^@"], capture_output=True, text=True, check=True).stdout
     assert parents.split() == [main_sha, feat_sha]  # the merge commit is in the history
     assert (repo / ".pygit" / "MERGE_HEAD").read_text() == f"{feat_sha}\n"  # ...and the state survived
-    assert _pygit(repo, "merge", "feat").returncode == 128  # "Merging is not possible ..."
     assert run_git_fsck(repo).returncode == 0
 
-    index_lock = repo / ".pygit" / "index.lock"
-    assert index_lock.exists()
-    index_lock.unlink()
+    for lock in ("index.lock", "HEAD.lock"):
+        assert (repo / ".pygit" / lock).exists()
+        (repo / ".pygit" / lock).unlink()
+    refused = _pygit(repo, "merge", "feat")
+    assert refused.returncode == 128 and "lock" not in refused.stderr  # refused for MERGE_HEAD
     assert _pygit(repo, "merge", "--abort").returncode == 0
     assert get_head(repo)[1] == head_sha
     assert not (repo / ".pygit" / "MERGE_HEAD").exists()

@@ -14,8 +14,14 @@ from pygit.algo.graph import find_merge_base
 from pygit.cli import main
 from pygit.core.commit import Commit, serialize_commit
 from pygit.core.log import UnreadableParentError, load_commit_graph, traverse_commits
-from pygit.core.refs import get_head, update_head
+from pygit.core.refs import HeadLock, get_head
 from pygit.storage.objects import write_object
+
+
+def _move_head(repo: Path, sha: str, expected_old_sha):
+    """Move what HEAD names, as a command does: through HEAD.lock."""
+    with HeadLock(repo) as head:
+        head.move(sha, expected_old_sha=expected_old_sha)
 
 
 def test_log_single_commit_default(repo: Path, capsys: pytest.CaptureFixture):
@@ -151,7 +157,7 @@ def test_log_merge_commit_formatting(repo: Path, capsys: pytest.CaptureFixture):
     merge = Commit(tree_sha, "A", "a@ex.com", 200, "+0000", "A", "a@ex.com", 200, "+0000", "merge commit", [sha_c1, sha_c2])
     sha_merge = write_object(repo, "commit", serialize_commit(merge))
 
-    update_head(repo, sha_merge, expected_old_sha=base_sha)
+    _move_head(repo, sha_merge, expected_old_sha=base_sha)
 
     res = main(["log", "-n", "1"])
     assert res == 0
@@ -178,7 +184,7 @@ def test_log_first_parent_flag(repo: Path, capsys: pytest.CaptureFixture):
     merge = Commit(tree_sha, "A", "a@ex.com", 200, "+0000", "A", "a@ex.com", 200, "+0000", "merge", [sha_c1, sha_c2])
     sha_merge = write_object(repo, "commit", serialize_commit(merge))
 
-    update_head(repo, sha_merge, expected_old_sha=base_sha)
+    _move_head(repo, sha_merge, expected_old_sha=base_sha)
 
     capsys.readouterr()
     # First parent must visit sha_merge -> sha_c1 -> base_sha, ignoring sha_c2

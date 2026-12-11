@@ -10,7 +10,7 @@ from typing import List, Optional, Tuple
 from pygit import names
 from pygit.algo.graph import is_ancestor
 from pygit.core.log import load_commit_graph
-from pygit.core.refs import RefError, delete_ref, get_head, head_branch, is_valid_refname, resolve_commit
+from pygit.core.refs import HeadLock, RefError, delete_ref, get_head, head_branch, is_valid_refname, resolve_commit
 from pygit.storage.fs import remove_empty_parents
 from pygit.storage.lockfile import LockFile
 
@@ -121,7 +121,20 @@ def create_branch(
     Create a new branch pointing to start_point (or HEAD commit).
     Writes atomically via LockFile.
     Returns the resolved target commit SHA.
+
+    With force (-f), an existing branch is moved, but never the branch HEAD is on
+    (check_new_branch): that is decided under HEAD.lock (DD Section 4.2), so a checkout
+    cannot switch to the branch between the check and the write. Without force no
+    existing branch changes, and HEAD.lock is not needed: `checkout -b`, which holds it,
+    creates its branch here.
     """
+    if force:
+        with HeadLock(repo_root):
+            return _create_branch(repo_root, branch_name, start_point, force)
+    return _create_branch(repo_root, branch_name, start_point, force)
+
+
+def _create_branch(repo_root: Path, branch_name: str, start_point: Optional[str], force: bool) -> str:
     check_new_branch(repo_root, branch_name, force)
 
     # Resolve commit to point to
@@ -150,13 +163,21 @@ def delete_branch(
 
     Refused: the current branch, and without force a branch whose tip is not reachable
     from HEAD ("not fully merged"): its commits would be left unreachable, and gc would
-    eventually delete them. The check and the deletion happen under the branch's lock.
+    eventually delete them. The check and the deletion happen under the branch's lock,
+    and under HEAD.lock (DD Section 4.2): the current branch and HEAD's commit cannot
+    change between the checks and the deletion.
     """
     not_found = RefError(f"branch '{branch_name}' not found", exit_code=1)
     if not is_valid_branch_name(branch_name):
         raise not_found  # git: an invalid name names no branch
+    with HeadLock(repo_root) as head:
+        return _delete_branch_holding_head(repo_root, head, branch_name, force, not_found)
 
-    current_branch, head_sha = get_head(repo_root)
+
+def _delete_branch_holding_head(
+    repo_root: Path, head: HeadLock, branch_name: str, force: bool, not_found: RefError
+) -> str:
+    current_branch, head_sha = head.read()
     if current_branch == branch_name:
         raise RefError(f"cannot delete branch '{branch_name}' used by worktree at '{repo_root}'", exit_code=1)
 

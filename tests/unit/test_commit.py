@@ -630,20 +630,17 @@ def test_commit_during_a_clean_merge_commit_is_refused(repo: Path, monkeypatch: 
     assert main(["add", "g.txt"]) == 0 and main(["commit", "-m", "main", *_AUTHOR]) == 0
     _, main_sha = get_head(repo)
     feat_sha = (repo / ".pygit" / "refs" / "heads" / "feat").read_text().strip()
-    import pygit.core.commit as commit_module
-    import pygit.core.merge as merge_module
+    from pygit.core.refs import HeadLock
 
     commit_codes = []
+    real_move = HeadLock.move
 
-    def moving_head_then_commit(real):
-        def update_head(*args, **kwargs):
-            real(*args, **kwargs)
+    def move_then_commit(self, *args, **kwargs):
+        real_move(self, *args, **kwargs)
+        if not commit_codes:  # once: the sneaked-in commit moves HEAD through here too
             commit_codes.append(main(["commit", "-m", "sneaked in", *_AUTHOR]))
-        return update_head
 
-    # whichever module moves HEAD for the merge commit
-    monkeypatch.setattr(commit_module, "update_head", moving_head_then_commit(commit_module.update_head))
-    monkeypatch.setattr(merge_module, "update_head", moving_head_then_commit(merge_module.update_head))
+    monkeypatch.setattr(HeadLock, "move", move_then_commit)
 
     assert main(["merge", "feat"]) == 0
     assert commit_codes == [128]
