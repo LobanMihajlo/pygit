@@ -6,6 +6,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from pygit.errors import unable_to_remove, warn
+
 
 def fsync_file(fd: int) -> None:
     """Flush file data and metadata to permanent storage."""
@@ -105,6 +107,6 @@ def atomic_write(target_path: Path, data: bytes, tmp_prefix: str = "tmp_") -> No
         if os.path.exists(tmp_file_path):
             try:
                 os.unlink(tmp_file_path)
-            except OSError:
-                pass
+            except OSError as exc:  # the error raised below says what failed; this one stays
+                warn(unable_to_remove(tmp_file_path, exc))
         raise

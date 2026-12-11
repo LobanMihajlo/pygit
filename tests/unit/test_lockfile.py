@@ -93,6 +93,35 @@ def test_lockfile_rollback_on_exception(temp_dir: Path):
     assert target.read_bytes() == b"original content"
 
 
+def test_a_lock_file_that_cannot_be_deleted_stays_with_a_warning(temp_dir: Path, monkeypatch, capsys):
+    """
+    The rollback deletes the lock file; when that fails, the file stays and every later
+    command will refuse it ("lock exists"), so the failure is not swallowed: a warning
+    names the file. The error that started the rollback is still raised.
+    """
+    target = temp_dir / "state.txt"
+    target.write_bytes(b"original content")
+    lock_path = temp_dir / "state.txt.lock"
+    real_unlink = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        if str(path) == str(lock_path):
+            raise OSError(5, "Input/output error", str(path))
+        return real_unlink(path, *args, **kwargs)
+    monkeypatch.setattr(os, "unlink", unlink)
+
+    with pytest.raises(RuntimeError, match="^simulated failure$"):
+        with LockFile(target) as lock:
+            lock.write(b"uncommitted changes")
+            raise RuntimeError("simulated failure")
+
+    assert capsys.readouterr().err == f"warning: unable to remove '{lock_path}': Input/output error\n"
+    assert lock_path.exists()
+    assert target.read_bytes() == b"original content"
+    monkeypatch.setattr(os, "unlink", real_unlink)
+    lock_path.unlink()
+
+
 def test_lockfile_rollback_on_keyboard_interrupt(temp_dir: Path):
     target = temp_dir / "state.txt"
     lock_path = temp_dir / "state.txt.lock"

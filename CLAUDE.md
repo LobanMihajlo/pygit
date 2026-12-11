@@ -57,6 +57,9 @@ reads it via `git --git-dir=.pygit`.
   fatal by default, 1 for a refused operation) and its message has no `fatal:`/`error:`
   prefix (`report()` adds it). `cli.main` is the one handler; a command catches an error
   only to print something of its own (commit's "nothing to commit" status, log's texts).
+  A failure after the command's change is complete (removing a lock it did not write, a
+  MERGE_MSG once MERGE_HEAD is gone, a temporary file) is a warning through
+  `pygit.errors.warn` naming the file that stayed, as git warns; the exit code is kept.
 
 ## Commands
 
@@ -79,8 +82,10 @@ reads it via `git --git-dir=.pygit`.
 
 ## Testing conventions
 
-- Layers: `unit/`, `compat/` (real git is the oracle), `fault/` (syscall fault injection, short
-  writes, `os._exit(137)` crash tests, and `test_contention.py`: six real processes released by
+- Layers: `unit/`, `compat/` (real git is the oracle), `fault/` (syscall fault injection: the
+  injector replaces the fd calls and os.replace and sees every other change through an audit
+  hook; each traced run checks that the injector saw every file the command changed; failure,
+  short-write and `os._exit(137)` kill loops at every call, and `test_contention.py`: six real processes released by
   a barrier, checking invariants, not one window; `PYGIT_CONTENTION_ROUNDS` sets the rounds),
   `property/` (Hypothesis), `performance/` (DD 6.5: a time budget and a correctness oracle per
   scenario, plus n vs 2n scaling; marked `performance`).
@@ -197,6 +202,3 @@ reads it via `git --git-dir=.pygit`.
   Unicode database, git's from its own table; where their Unicode versions differ, so
   can a width (a character Python's version does not assign yet, such as U+2FFC, is
   one column for pygit and two for a newer git). The tests use assigned characters.
-- Tests only: the syscall fault injector does not hook os.symlink/os.unlink/os.rmdir, so symlink
-  creation and deletions are never failure points (covered by targeted crash tests where it
-  matters).

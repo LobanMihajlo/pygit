@@ -188,6 +188,34 @@ def test_atomic_write(temp_repo):
     assert target.read_bytes() == content
 
 
+def test_atomic_write_warns_about_a_temporary_file_it_cannot_remove(temp_repo, monkeypatch, capsys):
+    """
+    When the rename fails, atomic_write deletes its temporary file and raises the
+    rename's error; if the deletion fails too, the file stays and a warning names it.
+    """
+    import pygit.storage.fs as fs
+    target = temp_repo / "f"
+    target.write_bytes(b"old")
+
+    def replace(src, dst):
+        raise OSError(errno.EIO, "Input/output error")
+
+    def unlink(path):
+        raise OSError(errno.EIO, "Input/output error")
+    monkeypatch.setattr(fs.os, "replace", replace)
+    monkeypatch.setattr(fs.os, "unlink", unlink)
+
+    with pytest.raises(OSError, match=r"^\[Errno 5\] Input/output error$"):
+        atomic_write(target, b"new")
+
+    monkeypatch.undo()
+    leftovers = [p for p in temp_repo.iterdir() if p.name.startswith("tmp_")]
+    assert len(leftovers) == 1
+    assert capsys.readouterr().err == f"warning: unable to remove '{leftovers[0]}': Input/output error\n"
+    assert target.read_bytes() == b"old"
+    leftovers[0].unlink()
+
+
 def test_pygit_init_fresh_and_reinit(temp_repo, capsys):
     target_repo = temp_repo / "new_repo"
 

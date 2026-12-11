@@ -9,7 +9,7 @@ import re
 from typing import Callable, Dict, Optional, Tuple
 
 from pygit import names
-from pygit.errors import PygitError
+from pygit.errors import PygitError, unable_to_remove, warn
 from pygit.storage.fs import atomic_write, fsync_dir
 from pygit.storage.lockfile import LockExistsError, LockFile
 from pygit.storage.objects import ObjectNotFoundError, read_object
@@ -305,14 +305,21 @@ def write_merge_state(repo_root: Path, merge_head_sha: str, message: str) -> Non
 def clear_merge_state(repo_root: Path) -> None:
     """
     Forget an in-progress merge (MERGE_HEAD is a pseudo-ref, MERGE_MSG its message).
-    A missing file is fine; any other error is raised, because a MERGE_HEAD that
-    silently survives would turn the next commit into a merge commit.
+    A missing file is fine. MERGE_HEAD goes first, and an error removing it is raised:
+    a MERGE_HEAD that survives would turn the next commit into a merge commit. Once it
+    is gone the merge is over, and a MERGE_MSG left behind is read by nothing (commit
+    reads it only with MERGE_HEAD): an error removing it is a warning.
     """
     for name in MERGE_STATE_FILES:
+        path = repo_root / ".pygit" / name
         try:
-            os.unlink(repo_root / ".pygit" / name)
+            os.unlink(path)
         except FileNotFoundError:
             pass
+        except OSError as exc:
+            if name == "MERGE_HEAD":
+                raise
+            warn(unable_to_remove(path, exc))
 
 
 # Where git looks for a name, in order (gitrevisions(7), "<refname>"): the first one that

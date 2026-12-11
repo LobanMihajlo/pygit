@@ -7,8 +7,13 @@ An error carries git's exit code for it: 128 when the command cannot go on (git'
 printed as "error: ..."). The message is the text after that prefix; `report()` adds
 the prefix, so no message carries one and every command prints an error the same way.
 cli.main is the one place that turns an error into output and an exit code.
+
+A warning is the one other thing pygit writes to stderr: a failure that leaves the
+command's change complete, such as a file whose removal failed after it (git's
+"warning: unable to unlink ..."). The exit code stays the command's own.
 """
 
+import sys
 from typing import Optional
 
 
@@ -28,3 +33,14 @@ class PygitError(Exception):
         """The text written to stderr, without the final newline."""
         prefix = self.prefix or ("fatal" if self.exit_code == 128 else "error")
         return f"{prefix}: {self}"
+
+
+def warn(message: str) -> None:
+    """Write "warning: <message>" to stderr (see the module docstring)."""
+    sys.stderr.write(f"warning: {message}\n")
+
+
+def unable_to_remove(path: object, exc: OSError) -> str:
+    """The warning text for a removal that failed: the file stays."""
+    return f"unable to remove '{path}': {exc.strerror or exc}"
+

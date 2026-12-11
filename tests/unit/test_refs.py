@@ -340,6 +340,22 @@ def test_clear_merge_state_removes_merge_head_and_msg_and_accepts_missing_files(
     assert not (repo / ".pygit" / "MERGE_MSG").exists()
 
 
+def test_clear_merge_state_warns_when_only_merge_msg_cannot_be_removed(repo: Path, capsys):
+    """
+    MERGE_HEAD goes first: once it is gone the merge is over, and a MERGE_MSG left
+    behind is read by nothing (commit reads it only with MERGE_HEAD). Failing to remove
+    it is a warning that names it, not an error after a finished merge or abort.
+    """
+    (repo / ".pygit" / "MERGE_HEAD").write_text("0" * 40 + "\n")
+    (repo / ".pygit" / "MERGE_MSG").mkdir()  # unlink() of a directory fails
+
+    clear_merge_state(repo)
+
+    assert capsys.readouterr().err == f"warning: unable to remove '{repo / '.pygit' / 'MERGE_MSG'}': Is a directory\n"
+    assert not (repo / ".pygit" / "MERGE_HEAD").exists()
+    (repo / ".pygit" / "MERGE_MSG").rmdir()
+
+
 def test_clear_merge_state_raises_when_merge_head_cannot_be_removed(repo: Path):
     """A MERGE_HEAD that silently survives would make the next commit a merge commit."""
     (repo / ".pygit" / "MERGE_HEAD").mkdir()  # unlink() of a directory fails

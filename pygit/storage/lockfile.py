@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from pygit.errors import PygitError
+from pygit.errors import PygitError, unable_to_remove, warn
 from pygit.storage.fs import fsync_dir, fsync_file, write_all
 
 
@@ -131,7 +131,11 @@ class LockFile:
         fsync_dir(self.target.parent)
 
     def _release(self) -> None:
-        """Roll back: close our descriptor if open, delete our lock file, keep the target."""
+        """
+        Roll back: close our descriptor if open, delete our lock file, keep the target.
+        A lock file that cannot be deleted stays, and every later command refuses it
+        with "lock exists": a warning names it, since nothing else would (git warns too).
+        """
         if self.fd is not None:
             try:
                 os.close(self.fd)
@@ -140,8 +144,10 @@ class LockFile:
             self.fd = None
         try:
             os.unlink(str(self.lock_path))
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError as exc:
+            warn(unable_to_remove(self.lock_path, exc))
         self._state = _State.RELEASED
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
