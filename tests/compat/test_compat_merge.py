@@ -436,8 +436,9 @@ MERGE_VERSIONS = [  # (git mode, blob content); edits on lines 1, 3 and 5 of the
     (0o100644, b"1\r\n2\r\nQ\r\n4\r\n5\r\n"),  # 23: line 3 edited differently
 ]
 # Versions git finds similar enough to pair as a rename; versions of different groups
-# share no line.
-SIMILAR_GROUPS = [set(range(7)), set(range(11, 15)), set(range(15, 21)), set(range(21, 24))]
+# share no line. The CRLF versions are in the group of 0-6: git's rename similarity
+# ignores the CR of a CRLF pair in text, so 1\r\n2\r\n... and 1\n2\n... share every line.
+SIMILAR_GROUPS = [set(range(7)) | set(range(21, 24)), set(range(11, 15)), set(range(15, 21))]
 
 
 @dataclass(frozen=True)

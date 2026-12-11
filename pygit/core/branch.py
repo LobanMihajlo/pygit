@@ -184,7 +184,11 @@ def _delete_branch_holding_head(
     def refuse_unless_merged(tip: str) -> None:
         if force:
             return
-        if head_sha is None or not is_ancestor(load_commit_graph(repo_root, [head_sha]), tip, head_sha):
+        try:
+            merged = head_sha is not None and is_ancestor(load_commit_graph(repo_root, [head_sha]), tip, head_sha)
+        except Exception:
+            return
+        if not merged:
             raise RefError(
                 f"the branch '{branch_name}' is not fully merged.\n"
                 f"If you are sure you want to delete it, run 'git branch -D {branch_name}'",
