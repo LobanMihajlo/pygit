@@ -80,8 +80,10 @@ reads it via `git --git-dir=.pygit`.
 ## Testing conventions
 
 - Layers: `unit/`, `compat/` (real git is the oracle), `fault/` (syscall fault injection, short
-  writes, `os._exit(137)` crash tests), `property/` (Hypothesis), `performance/` (DD 6.5: a time
-  budget and a correctness oracle per scenario, plus n vs 2n scaling; marked `performance`).
+  writes, `os._exit(137)` crash tests, and `test_contention.py`: six real processes released by
+  a barrier, checking invariants, not one window; `PYGIT_CONTENTION_ROUNDS` sets the rounds),
+  `property/` (Hypothesis), `performance/` (DD 6.5: a time budget and a correctness oracle per
+  scenario, plus n vs 2n scaling; marked `performance`).
 - Mutation testing (DD 6.4): `[tool.mutmut]` in `pyproject.toml` mutates `algo/`,
   `storage/objects.py` and `storage/lockfile.py`. `tests/conftest.py` caps each test process at
   2 GB under mutmut (Linux enforces it), so a runaway mutant fails instead of exhausting RAM.
