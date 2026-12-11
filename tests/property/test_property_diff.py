@@ -4,8 +4,12 @@ Mathematically proves reversibility, identity, and symmetry across pseudo-random
 """
 
 import itertools
+
 from hypothesis import example, given, settings
 import hypothesis.strategies as st
+import pytest
+
+from generators import draws, files, share
 
 from pygit.algo.diff import (
     apply_patch,
@@ -21,8 +25,34 @@ line_strategy = st.text(
     max_size=40,
 ).map(lambda s: (s + "\n").encode("utf-8"))
 
-# Strategy for sequences of lines
-line_list_strategy = st.lists(line_strategy, min_size=0, max_size=35)
+# Sequences of lines: lines of any text, or the lines of a file made of FILE_PIECES
+# (repeated and blank lines, CR, NUL, bytes that are not UTF-8, no final line break).
+line_list_strategy = st.one_of(st.lists(line_strategy, min_size=0, max_size=35), files.map(lambda f: split_lines(f)))
+
+
+def _not_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+LINE_LIST_FEATURES = {
+    "repeated_line": lambda lines: len(set(lines)) < len(lines),
+    "crlf": lambda lines: any(line.endswith(b"\r\n") for line in lines),
+    "lone_cr": lambda lines: any(b"\r" in line.replace(b"\r\n", b"") for line in lines),
+    "nul": lambda lines: any(b"\x00" in line for line in lines),
+    "not_utf8": lambda lines: _not_utf8(b"".join(lines)),
+    "no_final_line_break": lambda lines: bool(lines) and not lines[-1].endswith(b"\n"),
+    "more_than_10_lines": lambda lines: len(lines) > 10,
+}
+
+
+@pytest.mark.parametrize("feature", LINE_LIST_FEATURES)
+def test_line_lists_reach(feature: str):
+    """At least one draw in 20 has each input that the diff treats specially."""
+    assert share(draws(line_list_strategy), LINE_LIST_FEATURES[feature]) >= 0.05
 
 
 @settings(max_examples=100)
@@ -78,7 +108,7 @@ def test_diff_symmetry_property(a_lines, b_lines):
 
 
 @settings(max_examples=50)
-@given(raw_bytes_a=st.binary(min_size=0, max_size=1000), raw_bytes_b=st.binary(min_size=0, max_size=1000))
+@given(raw_bytes_a=st.one_of(files, st.binary(max_size=1000)), raw_bytes_b=st.one_of(files, st.binary(max_size=1000)))
 def test_diff_arbitrary_binary_stream_reversibility(raw_bytes_a, raw_bytes_b):
     """
     Verifies that split_lines + myers_diff + apply_patch perfectly reconstructs

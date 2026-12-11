@@ -17,6 +17,7 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 
 from pygit.cli import main
+from generators import draws, share
 
 
 def test_compat_pygit_log_matches_native_git_log_default(repo: Path, capsys: pytest.CaptureFixture):
@@ -453,6 +454,31 @@ def histories(draw) -> list[tuple[list[int], int, bytes, str | None]]:
         commits.append((parents, 1700000000 + draw(st.integers(0, 1)), b"\n".join(lines) + b"\n",
                         draw(st.sampled_from(ENCODINGS))))
     return commits
+
+
+def _not_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+# What histories must draw (parents, time, message, encoding per commit), with the least share.
+HISTORY_REACH = {
+    "equal_dates": (lambda h: len({c[1] for c in h}) < len(h), 0.05),
+    "merge": (lambda h: any(len(c[0]) >= 2 for c in h), 0.05),
+    "three_parents": (lambda h: any(len(c[0]) == 3 for c in h), 0.05),
+    "second_root": (lambda h: sum(1 for c in h if not c[0]) > 1, 0.05),
+    "encoding_header": (lambda h: any(c[3] for c in h), 0.05),
+    "not_utf8_message": (lambda h: any(_not_utf8(c[2]) for c in h), 0.05),
+}
+
+
+@pytest.mark.parametrize("feature", HISTORY_REACH)
+def test_histories_reach(feature: str):
+    has, least = HISTORY_REACH[feature]
+    assert share(draws(histories()), has) >= least
 
 
 @settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])

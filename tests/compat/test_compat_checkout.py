@@ -13,6 +13,7 @@ from pygit.core.checkout import checkout
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.refs import get_head
+from generators import draws, share
 
 
 def _commit_pygit(repo: Path, message: str) -> str:
@@ -177,7 +178,7 @@ import hypothesis.strategies as st
 
 from pygit.cli import main as pygit_main
 
-PATHS = ["a", "b", "d", "d/x", "d/y"]
+PATHS = ["a", "b", "d", "d/x", "d/y", "é"]  # é: a name of two UTF-8 bytes, sorted after every ASCII name
 VERSIONS = [  # (git mode, blob content)
     (0o100644, b"1\n"),
     (0o100644, b"2\n"),
@@ -219,6 +220,24 @@ def repo_states(draw):
     index = _edited(draw, main)
     disk = _edited(draw, index)
     return main, feat, index, disk
+
+
+# What repo_states must draw, with the least share of draws that has it (state = main,
+# feat, index, disk; values index VERSIONS: 2 executable, 3 symlink).
+REPO_STATE_REACH = {
+    "non_ascii_path": (lambda s: any("é" in tree for tree in s), 0.05),
+    "symlink": (lambda s: any(3 in tree.values() for tree in s), 0.05),
+    "executable": (lambda s: any(2 in tree.values() for tree in s), 0.05),
+    "file_in_one_branch_directory_in_the_other": (lambda s: not _valid({**s[0], **s[1]}), 0.02),
+    "staged_change": (lambda s: s[2] != s[0], 0.05),
+    "unstaged_change": (lambda s: s[3] != s[2], 0.05),
+}
+
+
+@pytest.mark.parametrize("feature", REPO_STATE_REACH)
+def test_repo_states_reach(feature: str):
+    has, least = REPO_STATE_REACH[feature]
+    assert share(draws(repo_states()), has) >= least
 
 
 def _git(repo: Path, *args: str, stdin: str | None = None, env: dict | None = None) -> str:

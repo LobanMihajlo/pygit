@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 from typing import Callable
 
+from hypothesis import settings
 import pytest
 
 from pygit.core.commands.add import AddCommand
@@ -20,6 +21,14 @@ from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.commands.init import InitCommand
 from pygit.core.index import Index
 from pygit.core.refs import get_head
+
+
+# A failing Hypothesis test prints, besides its example, the @reproduce_failure line that
+# replays that exact input: .hypothesis/ is not in the repository, so the line (or an
+# @example made from the example) is how a failure found once is kept. Loaded here,
+# before any test module, so every @settings of a test inherits it.
+settings.register_profile("pygit", print_blob=True)
+settings.load_profile("pygit")
 
 
 def _isolate_from_the_machine() -> None:

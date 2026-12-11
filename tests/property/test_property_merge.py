@@ -12,6 +12,8 @@ from typing import Dict, List, Set, Tuple
 from hypothesis import given, settings, strategies as st
 import pytest
 
+from generators import draws, files, share
+
 from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError, find_merge_base, find_merge_bases, is_ancestor
 from pygit.algo.merge import merge3
 
@@ -103,7 +105,24 @@ _line_st = st.text(
     max_size=30,
 ).map(lambda s: (s + "\n").encode("utf-8"))
 
-_file_bytes_st = st.lists(_line_st, min_size=0, max_size=20).map(lambda lines: b"".join(lines))
+# Files of printable lines, or files of FILE_PIECES: repeated lines, CR, NUL (binary),
+# bytes that are not UTF-8, no final line break.
+_file_bytes_st = st.one_of(st.lists(_line_st, min_size=0, max_size=20).map(lambda lines: b"".join(lines)), files)
+
+MERGE_INPUT_FEATURES = {
+    "repeated_line": lambda f: len(set(f.splitlines())) < len(f.splitlines()),
+    "crlf": lambda f: b"\r\n" in f,
+    "lone_cr": lambda f: b"\r" in f.replace(b"\r\n", b""),
+    "nul": lambda f: b"\x00" in f,
+    "not_utf8": lambda f: b"\xff" in f,
+    "no_final_line_break": lambda f: bool(f) and not f.endswith(b"\n"),
+}
+
+
+@pytest.mark.parametrize("feature", MERGE_INPUT_FEATURES)
+def test_merge3_inputs_reach(feature: str):
+    """At least one file in 20 has each input that the line merge treats specially."""
+    assert share(draws(_file_bytes_st), MERGE_INPUT_FEATURES[feature]) >= 0.05
 
 
 @settings(max_examples=100)
@@ -159,6 +178,24 @@ def test_property_merge3_idempotence(x: bytes):
     assert not res.is_conflict
     assert res.conflict_count == 0
     assert res.content == x
+
+
+def _base_count(case: Tuple[Graph, str, str]) -> int:
+    graph, u, v = case
+    return len(_lowest_common_ancestors(_all_ancestors(graph), u, v))
+
+
+# What dag_and_pair must draw: pairs with no merge base, one, and several (criss-cross).
+DAG_REACH = {
+    "no_merge_base": lambda case: _base_count(case) == 0,
+    "one_merge_base": lambda case: _base_count(case) == 1,
+    "several_merge_bases": lambda case: _base_count(case) >= 2,
+}
+
+
+@pytest.mark.parametrize("feature", DAG_REACH)
+def test_dag_and_pair_reach(feature: str):
+    assert share(draws(dag_and_pair(), count=150), DAG_REACH[feature]) >= 0.05
 
 
 @st.composite

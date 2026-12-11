@@ -91,6 +91,11 @@ reads it via `git --git-dir=.pygit`.
   scenario, plus n vs 2n scaling; marked `performance`; `test_work.py` there counts the work
   instead (fsync calls, Python instructions, parent lists read: exact, so tightly bounded) and
   runs by default; its inputs and counters are in `tests/workload.py`).
+- Generators: file contents come from the pieces pool in `tests/generators.py` (repeated and
+  blank lines, CRLF, lone CR, NUL, non-UTF-8, no final line break); each generator has a reach
+  test (`draws` with a fixed seed, `share` per feature) that fails when the generator stops
+  drawing an input that matters. `tests/conftest.py` loads a Hypothesis profile with
+  `print_blob=True`: keep a failure found once as an `@example`.
 - Mutation testing (DD 6.4): `[tool.mutmut]` in `pyproject.toml` mutates `algo/`,
   `storage/objects.py` and `storage/lockfile.py`. `tests/conftest.py` caps each test process at
   2 GB under mutmut (Linux enforces it), so a runaway mutant fails instead of exhausting RAM.

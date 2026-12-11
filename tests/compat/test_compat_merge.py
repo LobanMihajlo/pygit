@@ -22,6 +22,7 @@ from pygit.cli import main
 from pygit.core.log import load_commit_graph
 from pygit.core.index import Index
 from pygit.core.refs import get_head
+from generators import draws, share
 
 # Fixed identity and dates: git's commits get the same SHAs on every run.
 MERGE_ENV = {
@@ -268,6 +269,30 @@ def merge_file_inputs(draw) -> tuple[bytes, bytes, bytes]:
     return tuple(ended(lines) + final for lines in (base, ours, theirs))
 
 
+def _not_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+# What merge_file_inputs must draw (base, ours, theirs), with the least share of draws.
+MERGE_FILE_REACH = {
+    "crlf": (lambda f: any(b"\r\n" in x for x in f), 0.05),
+    "lf_and_crlf_in_one_file": (lambda f: any(b"\r\n" in x and b"\n" in x.replace(b"\r\n", b"") for x in f), 0.05),
+    "no_final_line_break": (lambda f: f[0].endswith(b"end"), 0.05),
+    "not_utf8": (lambda f: any(_not_utf8(x) for x in f), 0.05),
+    "three_different_files": (lambda f: len(set(f)) == 3, 0.05),
+}
+
+
+@pytest.mark.parametrize("feature", MERGE_FILE_REACH)
+def test_merge_file_inputs_reach(feature: str):
+    has, least = MERGE_FILE_REACH[feature]
+    assert share(draws(merge_file_inputs()), has) >= least
+
+
 @settings(max_examples=300, deadline=None)
 @given(files=merge_file_inputs())
 @example(files=(b"0\n1\n2\n", b"x\n0\nz\n1\n", b"y\n0\nz\n1\nx\n"))  # the same insertion between two conflicts
@@ -417,7 +442,8 @@ def test_add_of_deleted_conflicted_file_stages_the_deletion(content_conflict: Pa
 # ---------------------------------------------------------------------------
 
 # d~HEAD/keep and d~feat/keep put a directory where a moved file d would go (d~<side>)
-MERGE_PATHS = ["a", "b", "d", "d/x", "d/y", "d~HEAD/keep", "d~feat/keep"]
+# é: a name of two UTF-8 bytes, sorted after every ASCII name
+MERGE_PATHS = ["a", "b", "d", "d/x", "d/y", "d~HEAD/keep", "d~feat/keep", "é"]
 MERGE_VERSIONS = [  # (git mode, blob content); edits on lines 1, 3 and 5 of the same file
     (0o100644, b"1\n2\n3\n4\n5\n"),  # 0
     (0o100644, b"X\n2\n3\n4\n5\n"),  # 1: line 1 edited
@@ -518,6 +544,39 @@ def merge_states(draw) -> MergeState:
     index = _edit_tree(draw, head) if draw(st.integers(0, 4)) == 0 else None
     disk = _edit_tree(draw, head if index is None else index) if draw(st.booleans()) else None
     return MergeState(base, ours, theirs, index, disk, draw(st.sampled_from(["feat", "f/x"])), head_state)
+
+
+def _versions(state: MergeState) -> set:
+    return {v for tree in (state.base, state.ours or {}, state.theirs or {}) for v in tree.values()}
+
+
+def _both_change_a_path_differently(state: MergeState) -> bool:
+    if state.ours is None or state.theirs is None:
+        return False
+    return any(len({state.base.get(p), state.ours.get(p), state.theirs.get(p)}) == 3 for p in MERGE_PATHS)
+
+
+# What merge_states must draw, with the least share of draws that has it.
+MERGE_STATE_REACH = {
+    "non_ascii_path": (lambda m: any("é" in tree for tree in (m.base, m.ours or {}, m.theirs or {})), 0.05),
+    "both_sides_change_a_path_differently": (_both_change_a_path_differently, 0.05),
+    "fast_forward": (lambda m: m.fast_forward, 0.05),
+    "unborn": (lambda m: m.head_state == "unborn", 0.05),
+    "detached": (lambda m: m.head_state == "detached", 0.05),
+    "staged_change": (lambda m: m.index is not None, 0.05),
+    "unstaged_change": (lambda m: m.disk is not None, 0.05),
+    "crlf": (lambda m: bool(_versions(m) & {21, 22, 23}), 0.05),
+    "binary": (lambda m: bool(_versions(m) & {18, 19, 20}), 0.05),
+    "not_utf8": (lambda m: bool(_versions(m) & {11, 12, 13, 14}), 0.05),
+    "symlink": (lambda m: bool(_versions(m) & {7, 8, 9}), 0.05),
+    "branch_in_a_directory": (lambda m: m.branch == "f/x", 0.05),
+}
+
+
+@pytest.mark.parametrize("feature", MERGE_STATE_REACH)
+def test_merge_states_reach(feature: str):
+    has, least = MERGE_STATE_REACH[feature]
+    assert share(draws(merge_states()), has) >= least
 
 
 def _git_sees_a_rename(base: dict, ours: dict, theirs: dict) -> bool:

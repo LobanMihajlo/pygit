@@ -21,6 +21,7 @@ from pygit.algo.diff import (
     split_lines,
 )
 from pygit.cli import main
+from generators import draws, share
 from pygit.core.commands.add import AddCommand
 from pygit.core.commands.commit import CommitCommand, CommitOptions
 
@@ -755,7 +756,7 @@ def test_a_path_that_looks_like_revision_syntax_is_a_path_like_git(repo: Path, c
 # Generated states: HEAD, index and worktree drawn per path, every form of diff
 # ---------------------------------------------------------------------------
 
-STATE_PATHS = ["a", "b", "c/d", "e"]
+STATE_PATHS = ["a", "b", "c/d", "é"]  # é: git quotes it in diff headers ("a/\303\251")
 # A path's version in HEAD, in the index or on the disk: absent, two contents, executable, symlink.
 VERSIONS = [None, ("file", b"one\n"), ("file", b"one\ntwo\nthree\n"), ("exec", b"one\n"), ("link", b"one"),
             # a change after more than 3 lines: its hunk header names the function context
@@ -798,6 +799,22 @@ def worktree_states(draw) -> dict[str, tuple]:
     """For each path, its (HEAD, index, worktree) versions."""
     return {path: (draw(st.sampled_from(VERSIONS)), draw(st.sampled_from(VERSIONS)), draw(st.sampled_from(VERSIONS)))
             for path in STATE_PATHS}
+
+
+# What worktree_states must draw (path -> HEAD, index, worktree), with the least share.
+WORKTREE_STATE_REACH = {
+    "non_ascii_path_changed": (lambda s: len(set(s["é"])) > 1, 0.05),
+    "head_index_worktree_all_differ": (lambda s: any(len(set(t)) == 3 for t in s.values()), 0.05),
+    "symlink": (lambda s: any(v and v[0] == "link" for t in s.values() for v in t), 0.05),
+    "executable": (lambda s: any(v and v[0] == "exec" for t in s.values() for v in t), 0.05),
+    "function_context": (lambda s: any(v and v[1].startswith(b"def") for t in s.values() for v in t), 0.05),
+}
+
+
+@pytest.mark.parametrize("feature", WORKTREE_STATE_REACH)
+def test_worktree_states_reach(feature: str):
+    has, least = WORKTREE_STATE_REACH[feature]
+    assert share(draws(worktree_states()), has) >= least
 
 
 def _build_state(repo: Path, state: dict[str, tuple]) -> None:
