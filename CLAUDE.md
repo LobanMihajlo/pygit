@@ -175,6 +175,12 @@ reads it via `git --git-dir=.pygit`.
   `tests/unit/test_index.py`; the padding git does accept is compared in
   `tests/compat/test_compat_index.py`).
 
+- `branch -d` refuses (128) when it cannot read HEAD's history, the only way it can show
+  that a branch is merged. git reports the read error and decides on what it could read:
+  it deleted a branch at HEAD's own commit (exit 0) and refused one whose commit was
+  missing (exit 1, going on to the next name). `-D` needs no history in either (tests in
+  `tests/unit/test_branch.py`).
+
 ## Known limitations (accepted; remove an entry if it is ever addressed)
 
 - Not in the DD: myers_diff does not slide a change past equal lines as git's xdiff does: for

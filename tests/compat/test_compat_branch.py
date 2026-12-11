@@ -228,6 +228,49 @@ def test_branch_delete_matches_git(tmp_path: Path, repo: Path, _no_broken_ref_le
     _same_run(tmp_path, repo, ["branch", *args])
 
 
+def _git_dir_files(git_dir: Path) -> dict[str, bytes]:
+    """Every file of a repository directory but its objects, with its bytes."""
+    return {str(p.relative_to(git_dir)): p.read_bytes() for p in sorted(git_dir.rglob("*"))
+            if p.is_file() and p.relative_to(git_dir).parts[0] != "objects"}
+
+
+INVALID_NEW_NAMES = ["../../HEAD", "../../index", "a..b", "x.lock", "HEAD", ""]
+ENTRY_POINTS = {
+    "branch": lambda name: ["branch", name],
+    "checkout_new_branch": lambda name: ["checkout", "-b", name],
+    "branch_delete": lambda name: ["branch", "-D", name],
+}
+
+
+@pytest.mark.parametrize("head", ["on_a_branch", "detached"])
+@pytest.mark.parametrize("entry", list(ENTRY_POINTS))
+@pytest.mark.parametrize("name", INVALID_NEW_NAMES)
+def test_an_invalid_branch_name_is_refused_by_every_entry_point_like_git(
+    tmp_path: Path, repo_with_commit: tuple[Path, str], name: str, entry: str, head: str
+):
+    """
+    One rule for branch names, through each command that takes one (creating with
+    branch and checkout -b, deleting with branch -D), on a branch and on a detached
+    HEAD: the exit code is git's, and neither tool changes any file of the repository
+    (HEAD, the index and every ref included): ../../HEAD and ../../index, read as paths
+    under refs/heads, would be HEAD and the index themselves.
+    """
+    repo, _ = repo_with_commit
+    if head == "detached":
+        _detach(repo)
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+    before = _git_dir_files(repo / ".pygit")
+    args = ENTRY_POINTS[entry](name)
+
+    code = main(args)
+    git = run_git(git_copy, *args)
+
+    assert code == git.returncode
+    assert _git_dir_files(repo / ".pygit") == before
+    assert _git_dir_files(git_copy / ".pygit") == before
+
+
 @pytest.mark.parametrize(
     "existing, new",
     [("a", "a/b"), ("a/b", "a"), ("a", "a/b/c")],

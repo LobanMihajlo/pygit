@@ -642,3 +642,56 @@ os.rename = rename_then_die
     assert run_git_fsck(repo).returncode == 0
     assert _pygit(repo, "gc", "--prune").returncode == 0
     assert run_git_fsck(repo).returncode == 0
+
+
+def test_crash_before_branch_force_renames_the_ref(tmp_path: Path):
+    """
+    DD Section 4.2: `branch -f side main` is killed after writing side.lock, before
+    renaming it onto the ref. side keeps its old commit (the rename is the commit
+    point); HEAD.lock and side.lock are left behind. Each stale lock alone refuses the
+    next `branch -f`, and the message names the file to remove; with both removed the
+    same command succeeds.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    author = ["--author", "A <a@example.com>"]
+    assert _pygit(repo, "init").returncode == 0
+    (repo / "f.txt").write_text("1\n")
+    assert _pygit(repo, "add", "f.txt").returncode == 0
+    assert _pygit(repo, "commit", "-m", "c1", *author, "--date", "1700000000 +0000").returncode == 0
+    c1 = get_head(repo)[1]
+    assert _pygit(repo, "branch", "side").returncode == 0
+    (repo / "f.txt").write_text("2\n")
+    assert _pygit(repo, "add", "f.txt").returncode == 0
+    assert _pygit(repo, "commit", "-m", "c2", *author, "--date", "1700000100 +0000").returncode == 0
+    c2 = get_head(repo)[1]
+    side = repo / ".pygit" / "refs" / "heads" / "side"
+    head_lock, side_lock = repo / ".pygit" / "HEAD.lock", side.with_name("side.lock")
+
+    patch = """
+real_replace = os.replace
+def die_before_the_ref(src, dst, *args, **kwargs):
+    if str(dst).endswith("refs/heads/side"):
+        os._exit(137)
+    return real_replace(src, dst, *args, **kwargs)
+os.replace = die_before_the_ref
+"""
+    assert _run_pygit_until(repo, patch, ["branch", "-f", "side", "main"]) == 137
+
+    assert side.read_text() == f"{c1}\n"
+    assert side_lock.read_text() == f"{c2}\n" and head_lock.exists()
+    assert run_git_fsck(repo).returncode == 0
+
+    refused = _pygit(repo, "branch", "-f", "side", "main")
+    assert (refused.returncode, refused.stderr) == (
+        128, f"fatal: lock exists: {head_lock}; if pygit is not running, delete the lock file.\n")
+    head_lock.unlink()
+    refused = _pygit(repo, "branch", "-f", "side", "main")
+    assert (refused.returncode, refused.stderr) == (
+        128, f"fatal: lock exists: {side_lock}; if pygit is not running, delete the lock file.\n")
+    assert side.read_text() == f"{c1}\n"
+
+    side_lock.unlink()
+    assert _pygit(repo, "branch", "-f", "side", "main").returncode == 0
+    assert side.read_text() == f"{c2}\n"
+    assert run_git_fsck(repo).returncode == 0

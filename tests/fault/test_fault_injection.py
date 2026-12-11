@@ -705,3 +705,65 @@ def test_systematic_merge_abort_fault_injection(
 
     # merging_after_removal is Bug 33 through a crash: the abort removed n.txt, then failed
     assert seen == {"merging", "merging_after_removal"}, seen
+
+
+BRANCH_CHANGES = [
+    pytest.param(["branch", "new"], "new", None, "c2", id="create"),
+    pytest.param(["branch", "-f", "side", "main"], "side", "c1", "c2", id="force_move"),
+    pytest.param(["branch", "-d", "merged"], "merged", "c1", None, id="delete"),
+]
+
+
+@pytest.mark.parametrize(("args", "ref", "old", "new"), BRANCH_CHANGES)
+def test_systematic_branch_fault_injection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args, ref, old, new):
+    """
+    DD Section 6.1 for branch: trace every I/O call of creating, moving (-f) and
+    deleting a branch, then fail each in turn. After every failure the command reports
+    it (exit 128, nothing swallowed), the branch holds its old or its new value and
+    nothing else (the ref is written through its lock: all or nothing), no lock file
+    is left (HEAD.lock, the ref's lock), HEAD is untouched, and git fsck --strict passes.
+    The deletion itself (an unlink) is not a failure point of this injector.
+    """
+    from pygit.cli import main
+    base = tmp_path / "base"
+    base.mkdir()
+    monkeypatch.chdir(base)
+    author = ["--author", "A <a@example.com>"]
+    assert main(["init"]) == 0
+    (base / "f.txt").write_text("1\n")
+    assert main(["add", "f.txt"]) == 0 and main(["commit", "-m", "c1", *author, "--date", "1700000000 +0000"]) == 0
+    shas = {"c1": get_head(base)[1], None: None}
+    assert main(["branch", "merged"]) == 0 and main(["branch", "side"]) == 0
+    (base / "f.txt").write_text("2\n")
+    assert main(["add", "f.txt"]) == 0 and main(["commit", "-m", "c2", *author, "--date", "1700000100 +0000"]) == 0
+    shas["c2"] = get_head(base)[1]
+    head_before = (base / ".pygit" / "HEAD").read_bytes()
+    ref_path = Path(".pygit") / "refs" / "heads" / ref
+
+    def value(repo: Path) -> Optional[str]:
+        return (repo / ref_path).read_text().strip() if (repo / ref_path).exists() else None
+
+    trace_dir = tmp_path / "trace"
+    shutil.copytree(base, trace_dir)
+    monkeypatch.chdir(trace_dir)
+    with SyscallFaultInjector(trace_dir) as tracer:
+        assert main(args) == 0
+    assert value(trace_dir) == shas[new]
+    points = tracer.call_count
+    assert points > 0
+
+    for fail_i in range(1, points + 1):
+        run_dir = tmp_path / f"fail_{fail_i}"
+        shutil.copytree(base, run_dir)
+        monkeypatch.chdir(run_dir)
+        injector = SyscallFaultInjector(run_dir, fail_on_count=fail_i)
+        with injector:
+            code = main(args)
+
+        assert injector.fault_injected, f"call #{fail_i} was never made"
+        assert code == 128, f"failure at call #{fail_i} ({injector.calls[-1][:2]}) was not reported"
+        assert value(run_dir) in (shas[old], shas[new]), f"call #{fail_i}"
+        assert sorted(str(p.relative_to(run_dir)) for p in (run_dir / ".pygit").rglob("*.lock")) == []
+        assert (run_dir / ".pygit" / "HEAD").read_bytes() == head_before
+        fsck = run_git_fsck(run_dir)
+        assert fsck.returncode == 0, f"git fsck after failure #{fail_i}:\n{fsck.stdout}{fsck.stderr}"

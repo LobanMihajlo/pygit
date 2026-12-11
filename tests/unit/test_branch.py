@@ -298,36 +298,34 @@ def test_create_branch_rejects_non_commit_object(repo_with_commit: tuple[Path, s
     assert not (repo / ".pygit" / "refs" / "heads" / "blob-branch").exists()
 
 
-@pytest.mark.parametrize("invalid_name", [
-    "../../HEAD",
-    "foo..bar",
-    "/leading-slash",
-    "trailing-slash/",
-    "has space",
-    "has~tilde",
-    "has^caret",
-    "has:colon",
-    "branch.lock",
-    "HEAD",
-    "",
-])
-def test_delete_branch_rejects_invalid_names(repo_with_commit: tuple[Path, str], invalid_name: str):
-    """
-    delete_branch must validate branch names and reject traversal attacks or malformed names.
-    """
-    repo, _ = repo_with_commit
-    with pytest.raises(RefError):
-        delete_branch(repo, invalid_name)
+INVALID_NAMES = ["../../HEAD", "../../index", "foo..bar", "/leading-slash", "trailing-slash/", "has space",
+                 "has~tilde", "has^caret", "has:colon", "branch.lock", "HEAD", ""]
 
 
-def test_delete_branch_cli_rejects_traversal(repo_with_commit: tuple[Path, str]):
+def _detached(repo: Path) -> None:
+    (repo / ".pygit" / "HEAD").write_text(get_head(repo)[1] + "\n")
+
+
+@pytest.mark.parametrize("head", ["on_a_branch", "detached"])
+@pytest.mark.parametrize("invalid_name", INVALID_NAMES)
+def test_delete_branch_refuses_an_invalid_name_as_not_found(
+    repo_with_commit: tuple[Path, str], repo_state, capsys: pytest.CaptureFixture, invalid_name: str, head: str
+):
     """
-    CLI branch deletion with directory traversal path must fail and leave HEAD intact.
+    An invalid name names no branch (as in git): `branch -D` refuses it as not found
+    (exit 1) and changes nothing, on a branch and on a detached HEAD. Read as a path
+    under refs/heads, ../../HEAD or ../../index would be HEAD or the index themselves.
     """
     repo, _ = repo_with_commit
-    ret = main(["branch", "-d", "../../HEAD"])
-    assert ret == 1
-    assert (repo / ".pygit" / "HEAD").is_file()
+    if head == "detached":
+        _detached(repo)
+    before = repo_state(repo)
+    capsys.readouterr()
+
+    assert main(["branch", "-D", invalid_name]) == 1
+
+    assert capsys.readouterr().err == f"error: branch '{invalid_name}' not found\n"
+    assert repo_state(repo) == before
 
 
 def test_branch_verbose_lists_a_branch_whose_commit_cannot_be_read(
@@ -394,3 +392,54 @@ def test_create_branch_from_a_corrupt_commit_reports_the_damage(
         assert main(["branch", "x", feat if by_sha else "feat"]) == 128
     assert capsys.readouterr().err == f"fatal: {message}\n"
     assert repo_state(repo) == before
+
+
+def _history_with_a_branch_at_the_first_commit(repo: Path) -> tuple[str, str]:
+    """c1 <- c2 on main; branch b at c1 and branch at_head at c2. Returns (c1, c2)."""
+    author = ["--author", "A <a@example.com>"]
+    (repo / "f.txt").write_text("1\n")
+    assert main(["add", "f.txt"]) == 0
+    assert main(["commit", "-m", "c1", *author, "--date", "1700000000 +0000"]) == 0
+    c1 = get_head(repo)[1]
+    assert main(["branch", "b"]) == 0
+    (repo / "f.txt").write_text("2\n")
+    assert main(["add", "f.txt"]) == 0
+    assert main(["commit", "-m", "c2", *author, "--date", "1700000100 +0000"]) == 0
+    assert main(["branch", "at_head"]) == 0
+    return c1, get_head(repo)[1]
+
+
+@pytest.mark.parametrize("name", ["b", "at_head"], ids=["tip_is_the_missing_commit", "tip_is_HEAD_s_commit"])
+def test_delete_branch_refuses_when_it_cannot_read_the_history(
+    repo: Path, removed_object, repo_state, capsys: pytest.CaptureFixture, name: str
+):
+    """
+    branch -d deletes only a branch it has shown to be merged into HEAD; with a commit
+    of HEAD's history unreadable it cannot show that, so it stops (fatal, 128) and the
+    branch stays, even when the tip is HEAD's own commit. git reports the read error
+    and then deletes the branch at HEAD's commit (and refuses the other with exit 1);
+    pygit does not decide on a history it could not read.
+    """
+    c1, c2 = _history_with_a_branch_at_the_first_commit(repo)
+    capsys.readouterr()
+    with removed_object(repo, c1):
+        before = repo_state(repo)
+        code = main(["branch", "-d", name])
+        after = repo_state(repo)
+
+    assert code == 128
+    assert capsys.readouterr().err == f"fatal: cannot read {c1}, a parent of commit {c2}\n"
+    assert after == before
+
+
+def test_delete_branch_with_force_needs_no_history(repo: Path, removed_object, capsys: pytest.CaptureFixture):
+    """-D deletes without the merged check, so it does not read the history at all: a
+    branch whose commit is missing is deleted (as git does)."""
+    c1, _ = _history_with_a_branch_at_the_first_commit(repo)
+    capsys.readouterr()
+    with removed_object(repo, c1):
+        code = main(["branch", "-D", "b"])
+
+    assert code == 0
+    assert capsys.readouterr().out == f"Deleted branch b (was {c1[:7]}).\n"
+    assert not (repo / ".pygit" / "refs" / "heads" / "b").exists()

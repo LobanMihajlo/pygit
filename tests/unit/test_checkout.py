@@ -68,8 +68,12 @@ def test_checkout_new_branch_flag_b(repo: Path):
     assert head_sha == c1
 
 
-def test_checkout_new_branch_with_start_point(repo: Path):
-    """Creating new branch pointing to an explicit start point."""
+def test_checkout_new_branch_with_start_point(repo: Path, git_listing):
+    """
+    checkout -b <name> <start> creates the branch at the start point, not at HEAD:
+    the ref, HEAD, the index and the worktree all end on the start commit. A branch made
+    at HEAD would leave the files of the start commit staged as changes against it.
+    """
     (repo / "f.txt").write_text("v1", encoding="utf-8")
     c1 = _commit(repo, "first commit")
 
@@ -78,6 +82,9 @@ def test_checkout_new_branch_with_start_point(repo: Path):
 
     res = checkout(repo, "from-c1", start_point=c1, create_branch_flag=True)
     assert res.target_commit_sha == c1
+    assert (repo / ".pygit" / "refs" / "heads" / "from-c1").read_text() == c1 + "\n"
+    assert get_head(repo) == ("from-c1", c1)
+    assert git_listing.staged(repo) == git_listing.tree(repo, c1)
     assert (repo / "f.txt").read_text(encoding="utf-8") == "v1"
 
 
