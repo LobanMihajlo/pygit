@@ -216,20 +216,53 @@ def update_head(
         lock.commit()
 
 
-def _write_head(repo_root: Path, content: str) -> None:
-    with LockFile(repo_root / ".pygit" / "HEAD") as lock:
-        lock.write(names.to_bytes(content))
-        lock.commit()
+class HeadLock:
+    """
+    HEAD.lock, held by a command from the moment it reads HEAD to its last write that
+    depends on what it read (DD Section 4.2). A second command that wants HEAD.lock is
+    refused at once ("lock exists"), so it cannot switch or move HEAD in the middle:
+    without the lock, two checkouts could leave HEAD on one branch and the index and
+    worktree on the other.
 
+    Locks are always taken in one order: HEAD.lock, then index.lock, then a branch's
+    own lock, so two commands never wait for each other's lock.
 
-def set_head_to_branch(repo_root: Path, branch: str) -> None:
-    """Point HEAD at refs/heads/<branch> (a symbolic ref), atomically."""
-    _write_head(repo_root, f"ref: refs/heads/{branch}\n")
+    Usage:
+        with HeadLock(repo_root) as head:
+            branch, sha = head.read()
+            ...                      # index, worktree, refs: under their own locks
+            head.point_to_branch(name)   # or head.detach(sha): the last write
+    Leaving the block without a final write (a refusal, an error) removes the lock and
+    leaves HEAD as it was.
+    """
 
+    def __init__(self, repo_root: Path):
+        self.repo_root = Path(repo_root)
+        self._lock = LockFile(self.repo_root / ".pygit" / "HEAD")
 
-def set_head_detached(repo_root: Path, commit_sha: str) -> None:
-    """Point HEAD directly at a commit (detached HEAD), atomically."""
-    _write_head(repo_root, f"{commit_sha}\n")
+    def __enter__(self) -> "HeadLock":
+        self._lock.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self._lock.__exit__(exc_type, exc_val, exc_tb)
+
+    def read(self) -> Tuple[Optional[str], Optional[str]]:
+        """get_head, read while the lock is held."""
+        return get_head(self.repo_root)
+
+    def point_to_branch(self, branch: str) -> None:
+        """Point HEAD at refs/heads/<branch> (a symbolic ref): the last write."""
+        self._replace(f"ref: refs/heads/{branch}\n")
+
+    def detach(self, commit_sha: str) -> None:
+        """Point HEAD directly at a commit (detached HEAD): the last write."""
+        self._replace(f"{commit_sha}\n")
+
+    def _replace(self, content: str) -> None:
+        """HEAD.lock, written, replaces HEAD atomically; that also releases the lock."""
+        self._lock.write(names.to_bytes(content))
+        self._lock.commit()
 
 
 MERGE_STATE_FILES = ("MERGE_HEAD", "MERGE_MSG")

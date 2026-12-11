@@ -456,6 +456,73 @@ def test_add_started_during_checkout_fails_and_checkout_is_kept(
     assert (repo / "new.txt").read_text() == "new\n"  # still there, untracked
 
 
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_checkout_started_during_checkout_is_refused_and_both_end_on_one_branch(
+    two_branches: Path, git_listing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, when: str
+):
+    """
+    'checkout other' runs while 'checkout feat' is between reading HEAD and moving it:
+    just before or just after feat's index and worktree are written (index.lock is free
+    then). HEAD.lock is held for the whole first checkout (DD Section 4.4), so the
+    second is refused with "lock exists" and the first ends with HEAD, the index and
+    the worktree on feat. Without it, HEAD could end on one branch and the files on the
+    other.
+    """
+    repo = two_branches
+    checkout(repo, "other", create_branch_flag=True)
+    (repo / "other.txt").write_text("only on other\n", encoding="utf-8")
+    assert main(["add", "other.txt"]) == 0
+    assert main(["commit", "-m", "other", "--author", "A <a@example.com>", "--date", "1700000200 +0000"]) == 0
+    checkout(repo, "main")
+    second_rc = []
+    started = []
+    real_update_index = checkout_module.update_index
+
+    def second_checkout() -> None:
+        if not started:  # once: the second checkout goes through this double too
+            started.append(True)
+            second_rc.append(main(["checkout", "other"]))
+
+    def update_index_with_a_second_checkout(*args, **kwargs):
+        if when == "before":
+            second_checkout()
+        result = real_update_index(*args, **kwargs)
+        if when == "after":
+            second_checkout()
+        return result
+
+    monkeypatch.setattr(checkout_module, "update_index", update_index_with_a_second_checkout)
+    capsys.readouterr()
+
+    checkout(repo, "feat")
+
+    assert git_listing.staged(repo) == git_listing.tree(repo, "HEAD")  # HEAD and the index agree
+    assert get_head(repo)[0] == "feat"
+    assert git_listing.staged(repo) == git_listing.tree(repo, "feat")
+    assert set(git_listing.status(repo).splitlines()) == {"?? .pygit/", "?? new.txt"}
+    assert second_rc == [128]
+    assert f"lock exists: {(repo / '.pygit' / 'HEAD.lock').resolve()}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("args", [pytest.param(["-b", "new"], id="at_HEAD"),
+                                  pytest.param(["-b", "new", "feat"], id="from_a_start_point")])
+def test_checkout_new_branch_moves_head_last(two_branches: Path, monkeypatch: pytest.MonkeyPatch, args):
+    """
+    Pointing HEAD at the new branch is checkout's last write: when the branch's ref
+    cannot be written, HEAD still names main, and HEAD.lock is gone with the refusal.
+    """
+    repo = two_branches
+
+    def ref_write_fails(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(checkout_module, "create_branch", ref_write_fails)
+
+    assert main(["checkout", *args]) == 128
+
+    assert get_head(repo)[0] == "main"
+    assert not (repo / ".pygit" / "HEAD.lock").exists()
+
+
 # ---------------------------------------------------------------------------
 # Two-tree switch rules: named regressions. The whole rule table is pinned against
 # native git by test_compat_checkout.py::test_checkout_matches_native_git_on_generated_states.

@@ -17,14 +17,12 @@ from pygit.core.index import Index, IndexEntry, index_file, update_index
 from pygit.core.refs import (
     BrokenRefError,
     RefError,
+    HeadLock,
     clear_merge_state,
-    get_head,
     is_valid_refname,
     missing_object,
     read_ref,
     resolve_ref,
-    set_head_detached,
-    set_head_to_branch,
 )
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import is_modified, materialize_entry, remove_worktree_path, to_repo_path
@@ -327,7 +325,7 @@ def _checkout_under_index_lock(
     return counts
 
 
-def _new_branch_at_head(repo_root: Path, name: str, head_sha: str) -> CheckoutResult:
+def _new_branch_at_head(repo_root: Path, head: HeadLock, name: str, head_sha: str) -> CheckoutResult:
     """
     `checkout -b <name>` without a start point, as git does it: the new branch starts at
     HEAD's commit, so the index and the worktree already match it. Neither is read or
@@ -340,11 +338,11 @@ def _new_branch_at_head(repo_root: Path, name: str, head_sha: str) -> CheckoutRe
     with LockFile(index_file(repo_root)):  # nothing is written: leaving removes the lock
         clear_merge_state(repo_root)
     create_branch(repo_root, name, start_point=head_sha)
-    set_head_to_branch(repo_root, name)
+    head.point_to_branch(name)
     return CheckoutResult(CheckoutStatus.NEW_BRANCH, head_sha, name, files_updated=0, files_removed=0)
 
 
-def _rename_unborn_branch(repo_root: Path, name: str) -> CheckoutResult:
+def _rename_unborn_branch(repo_root: Path, head: HeadLock, name: str) -> CheckoutResult:
     """
     `checkout -b <name>` on a branch that has no commit yet (DD Section 5.3), as git
     does it: there is no commit to start the new branch at, so HEAD just names the new
@@ -352,7 +350,7 @@ def _rename_unborn_branch(repo_root: Path, name: str) -> CheckoutResult:
     and the worktree are not touched (staged files stay staged).
     """
     check_new_branch(repo_root, name, force=False)
-    set_head_to_branch(repo_root, name)
+    head.point_to_branch(name)
     return CheckoutResult(CheckoutStatus.NEW_BRANCH, None, name, files_updated=0, files_removed=0)
 
 
@@ -421,13 +419,29 @@ def checkout(
     Checking out the branch (or detached commit) you are already on is not a shortcut:
     it runs the same steps, which keep every path (HEAD tree == target tree), refuse
     while the index is unmerged, and clear merge state, as git does.
+
+    All of it runs under HEAD.lock (DD Section 4.4), from reading HEAD to pointing it at
+    the target: another command cannot move HEAD in between, so HEAD, the index and
+    the worktree end on the same branch.
     """
-    current_branch, current_commit = get_head(repo_root)
+    with HeadLock(repo_root) as head:
+        return _checkout_holding_head(repo_root, head, target, start_point, create_branch_flag, force)
+
+
+def _checkout_holding_head(
+    repo_root: Path,
+    head: HeadLock,
+    target: str,
+    start_point: Optional[str],
+    create_branch_flag: bool,
+    force: bool,
+) -> CheckoutResult:
+    current_branch, current_commit = head.read()
     if create_branch_flag and start_point is None:
         if current_commit is None:  # even with --force: git has no commit to reset to
-            return _rename_unborn_branch(repo_root, target)
+            return _rename_unborn_branch(repo_root, head, target)
         if not force:  # with --force, git's -b is a forced checkout of HEAD: the full path below
-            return _new_branch_at_head(repo_root, target, current_commit)
+            return _new_branch_at_head(repo_root, head, target, current_commit)
 
     # 1. Target resolution
     if create_branch_flag:
@@ -487,9 +501,9 @@ def checkout(
     if target_branch is not None:
         if status == CheckoutStatus.NEW_BRANCH:
             create_branch(repo_root, target_branch, start_point=target_commit_sha)
-        set_head_to_branch(repo_root, target_branch)
+        head.point_to_branch(target_branch)
     else:
-        set_head_detached(repo_root, target_commit_sha)
+        head.detach(target_commit_sha)
 
     return CheckoutResult(
         status=status,

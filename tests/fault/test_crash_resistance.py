@@ -333,10 +333,11 @@ def test_crash_in_the_middle_of_the_checkout_worktree_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkout_template, git_listing
 ):
     """
-    DD Section 4.4 row 4: killed after the first worktree file is written. The worktree
-    is half updated, but index and HEAD are untouched, index.lock is left behind (it is
-    held during the whole update), and the documented recovery works once the stale
-    lock is removed: `checkout --force feat`.
+    DD Section 4.4: killed after the first worktree file is written. The worktree is
+    half updated, but index and HEAD are untouched. HEAD.lock (held for the whole
+    checkout) and index.lock (held during the update) are left behind, and each one
+    alone refuses a new checkout; the documented recovery works once both stale locks
+    are removed: `checkout --force feat`.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -362,12 +363,19 @@ worktree.write_file = write_then_die
     assert (repo / ".pygit" / "index").read_bytes() == index_before
     assert get_head(repo)[0] == "main"
     assert (repo / ".pygit" / "index.lock").exists()
+    assert (repo / ".pygit" / "HEAD.lock").exists()
     assert run_git_fsck(repo).returncode == 0
 
-    retry = subprocess.run([sys.executable, "-m", "pygit", "checkout", "--force", "feat"],
-                           cwd=repo, capture_output=True, text=True)
-    assert retry.returncode == 128  # the stale index.lock: fatal, as in git
-    assert "lock exists" in retry.stderr
+    def retry() -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-m", "pygit", "checkout", "--force", "feat"],
+                              cwd=repo, capture_output=True, text=True)
+    refused = retry()
+    assert refused.returncode == 128  # a stale lock: fatal, as in git
+    assert "lock exists" in refused.stderr and "HEAD.lock" in refused.stderr  # HEAD.lock is taken first
+    (repo / ".pygit" / "HEAD.lock").unlink()
+    refused = retry()
+    assert refused.returncode == 128 and "index.lock" in refused.stderr
+    assert get_head(repo)[0] == "main"
 
     (repo / ".pygit" / "index.lock").unlink()
     assert subprocess.run([sys.executable, "-m", "pygit", "checkout", "--force", "feat"],
