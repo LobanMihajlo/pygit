@@ -21,7 +21,7 @@ from pygit.core.commands.merge import AbortMerge, MergeTarget, merge_options
 from pygit.core.commit import parse_commit
 from pygit.core.refs import get_head
 from pygit.storage.objects import read_object
-from helpers import head_commit
+from helpers import commit_all, commit_file, head_commit, pygit, write_files
 
 
 def test_no_command_prints_the_usage_with_exit_1(capsys: pytest.CaptureFixture):
@@ -161,181 +161,137 @@ def test_a_refused_command_line_changes_nothing(repo_with_commit, repo_state, ca
     assert repo_state(repo) == before
 
 
-def test_diff_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixture):
-    """
-    Every advertised command form of 'diff' is parsed and dispatched correctly through main(argv).
-    Verifies that --staged alias sets cached=True, and arguments are correctly bound.
-    """
-    (repo / "file.txt").write_text("initial\n", encoding="utf-8")
-    assert main(["add", "file.txt"]) == 0
-    assert main(["commit", "-m", "c1", "--author", "A <a@ex.com>"]) == 0
+def _diff_setup(repo: Path) -> None:
+    """c1 holds file.txt and other.txt; both are modified in the worktree, file2.txt is
+    staged. other.txt is there for the pathspec form: an unstaged diff that ignored
+    `-- file.txt` would list it."""
+    write_files(repo, {"file.txt": "initial\n", "other.txt": "one\n"})
+    commit_all(repo, "c1")
+    write_files(repo, {"file.txt": "modified\n", "other.txt": "two\n", "file2.txt": "new\n"})
+    assert pygit(repo, "add", "file2.txt") == 0
 
-    (repo / "file.txt").write_text("modified\n", encoding="utf-8")
-    (repo / "file2.txt").write_text("new\n", encoding="utf-8")
-    assert main(["add", "file2.txt"]) == 0
 
-    # 1. pygit diff (unstaged)
+FILE_TXT_DIFF = (
+    "diff --git a/file.txt b/file.txt\nindex e79c5e8..2e09960 100644\n--- a/file.txt\n+++ b/file.txt\n"
+    "@@ -1 +1 @@\n-initial\n+modified\n")
+OTHER_TXT_DIFF = (
+    "diff --git a/other.txt b/other.txt\nindex 5626abf..f719efd 100644\n--- a/other.txt\n+++ b/other.txt\n"
+    "@@ -1 +1 @@\n-one\n+two\n")
+FILE2_TXT_DIFF = (
+    "diff --git a/file2.txt b/file2.txt\nnew file mode 100644\nindex 0000000..3e75765\n--- /dev/null\n"
+    "+++ b/file2.txt\n@@ -0,0 +1 @@\n+new\n")
+
+
+# The expected outputs are git's for the same repository (`git diff <args>`).
+@pytest.mark.parametrize(("args", "expected"), [
+    pytest.param([], FILE_TXT_DIFF + OTHER_TXT_DIFF, id="unstaged"),
+    pytest.param(["--cached"], FILE2_TXT_DIFF, id="cached"),
+    pytest.param(["--staged"], FILE2_TXT_DIFF, id="staged_is_cached"),
+    pytest.param(["--numstat"], "1\t1\tfile.txt\n1\t1\tother.txt\n", id="numstat"),
+    pytest.param(["--cached", "--numstat"], "1\t0\tfile2.txt\n", id="cached_numstat"),
+    pytest.param(["HEAD"], FILE_TXT_DIFF + FILE2_TXT_DIFF + OTHER_TXT_DIFF, id="against_a_commit"),
+    pytest.param(["--", "file.txt"], FILE_TXT_DIFF, id="pathspec"),
+])
+def test_diff_form(repo: Path, capsys: pytest.CaptureFixture, args: list[str], expected: str):
+    _diff_setup(repo)
     capsys.readouterr()
-    assert main(["diff"]) == 0
-    out = capsys.readouterr().out
-    assert "diff --git a/file.txt b/file.txt" in out
 
-    # 2. pygit diff --cached (staged)
+    assert main(["diff", *args]) == 0
+
+    assert capsys.readouterr().out == expected
+
+
+def _two_commits(repo: Path) -> tuple[str, str]:
+    """main: c1 (f.txt "v1\n") -> c2 (f.txt "v2\n"); branch other at c1. On main."""
+    c1 = commit_file(repo, "f.txt", "v1\n", "c1")
+    assert pygit(repo, "branch", "other") == 0
+    c2 = commit_file(repo, "f.txt", "v2\n", "c2", date="1700000100 +0000")
+    return c1, c2
+
+
+# HEAD afterwards: (branch or None when detached, "c1"/"c2"); f.txt as that commit has it.
+@pytest.mark.parametrize(("args", "edit", "message", "head"), [
+    pytest.param(["-b", "feat1"], False, "Switched to a new branch 'feat1'\n", ("feat1", "c2"), id="new_branch"),
+    pytest.param(["-b", "feat2", "{c1}"], False, "Switched to a new branch 'feat2'\n", ("feat2", "c1"),
+                 id="new_branch_at_a_start_point"),
+    pytest.param(["--branch", "feat3"], False, "Switched to a new branch 'feat3'\n", ("feat3", "c2"), id="long_branch"),
+    pytest.param(["other"], False, "Switched to branch 'other'\n", ("other", "c1"), id="switch"),
+    pytest.param(["main"], False, "Already on 'main'\n", ("main", "c2"), id="already_on"),
+    pytest.param(["{c1}"], False, "Note: switching to '{c1}'.\n\nYou are in 'detached HEAD' state.\n\nHEAD is now at {c1_short}\n",
+                 (None, "c1"), id="detach"),
+    pytest.param(["-f", "main"], True, "Already on 'main'\n", ("main", "c2"), id="force_restores_a_local_edit"),
+    pytest.param(["--force", "other"], True, "Switched to branch 'other'\n", ("other", "c1"), id="long_force_drops_a_local_edit"),
+])
+def test_checkout_form(repo: Path, capsys: pytest.CaptureFixture, args: list[str], edit: bool, message: str, head):
+    c1, c2 = _two_commits(repo)
+    if edit:
+        (repo / "f.txt").write_text("local\n")  # only a forced checkout may overwrite it
     capsys.readouterr()
-    assert main(["diff", "--cached"]) == 0
-    out = capsys.readouterr().out
-    assert "diff --git a/file2.txt b/file2.txt" in out
 
-    # 3. pygit diff --staged (alias for --cached)
+    assert main(["checkout", *[a.format(c1=c1) for a in args]]) == 0
+
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ("", message.format(c1=c1, c1_short=c1[:7]))
+    commits = {"c1": c1, "c2": c2}
+    assert (get_head(repo).branch, get_head(repo).commit) == (head[0], commits[head[1]])
+    assert (repo / "f.txt").read_text() == {"c1": "v1\n", "c2": "v2\n"}[head[1]]
+
+
+def _three_branches(repo: Path) -> tuple[str, str, str]:
+    """_two_commits, plus branch unmerged: c1 -> c3 (adds u.txt), which main does not contain."""
+    c1, c2 = _two_commits(repo)
+    assert pygit(repo, "checkout", "-b", "unmerged", c1) == 0
+    c3 = commit_file(repo, "u.txt", "u\n", "c3", date="1700000200 +0000")
+    assert pygit(repo, "checkout", "main") == 0
+    return c1, c2, c3
+
+
+LISTING = "* main\n  other\n  unmerged\n"
+VERBOSE = "* main     {c2} c2\n  other    {c1} c1\n  unmerged {c3} c3\n"
+ALL_THREE = {"main": "c2", "other": "c1", "unmerged": "c3"}
+
+
+# The branches afterwards, by the commit each points to.
+@pytest.mark.parametrize(("args", "out", "branches"), [
+    pytest.param([], LISTING, ALL_THREE, id="list"),
+    pytest.param(["-v"], VERBOSE, ALL_THREE, id="verbose"),
+    pytest.param(["--verbose"], VERBOSE, ALL_THREE, id="long_verbose"),
+    pytest.param(["-a"], LISTING, ALL_THREE, id="all"),
+    pytest.param(["--all"], LISTING, ALL_THREE, id="long_all"),
+    pytest.param(["topic"], "", {**ALL_THREE, "topic": "c2"}, id="create_at_head"),
+    pytest.param(["topic", "{c1}"], "", {**ALL_THREE, "topic": "c1"}, id="create_at_a_start_point"),
+    pytest.param(["-f", "other", "HEAD"], "", {**ALL_THREE, "other": "c2"}, id="force_moves_a_branch"),
+    pytest.param(["--force", "other", "HEAD"], "", {**ALL_THREE, "other": "c2"}, id="long_force"),
+    pytest.param(["-d", "other"], "Deleted branch other (was {c1}).\n", {"main": "c2", "unmerged": "c3"}, id="delete_merged"),
+    pytest.param(["--delete", "other"], "Deleted branch other (was {c1}).\n", {"main": "c2", "unmerged": "c3"},
+                 id="long_delete"),
+    pytest.param(["-D", "unmerged"], "Deleted branch unmerged (was {c3}).\n", {"main": "c2", "other": "c1"},
+                 id="force_delete_unmerged"),
+])
+def test_branch_form(repo: Path, capsys: pytest.CaptureFixture, args: list[str], out: str, branches: dict[str, str]):
+    c1, c2, c3 = _three_branches(repo)
+    commits = {"c1": c1, "c2": c2, "c3": c3}
     capsys.readouterr()
-    assert main(["diff", "--staged"]) == 0
-    out = capsys.readouterr().out
-    assert "diff --git a/file2.txt b/file2.txt" in out
 
-    # 4. pygit diff --numstat
+    assert main(["branch", *[a.format(c1=c1) for a in args]]) == 0
+
+    assert capsys.readouterr().out == out.format(c1=c1[:7], c2=c2[:7], c3=c3[:7])
+    heads = repo / ".pygit" / "refs" / "heads"
+    assert {p.name: p.read_text().strip() for p in heads.iterdir()} == {b: commits[c] for b, c in branches.items()}
+
+
+def test_branch_delete_refuses_an_unmerged_branch(repo: Path, capsys: pytest.CaptureFixture, repo_state):
+    """-d of a branch whose commits main does not contain: refused (exit 1), nothing changes."""
+    _three_branches(repo)
+    before = repo_state(repo)
     capsys.readouterr()
-    assert main(["diff", "--numstat"]) == 0
-    out = capsys.readouterr().out
-    assert "1\t1\tfile.txt" in out
 
-    # 5. pygit diff --cached --numstat
-    capsys.readouterr()
-    assert main(["diff", "--cached", "--numstat"]) == 0
-    out = capsys.readouterr().out
-    assert "1\t0\tfile2.txt" in out
+    assert main(["branch", "-d", "unmerged"]) == 1
 
-    # 6. pygit diff HEAD (single revision)
-    capsys.readouterr()
-    assert main(["diff", "HEAD"]) == 0
-    out = capsys.readouterr().out
-    assert "diff --git a/file.txt b/file.txt" in out
-    assert "diff --git a/file2.txt b/file2.txt" in out
-
-    # 7. pygit diff -- pathspec
-    capsys.readouterr()
-    assert main(["diff", "--", "file.txt"]) == 0
-    out = capsys.readouterr().out
-    assert "file.txt" in out
-    assert "file2.txt" not in out
-
-
-def test_checkout_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixture):
-    """
-    Every advertised command form of 'checkout' is parsed and dispatched correctly through main(argv).
-    Verifies that start_point is optional (nargs='?') and flags bind properly.
-    """
-    (repo / "f.txt").write_text("v1\n", encoding="utf-8")
-    assert main(["add", "f.txt"]) == 0
-    assert main(["commit", "-m", "c1", "--author", "A <a@ex.com>"]) == 0
-    c1 = head_commit(repo)
-
-    # 1. checkout -b <branch> (without start_point)
-    capsys.readouterr()
-    assert main(["checkout", "-b", "feat1"]) == 0
-    assert "Switched to a new branch 'feat1'" in capsys.readouterr().err
-    branch = get_head(repo).branch
-    assert branch == "feat1"
-
-    # 2. checkout -b <branch> <start_point>
-    capsys.readouterr()
-    assert main(["checkout", "-b", "feat2", c1]) == 0
-    assert "Switched to a new branch 'feat2'" in capsys.readouterr().err
-    head = get_head(repo)
-    branch, head_sha = head.branch, head.commit
-    assert branch == "feat2"
-    assert head_sha == c1
-
-    # 3. checkout --branch long option
-    capsys.readouterr()
-    assert main(["checkout", "--branch", "feat3"]) == 0
-    assert "Switched to a new branch 'feat3'" in capsys.readouterr().err
-
-    # 4. checkout <branch> (switch back)
-    capsys.readouterr()
-    assert main(["checkout", "main"]) == 0
-    assert "Switched to branch 'main'" in capsys.readouterr().err
-
-    # 5. checkout <branch> already on branch
-    capsys.readouterr()
-    assert main(["checkout", "main"]) == 0
-    assert "Already on 'main'" in capsys.readouterr().err
-
-    # 6. checkout <commit_sha> (detached HEAD)
-    capsys.readouterr()
-    assert main(["checkout", c1]) == 0
-    assert f"HEAD is now at {c1[:7]}" in capsys.readouterr().err
-    head = get_head(repo)
-    branch, head_sha = head.branch, head.commit
-    assert branch is None
-    assert head_sha == c1
-
-    # 7. checkout -f / --force
-    capsys.readouterr()
-    assert main(["checkout", "-f", "main"]) == 0
-
-
-def test_branch_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixture):
-    """
-    Every advertised command form of 'branch' is parsed and dispatched correctly through main(argv).
-    Verifies listing, creation, start points, and delete shortcuts.
-    """
-    (repo / "f.txt").write_text("v1\n", encoding="utf-8")
-    assert main(["add", "f.txt"]) == 0
-    assert main(["commit", "-m", "first commit", "--author", "A <a@ex.com>"]) == 0
-    c1 = head_commit(repo)
-
-    # 1. pygit branch (list)
-    capsys.readouterr()
-    assert main(["branch"]) == 0
-    out = capsys.readouterr().out
-    assert "* main" in out
-
-    # 2. pygit branch -v / --verbose
-    capsys.readouterr()
-    assert main(["branch", "-v"]) == 0
-    out = capsys.readouterr().out
-    assert "* main" in out
-    assert c1[:7] in out
-    assert "first commit" in out
-
-    capsys.readouterr()
-    assert main(["branch", "--verbose"]) == 0
-    assert c1[:7] in capsys.readouterr().out
-
-    # 3. pygit branch -a / --all
-    capsys.readouterr()
-    assert main(["branch", "-a"]) == 0
-    assert "* main" in capsys.readouterr().out
-
-    # 4. pygit branch <name> (create)
-    assert main(["branch", "topic1"]) == 0
-    capsys.readouterr()
-    assert main(["branch"]) == 0
-    out = capsys.readouterr().out
-    assert "topic1" in out
-
-    # 5. pygit branch <name> <start_point>
-    assert main(["branch", "topic2", "HEAD"]) == 0
-
-    # 6. pygit branch -f <name> <start_point> (force recreate)
-    assert main(["branch", "-f", "topic1", "HEAD"]) == 0
-    assert main(["branch", "--force", "topic2", "HEAD"]) == 0
-
-    # 7. pygit branch -d <name> (delete)
-    capsys.readouterr()
-    assert main(["branch", "-d", "topic1"]) == 0
-    assert "Deleted branch topic1" in capsys.readouterr().out
-
-    # 8. pygit branch --delete <name>
-    capsys.readouterr()
-    assert main(["branch", "--delete", "topic2"]) == 0
-    assert "Deleted branch topic2" in capsys.readouterr().out
-
-    # 9. pygit branch -D <name> (force delete shortcut)
-    assert main(["branch", "topic3"]) == 0
-    capsys.readouterr()
-    assert main(["branch", "-D", "topic3"]) == 0
-    assert "Deleted branch topic3" in capsys.readouterr().out
+    assert capsys.readouterr().err == (
+        "error: the branch 'unmerged' is not fully merged.\n"
+        "If you are sure you want to delete it, run 'git branch -D unmerged'\n")
+    assert repo_state(repo) == before
 
 
 def test_programmatic_typed_options_execution(tmp_path: Path):

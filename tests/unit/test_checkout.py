@@ -442,6 +442,7 @@ def test_add_started_during_checkout_fails_and_checkout_is_kept(
     """
     fork(repo, {"file1.txt": "initial version\n"}, {"file1.txt": "feat version\n", "feat.txt": "only on feat\n"})
     (repo / "new.txt").write_text("new\n")  # untracked
+    capsys.readouterr()
     add_rc = []
     real_materialize = checkout_module.materialize_entry
 
@@ -455,7 +456,8 @@ def test_add_started_during_checkout_fails_and_checkout_is_kept(
     checkout(repo, "feat")
 
     assert add_rc == [128]  # index.lock is taken: fatal, as in git
-    assert "lock exists" in capsys.readouterr().err
+    assert capsys.readouterr() == ("", (
+        f"fatal: lock exists: {repo / '.pygit' / 'index.lock'}; if pygit is not running, delete the lock file.\n"))
     assert get_head(repo).branch == "feat"
     assert git_listing.staged(repo) == git_listing.tree(repo, "feat")
     assert (repo / "new.txt").read_text() == "new\n"  # still there, untracked
@@ -485,6 +487,7 @@ def test_command_started_during_checkout_is_refused_and_all_end_on_one_branch(
     """
     fork(repo, {"file1.txt": "initial version\n"}, {"file1.txt": "feat version\n", "feat.txt": "only on feat\n"})
     (repo / "new.txt").write_text("new\n")  # untracked
+    capsys.readouterr()
     checkout(repo, "other", create_branch_flag=True)
     (repo / "other.txt").write_text("only on other\n", encoding="utf-8")
     assert main(["add", "other.txt"]) == 0

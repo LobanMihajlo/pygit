@@ -34,18 +34,19 @@ def test_log_single_commit_default(repo: Path, capsys: pytest.CaptureFixture):
         "--author", "Alice Smith <alice@example.com>",
         "--date", "1700000000 +0000",
     ])
+    capsys.readouterr()
 
     res = main(["log"])
     assert res == 0
 
-    captured = capsys.readouterr()
-    head_sha = head_commit(repo)
-
-    assert f"commit {head_sha}" in captured.out
-    assert "Author: Alice Smith <alice@example.com>" in captured.out
-    assert "Date:   Tue Nov 14 22:13:20 2023 +0000" in captured.out
-    assert "    feat: initial commit" in captured.out
-    assert "    Detailed body explanation." in captured.out
+    assert capsys.readouterr() == (
+        f"commit {head_commit(repo)}\n"
+        "Author: Alice Smith <alice@example.com>\n"
+        "Date:   Tue Nov 14 22:13:20 2023 +0000\n"
+        "\n"
+        "    feat: initial commit\n"
+        "    \n"  # git indents a blank message line too
+        "    Detailed body explanation.\n", "")
 
 
 def test_log_multiple_commits_linear(repo: Path, capsys: pytest.CaptureFixture):
@@ -83,51 +84,46 @@ def test_log_multiple_commits_linear(repo: Path, capsys: pytest.CaptureFixture):
 def test_log_oneline_flag(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_bytes(b"1\n")
     main(["add", "f.txt"])
-    main(["commit", "-m", "first commit\n\nbody", "--author", "A <a@ex.com>"])
+    main(["commit", "-m", "first commit\n\nbody", "--author", "A <a@ex.com>", "--date", "1700000000 +0000"])
+    first = head_commit(repo)
 
     (repo / "f.txt").write_bytes(b"2\n")
     main(["add", "f.txt"])
-    main(["commit", "-m", "second commit\n\nbody", "--author", "A <a@ex.com>"])
+    main(["commit", "-m", "second commit\n\nbody", "--author", "A <a@ex.com>", "--date", "1700000000 +0000"])
+    second = head_commit(repo)
 
     capsys.readouterr()
     res = main(["log", "--oneline"])
     assert res == 0
 
-    captured = capsys.readouterr()
-    lines = captured.out.strip().split("\n")
-    assert len(lines) == 2
-    assert "second commit" in lines[0]
-    assert "first commit" in lines[1]
-    # Each line starts with 7-char short SHA
-    assert len(lines[0].split()[0]) == 7
+    # the short SHA, then the subject (the first paragraph) only
+    assert capsys.readouterr() == (f"{second[:7]} second commit\n{first[:7]} first commit\n", "")
 
 
 def test_log_max_count_flag(repo: Path, capsys: pytest.CaptureFixture):
+    shas = []
     for i in range(3):
         (repo / "f.txt").write_bytes(f"{i}\n".encode())
         main(["add", "f.txt"])
-        main(["commit", "-m", f"commit {i}", "--author", "A <a@ex.com>"])
+        main(["commit", "-m", f"commit {i}", "--author", "A <a@ex.com>", "--date", "1700000000 +0000"])
+        shas.append(head_commit(repo))
 
     capsys.readouterr()
     res = main(["log", "--oneline", "-n", "2"])
     assert res == 0
 
-    captured = capsys.readouterr()
-    lines = captured.out.strip().split("\n")
-    assert len(lines) == 2
-    assert "commit 2" in lines[0]
-    assert "commit 1" in lines[1]
+    assert capsys.readouterr() == (f"{shas[2][:7]} commit 2\n{shas[1][:7]} commit 1\n", "")
 
 
 def test_log_custom_revision(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_bytes(b"1\n")
     main(["add", "f.txt"])
-    main(["commit", "-m", "first", "--author", "A <a@ex.com>"])
+    main(["commit", "-m", "first", "--author", "A <a@ex.com>", "--date", "1700000000 +0000"])
     sha1 = head_commit(repo)
 
     (repo / "f.txt").write_bytes(b"2\n")
     main(["add", "f.txt"])
-    main(["commit", "-m", "second", "--author", "A <a@ex.com>"])
+    main(["commit", "-m", "second", "--author", "A <a@ex.com>", "--date", "1700000000 +0000"])
 
     # Log starting specifically from sha1
     capsys.readouterr()
@@ -144,7 +140,7 @@ def test_log_merge_commit_formatting(repo: Path, capsys: pytest.CaptureFixture):
     # Create base commit
     (repo / "f.txt").write_bytes(b"base\n")
     main(["add", "f.txt"])
-    main(["commit", "-m", "base", "--author", "A <a@ex.com>"])
+    main(["commit", "-m", "base", "--author", "A <a@ex.com>", "--date", "1700000000 +0000"])
     base_sha = head_commit(repo)
 
     # Directly forge two child commits and one merge commit
@@ -160,19 +156,23 @@ def test_log_merge_commit_formatting(repo: Path, capsys: pytest.CaptureFixture):
 
     _move_head(repo, sha_merge, expected_old_sha=base_sha)
 
+    capsys.readouterr()
     res = main(["log", "-n", "1"])
     assert res == 0
 
-    captured = capsys.readouterr()
-    assert f"commit {sha_merge}" in captured.out
-    assert f"Merge: {sha_c1[:7]} {sha_c2[:7]}" in captured.out
-    assert "merge commit" in captured.out
+    assert capsys.readouterr() == (
+        f"commit {sha_merge}\n"
+        f"Merge: {sha_c1[:7]} {sha_c2[:7]}\n"
+        "Author: A <a@ex.com>\n"
+        "Date:   Thu Jan 1 00:03:20 1970 +0000\n"
+        "\n"
+        "    merge commit\n", "")
 
 
 def test_log_first_parent_flag(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_bytes(b"base\n")
     main(["add", "f.txt"])
-    main(["commit", "-m", "base", "--author", "A <a@ex.com>"])
+    main(["commit", "-m", "base", "--author", "A <a@ex.com>", "--date", "1700000000 +0000"])
     base_sha = head_commit(repo)
 
     tree_sha = write_object(repo, "tree", b"")
@@ -192,12 +192,7 @@ def test_log_first_parent_flag(repo: Path, capsys: pytest.CaptureFixture):
     res = main(["log", "--oneline", "--first-parent"])
     assert res == 0
 
-    captured = capsys.readouterr()
-    lines = captured.out.strip().split("\n")
-    assert len(lines) == 3
-    assert "merge" in lines[0]
-    assert "c1" in lines[1]
-    assert "base" in lines[2]
+    assert capsys.readouterr() == (f"{sha_merge[:7]} merge\n{sha_c1[:7]} c1\n{base_sha[:7]} base\n", "")
 
 
 @contextmanager

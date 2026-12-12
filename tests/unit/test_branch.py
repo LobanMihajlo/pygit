@@ -263,10 +263,10 @@ def test_cli_branch_create_and_delete(repo_with_commit: tuple[Path, str], capsys
     assert resolve_ref(repo, "release-1.0") == sha
 
     # Delete via CLI
+    capsys.readouterr()
     ret_del = main(["branch", "-d", "release-1.0"])
     assert ret_del == 0
-    captured = capsys.readouterr()
-    assert f"Deleted branch release-1.0 (was {sha[:7]})." in captured.out
+    assert capsys.readouterr() == (f"Deleted branch release-1.0 (was {sha[:7]}).\n", "")
     assert resolve_ref(repo, "release-1.0") is None
 
 

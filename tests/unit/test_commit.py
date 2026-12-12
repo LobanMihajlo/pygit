@@ -106,8 +106,7 @@ def test_commit_command_initial_commit(repo: Path, capsys: pytest.CaptureFixture
     assert res == 0
 
     captured = capsys.readouterr()
-    assert "[main (root-commit) " in captured.out
-    assert "feat: initial commit" in captured.out
+    assert (captured.out, captured.err) == (f"[main (root-commit) {head_commit(repo)[:7]}] feat: initial commit\n", "")
 
     head = get_head(repo)
 
@@ -175,14 +174,15 @@ def test_commit_command_child_commit(repo: Path):
 def test_commit_command_nothing_to_commit_clean(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "file.txt").write_bytes(b"content\n")
     main(["add", "file.txt"])
-    main(["commit", "-m", "init", "--author", "Dev <dev@ex.com>"])
+    main(["commit", "-m", "init", "--author", "Dev <dev@ex.com>", "--date", "1700000000 +0000"])
+    capsys.readouterr()
 
     # Try committing again without changes
     res = main(["commit", "-m", "again", "--author", "Dev <dev@ex.com>"])
     assert res == 1
 
     captured = capsys.readouterr()
-    assert "nothing to commit, working tree clean" in captured.out
+    assert (captured.out, captured.err) == ("On branch main\nnothing to commit, working tree clean\n", "")
 
 
 def test_commit_command_empty_index_initial(repo: Path, capsys: pytest.CaptureFixture):
@@ -190,8 +190,8 @@ def test_commit_command_empty_index_initial(repo: Path, capsys: pytest.CaptureFi
     assert res == 1
 
     captured = capsys.readouterr()
-    assert "Initial commit" in captured.out
-    assert "nothing to commit" in captured.out
+    assert (captured.out, captured.err) == (
+        "On branch main\n\nInitial commit\n\nnothing to commit (create/copy files and use 'pygit add' to track)\n", "")
 
 
 @pytest.mark.parametrize(("config", "error"), [
@@ -286,7 +286,7 @@ def test_commit_unmerged_conflicts_rejected(repo: Path, capsys: pytest.CaptureFi
     """
     (repo / "f.txt").write_bytes(b"initial\n")
     main(["add", "f.txt"])
-    main(["commit", "-m", "init", "--author", "A <a@ex.com>"])
+    main(["commit", "-m", "init", "--author", "A <a@ex.com>", "--date", "1700000000 +0000"])
 
     # Simulate multi-stage unmerged conflict in index with valid blob objects
     conflict_file = repo / "conflict.txt"
@@ -300,13 +300,17 @@ def test_commit_unmerged_conflicts_rejected(repo: Path, capsys: pytest.CaptureFi
     idx.add(IndexEntry.from_stat("conflict.txt", sha2, st, stage=2))
     idx.write_to(repo)
 
+    capsys.readouterr()
     ret = main(["commit", "-m", "try to commit", "--author", "A <a@ex.com>"])
     assert ret == 128
 
     captured = capsys.readouterr()
-    assert "U\tconflict.txt\n" in captured.out
-    assert "error: Committing is not possible because you have unmerged files." in captured.err
-    assert "fatal: Exiting because of an unresolved conflict." in captured.err
+    assert (captured.out, captured.err) == (
+        "U\tconflict.txt\n",
+        "error: Committing is not possible because you have unmerged files.\n"
+        "hint: Fix them up in the work tree, and then use 'pygit add/rm <file>'\n"
+        "hint: as appropriate to mark resolution and make a commit.\n"
+        "fatal: Exiting because of an unresolved conflict.\n")
 
 
 def test_commit_merge_head_creates_two_parent_commit(repo: Path):

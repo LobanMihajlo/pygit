@@ -171,6 +171,7 @@ def test_checkout_started_during_add_fails_and_add_is_kept(
     """
     fork(repo, {"file1.txt": "initial version\n"}, {"file1.txt": "feat version\n", "feat.txt": "only on feat\n"})
     (repo / "new.txt").write_text("new\n")  # untracked
+    capsys.readouterr()
     # main's tree plus new.txt; ls-files lists paths in sorted order
     expected = sorted(
         git_listing.tree(repo, "main") + [git_listing.worktree_file(repo, "new.txt")],
@@ -188,7 +189,8 @@ def test_checkout_started_during_add_fails_and_add_is_kept(
 
     assert main(["add", "new.txt"]) == 0
     assert checkout_rc == [128]  # index.lock is taken: fatal, as in git
-    assert "lock exists" in capsys.readouterr().err
+    assert capsys.readouterr() == ("", (
+        f"fatal: lock exists: {repo / '.pygit' / 'index.lock'}; if pygit is not running, delete the lock file.\n"))
     assert get_head(repo).branch == "main"
     assert (repo / "file1.txt").read_text() == "initial version\n"
     assert not (repo / "feat.txt").exists()

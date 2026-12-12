@@ -54,8 +54,7 @@ def test_merge3_custom_labels():
 
     res = merge3(base, ours, theirs, ours_label="main", theirs_label="feat/auth")
     assert res.is_conflict
-    assert b"<<<<<<< main\n" in res.content
-    assert b">>>>>>> feat/auth\n" in res.content
+    assert res.content == b"<<<<<<< main\nhello ours\n=======\nhello theirs\n>>>>>>> feat/auth\n"
 
 
 # ==============================================================================
@@ -75,27 +74,25 @@ def test_merge_no_args(repo: Path, capsys):
     """Running merge without branch argument and without --abort fails with 128, like git."""
     code = main(["merge"])
     assert code == 128
-    err = capsys.readouterr().err
-    assert "fatal: No commit specified to merge." in err
+    assert capsys.readouterr() == ("", "fatal: No commit specified to merge.\n")
 
 
 def test_merge_unborn_head(repo: Path, capsys):
     """Merging when HEAD has no commits returns 1."""
     code = main(["merge", "main"])
     assert code == 1
-    err = capsys.readouterr().err
-    assert "not something we can merge" in err
+    assert capsys.readouterr() == ("", "merge: main - not something we can merge\n")
 
 
 def test_merge_nonexistent_branch(repo: Path, capsys):
     """Merging a nonexistent branch returns 1."""
     (repo / "f.txt").write_text("hello\n", encoding="utf-8")
     commit_all(repo, "Initial commit")
+    capsys.readouterr()
 
     code = main(["merge", "nonexistent"])
     assert code == 1
-    err = capsys.readouterr().err
-    assert "merge: nonexistent - not something we can merge" in err
+    assert capsys.readouterr() == ("", "merge: nonexistent - not something we can merge\n")
 
 
 def test_merge_already_up_to_date(repo: Path, capsys):
@@ -107,10 +104,10 @@ def test_merge_already_up_to_date(repo: Path, capsys):
     branch_ref = repo / ".pygit" / "refs" / "heads" / "feature"
     branch_ref.write_text(f"{c1}\n", encoding="ascii")
 
+    capsys.readouterr()
     code = main(["merge", "feature"])
     assert code == 0
-    out = capsys.readouterr().out
-    assert "Already up to date." in out
+    assert capsys.readouterr() == ("Already up to date.\n", "")
 
 
 def test_merge_fast_forward(repo: Path, capsys):
@@ -154,11 +151,14 @@ def test_merge_fast_forward_untracked_collision(repo: Path, capsys):
     # Create untracked file colliding with feature's collide.txt
     (repo / "collide.txt").write_text("untracked data\n", encoding="utf-8")
 
+    capsys.readouterr()
     code = main(["merge", "feature"])
     assert code == 1
-    err = capsys.readouterr().err
-    assert "error: The following untracked working tree files would be overwritten by merge:" in err
-    assert "collide.txt" in err
+    assert capsys.readouterr() == ("", (
+        "error: The following untracked working tree files would be overwritten by merge:\n"
+        "\tcollide.txt\n"
+        "Please move or remove them before you merge.\n"
+        "Aborting\n"))
 
     # Verify state was untouched
     head = get_head(repo)
@@ -365,7 +365,9 @@ def test_merge_during_a_conflicted_merge_is_refused(conflicted: tuple[Path, str]
     capsys.readouterr()
 
     assert main(["merge", "feature"]) == 128
-    assert "Merging is not possible because you have unmerged files" in capsys.readouterr().err
+    assert capsys.readouterr() == ("", (
+        "error: Merging is not possible because you have unmerged files.\n"
+        "fatal: Exiting because of an unresolved conflict.\n"))
     assert (repo / ".pygit" / "MERGE_HEAD").read_text(encoding="utf-8") == f"{c_feat}\n"
 
 
@@ -386,11 +388,11 @@ def test_merge_abort_without_active_merge(repo: Path, capsys):
     """Running merge --abort when no merge is in progress returns 128."""
     (repo / "f.txt").write_text("f\n", encoding="utf-8")
     commit_all(repo, "c1")
+    capsys.readouterr()
 
     code = main(["merge", "--abort"])
     assert code == 128
-    err = capsys.readouterr().err
-    assert "fatal: There is no merge to abort (MERGE_HEAD missing)." in err
+    assert capsys.readouterr() == ("", "fatal: There is no merge to abort (MERGE_HEAD missing).\n")
 
 
 def test_merge_unrelated_histories(repo: Path, capsys):
@@ -474,10 +476,10 @@ def test_merge_multiple_merge_bases_criss_cross(repo: Path, capsys):
 
     # Now attempt to merge branch_b (c_cross_b) into branch_a (c_cross_a) -> criss cross with 2 LCAs [c_a, c_b]!
     checkout(repo, "branch_a")
+    capsys.readouterr()
     code_criss = main(["merge", "branch_b"])
     assert code_criss == 128
-    err = capsys.readouterr().err
-    assert "fatal: multiple merge bases found" in err
+    assert capsys.readouterr() == ("", "fatal: multiple merge bases found\n")
 
 
 

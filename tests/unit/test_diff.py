@@ -31,6 +31,7 @@ from pygit.core.commands.add import AddCommand
 from pygit.core.diff import FileDiff, Modified, UnreadableBlobError, diff_unstaged, format_file_diff
 from pygit.core.index import Index
 from pygit.storage.objects import write_object
+from pygit.storage.objects import hash_object
 from helpers import commit_staged
 
 
@@ -336,14 +337,19 @@ def test_no_newline_at_end_of_file():
     hunks = generate_unified_hunks(edits, context_lines=3)
     diff_text = format_unified_diff("app.py", "app.py", hunks)
 
-    assert "\\ No newline at end of file\n" in diff_text
-    assert "-old last line\n\\ No newline at end of file\n" in diff_text
-    assert "+new last line\n" in diff_text
+    assert diff_text == (
+        "--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n first line\n"
+        "-old last line\n\\ No newline at end of file\n+new last line\n")
 
 
 # ---------------------------------------------------------------------------
 # CLI Command and Core Diff Engine Tests (pygit.core.diff & commands.diff)
 # ---------------------------------------------------------------------------
+
+def _short_blob(content: bytes) -> str:
+    """The abbreviated SHA of a blob with this content, as a diff's index line shows it."""
+    return hash_object("blob", content)[0][:7]
+
 
 def test_diff_staged_cached(repo: Path, capsys: pytest.CaptureFixture):
     """Staged diff (--cached) reports index vs HEAD changes."""
@@ -355,12 +361,10 @@ def test_diff_staged_cached(repo: Path, capsys: pytest.CaptureFixture):
     exit_code = main(["diff", "--cached"])
     assert exit_code == 0
 
-    captured = capsys.readouterr()
-    out = captured.out
-    assert "diff --git a/new_file.txt b/new_file.txt" in out
-    assert "new file mode 100644" in out
-    assert "--- /dev/null" in out
-    assert "+staged line 1" in out
+    blob = _short_blob(b"staged line 1\nstaged line 2\n")
+    assert capsys.readouterr() == (
+        f"diff --git a/new_file.txt b/new_file.txt\nnew file mode 100644\nindex 0000000..{blob}\n"
+        "--- /dev/null\n+++ b/new_file.txt\n@@ -0,0 +1,2 @@\n+staged line 1\n+staged line 2\n", "")
 
 
 def test_diff_binary_file_detection(repo: Path, capsys: pytest.CaptureFixture):
@@ -373,13 +377,14 @@ def test_diff_binary_file_detection(repo: Path, capsys: pytest.CaptureFixture):
     bin_file.write_bytes(b"\x00\x01\x09\x09\x04")
     capsys.readouterr()
 
-    main(["diff"])
-    captured = capsys.readouterr()
-    assert "Binary files a/image.png and b/image.png differ" in captured.out
+    assert main(["diff"]) == 0
+    old, new = _short_blob(b"\x00\x01\x02\x03\x04"), _short_blob(b"\x00\x01\x09\x09\x04")
+    assert capsys.readouterr() == (
+        f"diff --git a/image.png b/image.png\nindex {old}..{new} 100644\n"
+        "Binary files a/image.png and b/image.png differ\n", "")
 
-    main(["diff", "--numstat"])
-    captured_num = capsys.readouterr()
-    assert "-\t-\timage.png" in captured_num.out
+    assert main(["diff", "--numstat"]) == 0
+    assert capsys.readouterr() == ("-\t-\timage.png\n", "")
 
 
 def test_unified_diff_keeps_non_utf8_bytes():
@@ -412,16 +417,15 @@ def test_diff_staged_added_binary_detection(repo: Path, capsys: pytest.CaptureFi
     AddCommand.run(argparse.Namespace(paths=["new.bin"]))
     capsys.readouterr()
 
-    main(["diff", "--cached"])
-    captured = capsys.readouterr().out
-    assert "new file mode 100644\n" in captured
-    assert "index 0000000.." in captured
-    assert " 100644" not in captured.splitlines()[2]
-    assert "Binary files /dev/null and b/new.bin differ\n" in captured
+    assert main(["diff", "--cached"]) == 0
+    blob = _short_blob(b"\x00\x01\x02\x03")
+    # a new file's index line has no mode after it: the mode is on the line before
+    assert capsys.readouterr() == (
+        f"diff --git a/new.bin b/new.bin\nnew file mode 100644\nindex 0000000..{blob}\n"
+        "Binary files /dev/null and b/new.bin differ\n", "")
 
-    main(["diff", "--cached", "--numstat"])
-    captured_num = capsys.readouterr().out
-    assert "-\t-\tnew.bin\n" in captured_num
+    assert main(["diff", "--cached", "--numstat"]) == 0
+    assert capsys.readouterr() == ("-\t-\tnew.bin\n", "")
 
 
 def test_diff_refuses_an_index_entry_that_names_a_non_blob(repo: Path):
