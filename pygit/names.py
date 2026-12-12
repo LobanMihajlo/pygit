@@ -16,6 +16,15 @@ from typing import Optional
 import unicodedata
 
 
+# The wildcards of git's pathspecs: to git, a path holding one is a pattern, matched
+# against every path. pygit reads no patterns (DD 3.5.4).
+PATHSPEC_WILDCARDS = "*?["
+
+
+def is_pathspec_pattern(path: str) -> bool:
+    return any(c in path for c in PATHSPEC_WILDCARDS)
+
+
 def to_bytes(name: str) -> bytes:
     return name.encode("utf-8", "surrogateescape")
 

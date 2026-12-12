@@ -390,7 +390,9 @@ def split_revisions_and_paths(
       and those after it are paths, which need not exist.
     - Without '--', words are revisions while they resolve as one, and the rest are
       paths; each of those must exist on disk (relative to cwd), so that a mistyped
-      revision is an error instead of a filter that matches nothing. A word that is a
+      revision is an error instead of a filter that matches nothing. A word with a
+      wildcard is a path without a file, as git takes it for a pattern (the commands
+      then refuse patterns, or paths, naming that cause). A word that is a
       revision and also names a file or directory is refused: git will not guess which
       one is meant, and either guess would show something else than was asked for.
     """
@@ -415,7 +417,7 @@ def split_revisions_and_paths(
     paths = args[len(revisions):]
     for path in paths:
         # lexists: a dangling symlink is a path. '' would name cwd itself, so it is no path.
-        if path == "" or not os.path.lexists(cwd / path):
+        if path == "" or not (names.is_pathspec_pattern(path) or os.path.lexists(cwd / path)):
             raise RefError(f"ambiguous argument '{path}': not a revision or a path in the working tree "
                            "(use '--' to separate them)")
     return revisions, paths

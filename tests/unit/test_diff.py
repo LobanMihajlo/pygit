@@ -454,6 +454,14 @@ def test_diff_refuses_an_index_entry_that_names_a_non_blob(repo: Path):
     pytest.param(["HEAD", "HEAD", "HEAD"], "fatal: more than two revisions are not supported", id="three_revisions"),
     pytest.param(["--cached", "HEAD", "HEAD"], "fatal: --cached takes at most one revision", id="cached_two_revisions"),
     pytest.param(["{blob}"], "fatal: '{blob}' is not a commit or a tree", id="blob"),
+    # a path with a wildcard is a pattern to git, and pygit reads none (DD 3.5.4)
+    pytest.param(["--", "f*"], "fatal: pygit does not read pathspec patterns: 'f*' ('*', '?' and '[' make one)",
+                 id="pattern_after_dashdash"),
+    pytest.param(["f?txt"], "fatal: pygit does not read pathspec patterns: 'f?txt' ('*', '?' and '[' make one)",
+                 id="pattern_without_dashdash"),
+    pytest.param(["HEAD", "f.txt", "[f].txt"],
+                 "fatal: pygit does not read pathspec patterns: '[f].txt' ('*', '?' and '[' make one)",
+                 id="pattern_after_a_revision_and_a_path"),
 ])
 def test_diff_refuses_arguments_that_name_no_comparison(repo: Path, capsys: pytest.CaptureFixture, args, error):
     (repo / "f.txt").write_text("x\n")

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import List
 
 from pygit.core.index import Index, IndexEntry, update_index
-from pygit.core.worktree import read_worktree_blob, scan_worktree_paths
+from pygit.core.worktree import read_worktree_blob, refuse_pathspec_patterns, scan_worktree_paths
 from pygit.storage.objects import write_object
 
 
@@ -33,8 +33,10 @@ def add_paths(repo_root: Path, pathspecs: List[str]) -> None:
     files are hashed and staged; tracked files missing from disk are staged as deleted.
 
     Everything happens inside update_index(), so index.lock is held from reading the
-    index until writing it (git's builtin/add.c does the same).
+    index until writing it (git's builtin/add.c does the same). A pattern is refused
+    first, before the lock is taken or any file read.
     """
+    refuse_pathspec_patterns(pathspecs)
 
     def stage(index: Index) -> None:
         # all_paths() includes conflicted paths, so 'add' of a deleted conflicted file resolves it

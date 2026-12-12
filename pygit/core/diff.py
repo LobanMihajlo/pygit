@@ -31,7 +31,13 @@ from pygit.core.commit import parse_commit
 from pygit.core.index import Index, Version
 from pygit.core.refs import BrokenRefError, get_head, split_revisions_and_paths
 from pygit.core.tree import flatten_tree
-from pygit.core.worktree import is_modified, read_worktree_blob, symlinked_parent, to_repo_path
+from pygit.core.worktree import (
+    is_modified,
+    read_worktree_blob,
+    refuse_pathspec_patterns,
+    symlinked_parent,
+    to_repo_path,
+)
 from pygit.errors import PygitError
 from pygit.storage.objects import ObjectError, hash_object, read_object, short
 
@@ -312,7 +318,8 @@ def parse_diff_args(
     """
     Split diff's arguments into revisions and paths as git does
     (split_revisions_and_paths), then check that they name one comparison. Paths are
-    relative to the current directory and must be inside the repository.
+    relative to the current directory and must be inside the repository; a pattern
+    (a path with a wildcard) is refused, as pygit reads none.
     """
     cwd = Path(os.path.abspath(cwd or Path.cwd()))
     revs, paths = split_revisions_and_paths(repo_root, args, cwd)
@@ -320,6 +327,7 @@ def parse_diff_args(
         raise DiffArgsError("more than two revisions are not supported")
     if cached and len(revs) == 2:
         raise DiffArgsError("--cached takes at most one revision")
+    refuse_pathspec_patterns(paths)
     trees = []
     for rev, sha in revs:
         tree = _tree_of(repo_root, sha)

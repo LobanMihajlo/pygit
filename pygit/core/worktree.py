@@ -6,8 +6,9 @@ import os
 from pathlib import Path
 import shutil
 import stat
-from typing import List, Optional, Set, Tuple
+from typing import Iterable, List, Optional, Set, Tuple
 
+from pygit import names
 from pygit.errors import PygitError
 from pygit.core.index import (
     MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, IndexEntry, git_mode_from_stat, is_repository_name,
@@ -53,6 +54,22 @@ class NestedRepositoryError(WorktreeError):
 
     def __init__(self, path: str):
         super().__init__(f"'{path}' is a repository of its own: pygit does not add nested repositories")
+
+
+class PathspecPatternError(WorktreeError):
+    """A path holding a wildcard: git reads it as a pattern and takes every path it fits.
+    pygit reads no patterns (DD 3.5.4); it refuses the path instead of answering for
+    the one file of that name, or for none, without a word."""
+
+    def __init__(self, path: str):
+        super().__init__(f"pygit does not read pathspec patterns: '{path}' ('*', '?' and '[' make one)")
+
+
+def refuse_pathspec_patterns(paths: Iterable[str]) -> None:
+    """Raise PathspecPatternError for the first path git would read as a pattern."""
+    for path in paths:
+        if names.is_pathspec_pattern(path):
+            raise PathspecPatternError(path)
 
 
 class EmptyPathspecError(WorktreeError):

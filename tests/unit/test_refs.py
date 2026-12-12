@@ -502,6 +502,8 @@ def _neither(word: str) -> str:
     pytest.param(["file1.txt", "d"], ([], ["file1.txt", "d"]), id="paths"),
     pytest.param(["feat", "file1.txt"], (["feat"], ["file1.txt"]), id="revision_then_path"),
     pytest.param(["dangling"], ([], ["dangling"]), id="dangling_symlink_is_a_path"),
+    # git takes a word with a wildcard for a pattern: a path, whether a file has its name or not
+    pytest.param(["feat", "f*", "x[1]"], (["feat"], ["f*", "x[1]"]), id="patterns_are_paths_without_a_file"),
     pytest.param(["file1.txt", "feat"], _neither("feat"), id="a_revision_after_a_path_must_be_a_path"),
     pytest.param(["nosuch"], _neither("nosuch"), id="neither"),
     pytest.param([""], _neither(""), id="empty_word"),

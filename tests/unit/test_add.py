@@ -357,3 +357,42 @@ def test_add_names_the_nested_repository(repo: Path, capsys: pytest.CaptureFixtu
 
     assert main(["add", pathspec]) == 128
     assert capsys.readouterr().err == "fatal: 'n' is a repository of its own: pygit does not add nested repositories\n"
+
+
+def _pattern_refusal(pattern: str) -> str:
+    return f"fatal: pygit does not read pathspec patterns: '{pattern}' ('*', '?' and '[' make one)\n"
+
+
+@pytest.mark.parametrize(("args", "pattern"), [
+    pytest.param(["a*"], "a*", id="star"),
+    pytest.param(["ax", "a?"], "a?", id="question_mark_after_a_plain_path"),
+    pytest.param(["--", "[ab]x"], "[ab]x", id="brackets_after_dashdash"),
+    pytest.param(["sub/*"], "sub/*", id="star_in_a_directory"),
+])
+def test_add_refuses_a_pathspec_pattern(repo_with_commit, repo_state, capsys, args: list, pattern: str):
+    """
+    DD 3.5.4: a path with '*', '?' or '[' is a pattern to git, which stages every file
+    it fits. pygit reads no patterns and refuses it before anything is staged, the plain
+    paths beside it too. Files the patterns fit exist (ax, bx, sub/x), and so do files
+    named like the patterns: neither "matched nothing" nor "staged the file of that
+    name" would be git's answer.
+    """
+    repo, _ = repo_with_commit
+    for name in ("ax", "bx", "a*", "a?", "[ab]x"):
+        (repo / name).write_text("x\n")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "x").write_text("x\n")
+    before = repo_state(repo)
+    capsys.readouterr()
+
+    assert (main(["add", *args]), capsys.readouterr().err) == (128, _pattern_refusal(pattern))
+    assert repo_state(repo) == before
+
+
+def test_add_takes_a_backslash_as_itself(repo_with_commit):
+    """A backslash is no wildcard for pygit: 'back\\slash' names the file of that name,
+    as git also stages it (git would also take 'backslash', had it one: DD 3.5.4)."""
+    repo, _ = repo_with_commit
+    (repo / "back\\slash").write_text("x\n")
+    assert main(["add", "back\\slash"]) == 0
+    assert sorted(e.path for e in Index.read_from(repo).all_entries()) == ["back\\slash", "file1.txt"]

@@ -206,10 +206,11 @@ reads it via `git --git-dir=.pygit`.
 - No combined diff (DD 3.5.4): while a path is unmerged, `pygit diff` prints
   `* Unmerged path <path>` for it, git a `diff --cc` patch (test in
   `tests/compat/test_compat_merge.py`).
-- A path is no pattern (DD 3.5.4): `*`, `?` and `[` stand for themselves, as in git's
-  `:(literal)` pathspecs, the oracle of the tests (`tests/compat/test_compat_add.py`,
-  `tests/compat/test_compat_diff.py`). So `add 'a*'` and `diff 'a*'` are refused when no
-  file has that name, and `diff -- 'a*'` shows nothing, where git reads a glob.
+- No pathspec patterns (DD 3.5.4): a path with `*`, `?` or `[` is a glob to git, which takes
+  every path it fits; `add` and `diff` refuse it (128, `PathspecPatternError` in
+  `core/worktree.py`) before reading or writing anything, even when a file has that very
+  name (it is still reached through its directory or `add .`); `log` refuses it as a path.
+  Tests in `tests/unit/test_add.py`, `tests/unit/test_diff.py`, `tests/unit/test_log.py`.
 - `checkout` of the current branch with the index file deleted (DD 3.5.4): git takes it for
   a first checkout and refuses (1), the branch's files being untracked in the worktree;
   pygit reads the missing index as empty, writes it so, keeps every file and exits 0 (test

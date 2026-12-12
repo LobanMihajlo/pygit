@@ -399,6 +399,7 @@ def test_log_on_a_broken_branch_names_its_ref(repo_with_commit: tuple[Path, str]
     pytest.param(["main", "--", "file1.txt", "d"], "fatal: pygit log does not limit history to paths: 'file1.txt' 'd'\n",
                  id="paths_after_a_revision"),
     pytest.param(["main", "main"], "fatal: pygit log takes one revision: 'main' 'main'\n", id="two_revisions"),
+    pytest.param(["file*"], "fatal: pygit log does not limit history to paths: 'file*'\n", id="a_pattern"),
 ])
 def test_log_refuses_paths_and_a_second_revision(repo_with_commit: tuple[Path, str], repo_state, capsys, args, error):
     repo, _ = repo_with_commit
