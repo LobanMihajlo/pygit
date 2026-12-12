@@ -41,11 +41,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 def parse_command_line(parser: argparse.ArgumentParser, argv: List[str]) -> argparse.Namespace:
     """parser.parse_args, with the values of the command's options attached first
-    (attach_option_values). argparse's SystemExit propagates."""
+    (attach_option_values), and for a command whose paths follow '--'
+    (BaseCommand.paths_after_dashdash) the words after the first '--' set aside as
+    args.after_dashdash, which argparse would otherwise read as more positionals.
+    argparse's SystemExit propagates."""
     commands = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)).choices
+    after_dashdash: Optional[List[str]] = None
     if argv and argv[0] in commands:
-        argv = [argv[0], *attach_option_values(commands[argv[0]], argv[1:])]
-    return parser.parse_args(argv)
+        words = attach_option_values(commands[argv[0]], argv[1:])
+        command = next(c for c in COMMANDS if c.name == argv[0])
+        if command.paths_after_dashdash and "--" in words:
+            split = words.index("--")
+            words, after_dashdash = words[:split], words[split + 1:]
+        argv = [argv[0], *words]
+    args = parser.parse_args(argv)
+    args.after_dashdash = after_dashdash
+    return args
 
 
 def attach_option_values(parser: argparse.ArgumentParser, args: List[str]) -> List[str]:
@@ -54,7 +65,10 @@ def attach_option_values(parser: argparse.ArgumentParser, args: List[str]) -> Li
     starts with '-' (`commit -m "-x"`, `checkout -b -x`): argparse would read that word
     as another option and refuse the command line. Each such pair becomes one word that
     argparse reads as option and value ('-m=-x', '--message=-x'; an empty value stays
-    given: '-m='). After '--' every word is a plain argument, as before.
+    given: '-m='). A value attached to a short option ('-mx', '-m=x') is git's too:
+    everything after the letter, '=' included, so '-m=x' becomes '-m==x' (argparse
+    would drop that '=': git's message is '=x'). After '--' every word is a plain
+    argument, as before.
     """
     takes_value = {
         opt for action in parser._actions if action.option_strings and action.nargs is None
@@ -71,6 +85,10 @@ def attach_option_values(parser: argparse.ArgumentParser, args: List[str]) -> Li
             value = args[i + 1]
             out.append(f"{word}={value}")  # argparse splits at the first "=", so value keeps its own
             i += 2
+            continue
+        if not word.startswith("--") and word[:2] in takes_value and len(word) > 2:
+            out.append(f"{word[:2]}={word[2:]}")  # '-mx' -> '-m=x', '-m=x' -> '-m==x'
+            i += 1
             continue
         out.append(word)
         i += 1

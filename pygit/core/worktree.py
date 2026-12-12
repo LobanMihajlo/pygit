@@ -57,12 +57,13 @@ class NestedRepositoryError(WorktreeError):
 
 
 class PathspecPatternError(WorktreeError):
-    """A path holding a wildcard: git reads it as a pattern and takes every path it fits.
-    pygit reads no patterns (DD 3.5.4); it refuses the path instead of answering for
-    the one file of that name, or for none, without a word."""
+    """A path git reads as a pattern (names.is_pathspec_pattern): a wildcard, an escape
+    or a leading ':' (magic). pygit reads no patterns (DD 3.5.4); it refuses the path
+    instead of answering for the one file of that name, or for none, without a word."""
 
     def __init__(self, path: str):
-        super().__init__(f"pygit does not read pathspec patterns: '{path}' ('*', '?' and '[' make one)")
+        super().__init__(f"pygit does not read pathspec patterns: '{path}' "
+                         "('*', '?', '[', '\\' and a leading ':' make one)")
 
 
 def refuse_pathspec_patterns(paths: Iterable[str]) -> None:

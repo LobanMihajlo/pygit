@@ -508,10 +508,14 @@ def _neither(word: str) -> str:
     pytest.param(["nosuch"], _neither("nosuch"), id="neither"),
     pytest.param([""], _neither(""), id="empty_word"),
     pytest.param(["both"], _BOTH, id="both"),
+    # lexists: a dangling symlink is a file of that name too
+    pytest.param(["gone"], _BOTH.replace("'both'", "'gone'"), id="both_with_a_dangling_symlink"),
     pytest.param(["feat", "both"], _BOTH, id="both_after_a_revision"),
     pytest.param(["both", "--"], (["both"], []), id="both_before_dashdash_is_a_revision"),
     pytest.param(["--", "both"], ([], ["both"]), id="both_after_dashdash_is_a_path"),
     pytest.param(["feat", "--", "nosuch", "-x"], (["feat"], ["nosuch", "-x"]), id="after_dashdash_need_not_exist"),
+    # the first '--' splits; a later one is a path (git: `diff HEAD -- -- f` compares f)
+    pytest.param(["feat", "--", "--", "x"], (["feat"], ["--", "x"]), id="second_dashdash_is_a_path"),
     pytest.param(["nosuch", "--"], "fatal: bad revision 'nosuch'", id="bad_revision_before_dashdash"),
 ])
 def test_words_split_into_revisions_and_paths_like_git(two_branches: Path, args: list[str], expected):
@@ -523,6 +527,8 @@ def test_words_split_into_revisions_and_paths_like_git(two_branches: Path, args:
     repo = two_branches
     assert main(["branch", "both"]) == 0
     (repo / "both").write_text("a file named like the branch\n")
+    assert main(["branch", "gone"]) == 0
+    (repo / "gone").symlink_to("nowhere")
     (repo / "d").mkdir()
     (repo / "dangling").symlink_to("nowhere")
     try:

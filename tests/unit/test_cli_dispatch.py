@@ -107,7 +107,15 @@ def test_branch_command_line_selects_one_mode(argv: list, expected):
                  id="create_with_a_path"),
     pytest.param(["checkout", "-b", "-x"], CreateAndSwitch("-x"), id="create_name_like_an_option"),
     pytest.param(["checkout", "-bn"], CreateAndSwitch("n"), id="create_value_attached"),
-    pytest.param(["checkout", "-b", "n", "--", "main"], CreateAndSwitch("n", "main"), id="create_start_after_dashes"),
+    # after '--' a word is a path, even one that names a branch: git refuses -b with paths
+    pytest.param(["checkout", "-b", "n", "--", "main"],
+                 ("fatal: Cannot update paths and switch to branch 'n' at the same time.", 128),
+                 id="create_with_a_path_after_dashes"),
+    pytest.param(["checkout", "-b", "n", "main", "--"], CreateAndSwitch("n", "main"), id="create_start_before_dashes"),
+    pytest.param(["checkout", "--", "main"], ("error: pygit checkout does not restore paths: 'main'", 1),
+                 id="branch_name_after_dashes_is_a_path"),
+    pytest.param(["checkout", "main", "--"], SwitchTo("main"), id="switch_before_dashes"),
+    pytest.param(["checkout", "-bn=x"], CreateAndSwitch("n=x"), id="create_value_attached_keeps_its_equals"),
     pytest.param(["checkout"], SwitchTo(None), id="no_target_is_head_as_it_is"),
     pytest.param(["checkout", "-f"], SwitchTo(None, force=True), id="forced_without_a_target"),
     pytest.param(["checkout", "main", "a.txt", "b.txt"],
@@ -153,7 +161,8 @@ def test_log_max_count_like_git(argv: list, max_count):
     # -<n> takes ASCII digits, as git's isdigit: another script's digit is no count
     pytest.param(["log", "main", "-\u0663"], "fatal: unrecognized argument: -\u0663\n", id="dash_other_digit"),
     pytest.param(["log", "main", "-3x"], "fatal: '3x': not an integer\n", id="dash_count_not_a_number"),
-    pytest.param(["log", "main", "-n=1_0"], "fatal: argument -n/--max-count: '1_0': not an integer\n",
+    # git's value is everything after the letter: '=1_0' (argparse alone would read '1_0')
+    pytest.param(["log", "main", "-n=1_0"], "fatal: argument -n/--max-count: '=1_0': not an integer\n",
                  id="count_not_a_number"),
 ])
 def test_log_names_the_option_it_cannot_read(repo_with_commit, capsys, argv: list, error: str):

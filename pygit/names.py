@@ -16,13 +16,16 @@ from typing import Optional
 import unicodedata
 
 
-# The wildcards of git's pathspecs: to git, a path holding one is a pattern, matched
-# against every path. pygit reads no patterns (DD 3.5.4).
-PATHSPEC_WILDCARDS = "*?["
+# The special characters of git's pathspecs: to git, a path holding a wildcard is a
+# pattern, matched against every path, and '\' escapes the next character of one
+# ('a\b' matches the file 'ab'). pygit reads no patterns (DD 3.5.4).
+PATHSPEC_WILDCARDS = "*?[\\"
 
 
 def is_pathspec_pattern(path: str) -> bool:
-    return any(c in path for c in PATHSPEC_WILDCARDS)
+    """Whether git reads path as more than the name it spells: a glob (a wildcard or an
+    escape), or "magic" (a leading ':', as in ':/f' from the root, ':!f' for all but f)."""
+    return path.startswith(":") or any(c in path for c in PATHSPEC_WILDCARDS)
 
 
 def to_bytes(name: str) -> bytes:

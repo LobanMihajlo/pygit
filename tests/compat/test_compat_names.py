@@ -17,6 +17,7 @@ import pytest
 
 from functools import partial
 from helpers import git, pygit
+from pygit import names
 
 DATE = "1700000000 +0000"
 GIT_ENV = {
@@ -111,11 +112,14 @@ def test_add_all_stages_every_name_like_git(tmp_path: Path, repo: Path):
 
 
 def test_add_of_each_name_given_explicitly_stages_it_like_git(tmp_path: Path, repo: Path):
-    _write_each_name(repo, UNUSUAL_NAMES, "v1")
+    """Each name that is no pattern (a pattern is refused as a path, DD 3.5.4, and
+    staged by `add .` above)."""
+    plain = [n for n in UNUSUAL_NAMES if not names.is_pathspec_pattern(n)]
+    _write_each_name(repo, plain, "v1")
     git_copy = _copy(repo, tmp_path)
 
-    assert pygit(repo, "add", *UNUSUAL_NAMES) == 0
-    _git(git_copy, "add", "--", *UNUSUAL_NAMES)
+    assert pygit(repo, "add", *plain) == 0
+    _git(git_copy, "add", "--", *plain)
 
     assert _index(repo) == _index(git_copy)
 

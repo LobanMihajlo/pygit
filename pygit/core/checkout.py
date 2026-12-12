@@ -376,9 +376,14 @@ def _not_a_branch_or_commit(repo_root: Path, target: str) -> RefError:
     - matching tracked files, as git matches a path (the file itself, or a directory
       holding one; '.' is the whole tree): pygit does not restore paths and says so,
       since "did not match" would name a wrong cause;
+    - a pattern (names.is_pathspec_pattern), which git matches against every tracked
+      path: refused (1) whatever it would match, as pygit reads no patterns (DD 3.5.4);
     - anything else: git's "did not match" (1). An untracked file matches nothing,
       as in git: a path is matched against the index, not the disk.
     """
+    if names.is_pathspec_pattern(target):
+        return PathsNotRestoredError(
+            f"pygit checkout does not restore paths and reads no pathspec patterns: '{target}'")
     path = to_repo_path(repo_root, target)
     tracked = [e.path for e in Index.read_from(repo_root).all_entries()]
     if any(path == "" or p == path or p.startswith(path + "/") for p in tracked):

@@ -360,7 +360,7 @@ def test_add_names_the_nested_repository(repo: Path, capsys: pytest.CaptureFixtu
 
 
 def _pattern_refusal(pattern: str) -> str:
-    return f"fatal: pygit does not read pathspec patterns: '{pattern}' ('*', '?' and '[' make one)\n"
+    return f"fatal: pygit does not read pathspec patterns: '{pattern}' ('*', '?', '[', '\\' and a leading ':' make one)\n"
 
 
 @pytest.mark.parametrize(("args", "pattern"), [
@@ -368,17 +368,21 @@ def _pattern_refusal(pattern: str) -> str:
     pytest.param(["ax", "a?"], "a?", id="question_mark_after_a_plain_path"),
     pytest.param(["--", "[ab]x"], "[ab]x", id="brackets_after_dashdash"),
     pytest.param(["sub/*"], "sub/*", id="star_in_a_directory"),
+    pytest.param(["a\\x"], "a\\x", id="backslash_escape"),  # git: matches 'ax'
+    pytest.param([":!ax"], ":!ax", id="magic_exclude"),
+    pytest.param([":/ax"], ":/ax", id="magic_from_the_root"),
+    pytest.param([":(top)ax"], ":(top)ax", id="magic_long_form"),
 ])
 def test_add_refuses_a_pathspec_pattern(repo_with_commit, repo_state, capsys, args: list, pattern: str):
     """
-    DD 3.5.4: a path with '*', '?' or '[' is a pattern to git, which stages every file
-    it fits. pygit reads no patterns and refuses it before anything is staged, the plain
-    paths beside it too. Files the patterns fit exist (ax, bx, sub/x), and so do files
-    named like the patterns: neither "matched nothing" nor "staged the file of that
-    name" would be git's answer.
+    DD 3.5.4: a path with '*', '?', '[' or '\\', or with a leading ':' (magic), is a
+    pattern to git, which stages every file it fits. pygit reads no patterns and refuses
+    it before anything is staged, the plain paths beside it too. Files the patterns fit
+    exist (ax, bx, sub/x), and so do files named like the patterns: neither "matched
+    nothing" nor "staged the file of that name" would be git's answer.
     """
     repo, _ = repo_with_commit
-    for name in ("ax", "bx", "a*", "a?", "[ab]x"):
+    for name in ("ax", "bx", "a*", "a?", "[ab]x", "a\\x", ":!ax"):
         (repo / name).write_text("x\n")
     (repo / "sub").mkdir()
     (repo / "sub" / "x").write_text("x\n")
@@ -389,10 +393,13 @@ def test_add_refuses_a_pathspec_pattern(repo_with_commit, repo_state, capsys, ar
     assert repo_state(repo) == before
 
 
-def test_add_takes_a_backslash_as_itself(repo_with_commit):
-    """A backslash is no wildcard for pygit: 'back\\slash' names the file of that name,
-    as git also stages it (git would also take 'backslash', had it one: DD 3.5.4)."""
+def test_add_reaches_a_name_with_a_backslash_only_through_its_directory(repo_with_commit, capsys):
+    """A backslash escapes the next character of a git pattern ('back\\slash' also
+    matches 'backslash'), so pygit refuses the name as a path (DD 3.5.4), as it refuses
+    'a*': `add .` stages the file."""
     repo, _ = repo_with_commit
     (repo / "back\\slash").write_text("x\n")
-    assert main(["add", "back\\slash"]) == 0
+    assert main(["add", "back\\slash"]) == 128
+    assert capsys.readouterr().err == _pattern_refusal("back\\slash")
+    assert main(["add", "."]) == 0
     assert sorted(e.path for e in Index.read_from(repo).all_entries()) == ["back\\slash", "file1.txt"]

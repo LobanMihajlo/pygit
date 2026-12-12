@@ -871,6 +871,19 @@ def test_checkout_of_tracked_paths_says_paths_are_not_restored(tracked_dir: Path
     assert repo_state(tracked_dir) == before
 
 
+@pytest.mark.parametrize("target", ["d/*", "file?.txt", "[d]", "nomatch*", "d\\x"],
+                         ids=["star", "question_mark", "brackets", "matching_nothing", "backslash_escape"])
+def test_checkout_of_a_pattern_says_patterns_are_not_read(tracked_dir: Path, repo_state, capsys, target: str):
+    """git restores every tracked file a pattern fits (exit 0), or says that it matched
+    nothing (1). pygit reads no patterns (DD 3.5.4) and says so, whatever the pattern
+    fits: "did not match" would name a wrong cause for 'd/*'."""
+    before = repo_state(tracked_dir)
+    assert main(["checkout", target]) == 1
+    assert capsys.readouterr().err == (
+        f"error: pygit checkout does not restore paths and reads no pathspec patterns: '{target}'\n")
+    assert repo_state(tracked_dir) == before
+
+
 @pytest.mark.parametrize("target", ["u", "nope", "d/y", "file1"],
                          ids=["untracked_file", "missing", "missing_in_dir", "beginning_of_a_tracked_name"])
 def test_checkout_of_a_path_matching_no_tracked_file_did_not_match(tracked_dir: Path, repo_state, capsys, target: str):

@@ -14,7 +14,7 @@ import pytest
 
 from pygit.cli import main
 from functools import partial
-from helpers import git
+from helpers import commit_file, git
 
 AUTHOR = ["--author", "A <a@example.com>"]
 GIT_IDENTITY = {
@@ -106,3 +106,86 @@ def test_an_empty_author_is_refused_on_the_first_commit_like_git(tmp_path: Path,
     (repo / "f.txt").write_text("f\n")
     assert main(["add", "f.txt"]) == 0
     _same_as_git(tmp_path, repo, capsysbinary, ["commit", "-m", "x", "--author", ""])
+
+
+
+@pytest.fixture
+def diverged(repo_with_commit: tuple[Path, str]) -> Path:
+    """main and side, each one commit past their fork, and a clean worktree: a merge
+    then makes a commit, and 'side' names a branch and no file."""
+    repo, _ = repo_with_commit
+    _configure_identity(repo)
+    assert main(["checkout", "-b", "side"]) == 0
+    commit_file(repo, "on_side.txt", "side\n", "on side")
+    assert main(["checkout", "main"]) == 0
+    commit_file(repo, "on_main.txt", "main\n", "on main")
+    return repo
+
+
+def _decisions(repo: Path) -> tuple:
+    """What a command line decided: HEAD, the branch names, the staged entries and the
+    message of HEAD's commit (not the SHAs: pygit's merge commit and git's take the
+    clock and the committer each their own way)."""
+    heads = repo / ".pygit" / "refs" / "heads"
+    return (
+        (repo / ".pygit" / "HEAD").read_text(),
+        sorted(p.relative_to(heads).as_posix() for p in heads.rglob("*") if p.is_file()),
+        _git(repo, "ls-files", "--stage").stdout,
+        _git(repo, "log", "-1", "--format=%B").stdout,
+    )
+
+
+_COMMIT = ["--author", "A <a@example.com>", "--date", "1700000500 +0000"]
+
+
+@pytest.mark.parametrize("args", [
+    # A value attached to a short option is everything after the letter, '=' included.
+    pytest.param(["commit", "-m=x", *_COMMIT], id="commit_message_attached_with_equals"),
+    pytest.param(["commit", "-mx", *_COMMIT], id="commit_message_attached"),
+    pytest.param(["commit", "--message=-x", *_COMMIT], id="commit_long_message_attached"),
+    pytest.param(["merge", "-m=x", "side"], id="merge_message_attached_with_equals"),
+    pytest.param(["merge", "-mx", "side"], id="merge_message_attached"),
+    pytest.param(["checkout", "-b=x"], id="checkout_new_branch_attached_with_equals"),
+    pytest.param(["checkout", "-bx", "side"], id="checkout_new_branch_attached"),
+    pytest.param(["log", "--oneline", "-n=1"], id="log_count_attached_with_equals"),
+    pytest.param(["log", "--oneline", "side", "-n=1"], id="log_late_count_attached_with_equals"),
+    pytest.param(["log", "--oneline", "-n1"], id="log_count_attached"),
+    # After '--' every word is a path, even one that names a branch.
+    pytest.param(["checkout", "--", "side"], id="checkout_branch_name_after_dashdash"),
+    pytest.param(["checkout", "-f", "--", "side"], id="checkout_forced_branch_name_after_dashdash"),
+    pytest.param(["checkout", "-b", "n", "--", "side"], id="checkout_new_branch_with_a_path_after_dashdash"),
+    pytest.param(["checkout", "side", "--"], id="checkout_branch_before_dashdash"),
+    pytest.param(["checkout", "-b", "n", "--"], id="checkout_new_branch_before_dashdash"),
+    pytest.param(["checkout", "--"], id="checkout_only_dashdash"),
+    pytest.param(["checkout", "--", ""], id="checkout_empty_path_after_dashdash"),
+    # Options after a revision: no abbreviations, no values for flags, no lone '-'.
+    pytest.param(["diff", "side", "--numstat"], id="diff_option_after_a_revision"),
+    pytest.param(["diff", "side", "--nums"], id="diff_abbreviation_after_a_revision"),
+    pytest.param(["diff", "side", "--stag"], id="diff_alias_abbreviation_after_a_revision"),
+    pytest.param(["diff", "side", "--numstat=1"], id="diff_flag_with_a_value_after_a_revision"),
+    pytest.param(["diff", "side", "--cached=yes"], id="diff_cached_with_a_value_after_a_revision"),
+    pytest.param(["diff", "side", "-"], id="diff_lone_dash_after_a_revision"),
+    pytest.param(["diff", "-", "on_main.txt"], id="diff_lone_dash_first"),
+])
+def test_option_values_and_dashdash_are_read_like_git(tmp_path: Path, diverged: Path, capsysbinary, args):
+    """
+    git's grammar, not argparse's: argparse splits '-m=x' at the '=' (git's message is
+    '=x'), drops a '--' that comes before positional arguments (so `checkout -- side`
+    would switch to the branch where git reads a path), and takes a unique prefix of an
+    option. The exit code, what each command line decided and, for log and diff, the
+    data printed must be git's. commit gets something to record, as everything else
+    runs on a clean worktree.
+    """
+    repo = diverged
+    if args[0] == "commit":
+        (repo / "new.txt").write_text("new\n")
+        assert main(["add", "new.txt"]) == 0
+    git_copy = tmp_path / "git_copy"
+    shutil.copytree(repo, git_copy, symlinks=True)
+    capsysbinary.readouterr()
+
+    code = main(args)
+    git = _git(git_copy, *args)
+
+    printed = capsysbinary.readouterr().out if args[0] in ("log", "diff") else git.stdout
+    assert (code, printed, _decisions(repo)) == (git.returncode, git.stdout, _decisions(git_copy))

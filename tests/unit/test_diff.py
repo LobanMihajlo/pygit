@@ -445,6 +445,9 @@ def test_diff_refuses_an_index_entry_that_names_a_non_blob(repo: Path):
         (repo / ".pygit" / "index").write_bytes(index_bytes)
 
 
+_PATTERN = "fatal: pygit does not read pathspec patterns: '{}' ('*', '?', '[', '\\' and a leading ':' make one)"
+
+
 @pytest.mark.parametrize(("args", "error"), [
     pytest.param(["nosuch"], "fatal: ambiguous argument 'nosuch': not a revision or a path in the "
                  "working tree (use '--' to separate them)", id="unknown_name"),
@@ -454,14 +457,13 @@ def test_diff_refuses_an_index_entry_that_names_a_non_blob(repo: Path):
     pytest.param(["HEAD", "HEAD", "HEAD"], "fatal: more than two revisions are not supported", id="three_revisions"),
     pytest.param(["--cached", "HEAD", "HEAD"], "fatal: --cached takes at most one revision", id="cached_two_revisions"),
     pytest.param(["{blob}"], "fatal: '{blob}' is not a commit or a tree", id="blob"),
-    # a path with a wildcard is a pattern to git, and pygit reads none (DD 3.5.4)
-    pytest.param(["--", "f*"], "fatal: pygit does not read pathspec patterns: 'f*' ('*', '?' and '[' make one)",
-                 id="pattern_after_dashdash"),
-    pytest.param(["f?txt"], "fatal: pygit does not read pathspec patterns: 'f?txt' ('*', '?' and '[' make one)",
-                 id="pattern_without_dashdash"),
-    pytest.param(["HEAD", "f.txt", "[f].txt"],
-                 "fatal: pygit does not read pathspec patterns: '[f].txt' ('*', '?' and '[' make one)",
-                 id="pattern_after_a_revision_and_a_path"),
+    # a path git reads as a pattern (a wildcard, an escape, magic): pygit reads none (DD 3.5.4)
+    pytest.param(["--", "f*"], _PATTERN.format("f*"), id="pattern_after_dashdash"),
+    pytest.param(["f?txt"], _PATTERN.format("f?txt"), id="pattern_without_dashdash"),
+    pytest.param(["HEAD", "f.txt", "[f].txt"], _PATTERN.format("[f].txt"), id="pattern_after_a_revision_and_a_path"),
+    pytest.param(["--", "f\\.txt"], _PATTERN.format("f\\.txt"), id="backslash_escape"),
+    pytest.param(["--", ":!f.txt"], _PATTERN.format(":!f.txt"), id="magic_exclude"),
+    pytest.param(["HEAD", "--", ":(top)f.txt"], _PATTERN.format(":(top)f.txt"), id="magic_long_form"),
 ])
 def test_diff_refuses_arguments_that_name_no_comparison(repo: Path, capsys: pytest.CaptureFixture, args, error):
     (repo / "f.txt").write_text("x\n")

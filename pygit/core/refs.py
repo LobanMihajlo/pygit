@@ -390,8 +390,8 @@ def split_revisions_and_paths(
       and those after it are paths, which need not exist.
     - Without '--', words are revisions while they resolve as one, and the rest are
       paths; each of those must exist on disk (relative to cwd), so that a mistyped
-      revision is an error instead of a filter that matches nothing. A word with a
-      wildcard is a path without a file, as git takes it for a pattern (the commands
+      revision is an error instead of a filter that matches nothing. A word git reads
+      as a pattern (names.is_pathspec_pattern) is a path without a file (the commands
       then refuse patterns, or paths, naming that cause). A word that is a
       revision and also names a file or directory is refused: git will not guess which
       one is meant, and either guess would show something else than was asked for.
@@ -406,7 +406,7 @@ def split_revisions_and_paths(
             revisions.append((word, sha))
         return revisions, args[split + 1:]
     revisions = []
-    for n, word in enumerate(args):
+    for word in args:
         sha = resolve_ref(repo_root, word)
         if sha is None:
             break

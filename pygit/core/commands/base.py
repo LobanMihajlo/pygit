@@ -32,6 +32,11 @@ class BaseCommand(ABC):
     description: str = ""
     # git's exit code for a command line the command cannot parse (argparse's is 2).
     usage_exit_code: int = 129
+    # True for a command to which '--' means something more than "no options follow":
+    # the words after it are paths (checkout). argparse drops a '--' that comes before
+    # positional arguments, so cli takes those words out first and passes them as
+    # args.after_dashdash (None when there is no '--').
+    paths_after_dashdash: bool = False
 
     @classmethod
     @abstractmethod

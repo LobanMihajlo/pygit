@@ -319,7 +319,7 @@ def parse_diff_args(
     Split diff's arguments into revisions and paths as git does
     (split_revisions_and_paths), then check that they name one comparison. Paths are
     relative to the current directory and must be inside the repository; a pattern
-    (a path with a wildcard) is refused, as pygit reads none.
+    (names.is_pathspec_pattern) is refused, as pygit reads none.
     """
     cwd = Path(os.path.abspath(cwd or Path.cwd()))
     revs, paths = split_revisions_and_paths(repo_root, args, cwd)

@@ -38,16 +38,21 @@ def checkout_options(args: argparse.Namespace) -> CheckoutOptions:
     The mode a 'pygit checkout' command line selects. git reads the arguments after the
     target as paths to restore from it, which pygit does not do (DD 1.1), so they are
     refused instead of ignored: switching the branch while skipping the paths would do
-    something the user did not ask for.
+    something the user did not ask for. Every word after '--' is such a path, even one
+    that names a branch (args.after_dashdash, set aside by cli before argparse reads
+    the rest): `checkout -- main` restores a file in git and must not switch branches.
     """
+    after_dashdash: List[str] = list(getattr(args, "after_dashdash", None) or [])
+    if "" in after_dashdash:  # git refuses an empty path first, whatever the mode
+        raise CommandLineError(str(EmptyPathspecError()), 128)
     positional: List[str] = ([] if args.target is None else [args.target]) + list(args.paths)
     if args.new_branch is not None:  # -b <name> [<start-point>]: -b takes its value, as in git
-        if len(positional) > 1:
+        if len(positional) > 1 or after_dashdash:
             raise CommandLineError(
                 f"fatal: Cannot update paths and switch to branch '{args.new_branch}' at the same time.", 128
             )
         return CreateAndSwitch(args.new_branch, positional[0] if positional else None, force=bool(args.force))
-    extra = list(args.paths)
+    extra = list(args.paths) + after_dashdash
     if args.target == "":  # not a revision, so git reads it as a path, and refuses it
         raise CommandLineError(str(EmptyPathspecError()), 128)
     if extra:
@@ -61,6 +66,7 @@ class CheckoutCommand(BaseCommand):
     name = "checkout"
     help = "Switch branches or restore working tree files"
     description = "Update working tree files and HEAD to point to target branch or commit."
+    paths_after_dashdash = True
 
     @classmethod
     def register_arguments(cls, parser: argparse.ArgumentParser) -> None:

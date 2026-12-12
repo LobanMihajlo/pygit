@@ -5,7 +5,7 @@ CLI command adapter for 'pygit diff' (DD Section 5.1 & 7 M4).
 import argparse
 from dataclasses import dataclass, field
 import sys
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from pygit.core.commands.base import BaseCommand, CommandLineError
 from pygit.core.diff import (
@@ -32,13 +32,26 @@ def _add_flags(parser: argparse.ArgumentParser) -> None:
     )
 
 
-# The same flags, to read those that come after the first revision or path.
-_LATE_FLAGS = argparse.ArgumentParser(prog="pygit diff", add_help=False)
+# The same flags, to read those that come after the first revision or path: no
+# abbreviations, as in the main parser (cli.build_parser), and exit_on_error=False, so
+# that an invalid one is reported with git's code (129) instead of argparse's exit (2).
+_LATE_FLAGS = argparse.ArgumentParser(prog="pygit diff", add_help=False, allow_abbrev=False, exit_on_error=False)
 _add_flags(_LATE_FLAGS)
 
 
+def _late_flag(word: str) -> Tuple[Optional[argparse.Namespace], str]:
+    """The flags one late option word sets, or None and why it is no option of diff."""
+    try:
+        flags, unknown = _LATE_FLAGS.parse_known_args([word])
+    except argparse.ArgumentError as e:  # an option of diff with a value it does not take
+        return None, str(e)
+    return (None, f"unknown option '{word}'") if unknown else (flags, "")
+
+
 def _is_option(word: str) -> bool:
-    return word.startswith("-") and word != "-"
+    """git's diff reads every word before '--' that starts with '-' as an option, a lone
+    '-' too (an invalid one: 129)."""
+    return word.startswith("-")
 
 
 @dataclass(frozen=True)
@@ -72,10 +85,11 @@ class DiffOptions:
                 late.append((len(operands), word))
             else:
                 operands.append(word)
-        flags, _ = _LATE_FLAGS.parse_known_args([word for _, word in late])
+        # An invalid word sets nothing here; _check_late_options refuses it, in git's order.
+        flags = [f for f, _ in (_late_flag(word) for _, word in late) if f is not None]
         return cls(
-            cached=bool(getattr(args, "cached", False)) or flags.cached,
-            numstat=bool(getattr(args, "numstat", False)) or flags.numstat,
+            cached=bool(getattr(args, "cached", False)) or any(f.cached for f in flags),
+            numstat=bool(getattr(args, "numstat", False)) or any(f.numstat for f in flags),
             paths=operands + words[split:],
             late_options=tuple(late),
         )
@@ -87,9 +101,10 @@ def _check_late_options(options: DiffOptions, revisions: int) -> None:
     for before, word in options.late_options:
         if before > revisions:
             raise CommandLineError(f"fatal: option '{word}' must come before non-option arguments", 128)
-    _, unknown = _LATE_FLAGS.parse_known_args([word for _, word in options.late_options])
-    if unknown:
-        raise CommandLineError(f"error: unknown option '{unknown[0]}'\n{_LATE_FLAGS.format_usage().rstrip()}")
+    for _, word in options.late_options:
+        flags, why = _late_flag(word)
+        if flags is None:
+            raise CommandLineError(f"error: {why}\n{_LATE_FLAGS.format_usage().rstrip()}")
 
 
 class DiffCommand(BaseCommand):
