@@ -88,6 +88,8 @@ CONFIG_FILES = [
     pytest.param(b'[user   "x"]\nname = s\n[user  "y"]\nname = t\n', id="several_spaces_before_a_subsection"),
     pytest.param(b"[user]\nname X= v\n", id="letter_before_equals_refused"),
     pytest.param(b"[user]\nname X\n", id="second_word_after_a_key_refused"),
+    pytest.param(b"[user]\nname ;c\n", id="semicolon_comment_after_a_key_alone_refused"),
+    pytest.param(b"[user]\nname#c\n", id="hash_comment_after_a_key_alone_refused"),
     pytest.param(b'[user X"x"]\nname = v\n', id="letter_before_a_subsection_refused"),
     pytest.param(b'[user;"x"]\nname = v\n', id="punctuation_before_a_subsection_refused"),
     pytest.param(b"[user]\n@name = x\n", id="key_starting_with_at_refused"),
@@ -144,5 +146,6 @@ def config_files(draw) -> bytes:
 @settings(max_examples=400, deadline=None)
 @given(text=config_files())
 @example(text=b'[user]\nname = "a" \\\n "b"\n')
+@example(text=b"[user]\nname = ;c\\q\\\nIvan;c\n")  # a comment ends at its line: then 'key;c'
 def test_generated_config_file_is_read_like_git(tmp_path_factory, text: bytes):
     _assert_read_like_git(tmp_path_factory.mktemp("config"), text)

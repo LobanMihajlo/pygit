@@ -28,15 +28,14 @@ from pygit.algo.diff import (
     split_lines,
 )
 from pygit.core.commit import parse_commit
-from pygit.core.index import Index
+from pygit.core.index import Index, Version
 from pygit.core.refs import BrokenRefError, get_head, resolve_ref
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import is_modified, read_worktree_blob, symlinked_parent, to_repo_path
 from pygit.errors import PygitError
-from pygit.storage.objects import ObjectError, hash_object, read_object
+from pygit.storage.objects import ObjectError, hash_object, read_object, short
 
 # A path's version on one side of a diff: (git mode, blob SHA). None = absent.
-Version = Tuple[int, str]
 
 
 class DiffError(PygitError):
@@ -134,7 +133,7 @@ def _worktree_version(repo_root: Path, path: str) -> Tuple[Optional[Version], by
         mode, content = read_worktree_blob(disk_path)
     except OSError as e:
         raise CannotHashError(path, e) from e
-    return (mode, hash_object("blob", content)[0]), content
+    return Version(mode, hash_object("blob", content)[0]), content
 
 
 def _file_diff(
@@ -156,13 +155,13 @@ def _file_diff(
             change = Modified(old_mode=old_mode, new_mode=new_mode, old_sha=old_sha, new_sha=new_sha)
         case _:
             raise AssertionError(f"{path}: absent on both sides")
-    old_bytes = b"" if old is None else _read_blob(repo_root, old[1])
+    old_bytes = b"" if old is None else _read_blob(repo_root, old.sha)
     if new is None:
         new_bytes = b""
     elif new_content is not None:
         new_bytes = new_content
     else:
-        new_bytes = _read_blob(repo_root, new[1])
+        new_bytes = _read_blob(repo_root, new.sha)
     return FileDiff(path=path, change=change, old=old_bytes, new=new_bytes)
 
 
@@ -171,7 +170,7 @@ def _tree_files(repo_root: Path, tree_sha: str) -> Dict[str, Version]:
 
 
 def _index_files(index: Index) -> Dict[str, Version]:
-    return {path: (entry.mode, entry.sha1) for path, entry in index.entries.items()}
+    return {path: Version(entry.mode, entry.sha1) for path, entry in index.entries.items()}
 
 
 def _diff_maps(
@@ -230,7 +229,7 @@ def diff_unstaged(
         # Stat first: a file whose stat matches the index is not read (DD 5.1).
         if not is_modified(repo_root, entry, index_mtime_ns=index_mtime_ns):
             continue
-        old = (entry.mode, entry.sha1)
+        old = Version(entry.mode, entry.sha1)
         new, content = _worktree_version(repo_root, path)
         if new != old:
             yield _file_diff(repo_root, path, old, new, content)
@@ -405,10 +404,10 @@ def _format_patch(path: str, change: FileChange, old: bytes, new: bytes) -> str:
     out: List[str] = [f"diff --git {a_label} {b_label}\n"]
     match change:
         case Added(mode=mode, sha=sha):
-            out += [f"new file mode {mode:o}\n", f"index 0000000..{sha[:7]}\n"]
+            out += [f"new file mode {mode:o}\n", f"index 0000000..{short(sha)}\n"]
             a_label = "/dev/null"
         case Deleted(mode=mode, sha=sha):
-            out += [f"deleted file mode {mode:o}\n", f"index {sha[:7]}..0000000\n"]
+            out += [f"deleted file mode {mode:o}\n", f"index {short(sha)}..0000000\n"]
             b_label = "/dev/null"
         case Modified(old_mode=old_mode, new_mode=new_mode, old_sha=old_sha, new_sha=new_sha):
             if old_mode != new_mode:
@@ -417,7 +416,7 @@ def _format_patch(path: str, change: FileChange, old: bytes, new: bytes) -> str:
                 return "".join(out)
             # The mode goes on the index line only when it did not change.
             mode_suffix = f" {new_mode:o}" if old_mode == new_mode else ""
-            out.append(f"index {old_sha[:7]}..{new_sha[:7]}{mode_suffix}\n")
+            out.append(f"index {short(old_sha)}..{short(new_sha)}{mode_suffix}\n")
         case Unmerged():
             raise AssertionError("an unmerged path has no patch")
     if is_binary(old) or is_binary(new):

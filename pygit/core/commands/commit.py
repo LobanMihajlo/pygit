@@ -16,6 +16,7 @@ from pygit.core.commit import (
 )
 from pygit.core.refs import BrokenRefError
 from pygit.core.worktree import find_repo_root
+from pygit.storage.objects import short
 
 
 @dataclass(frozen=True)
@@ -109,7 +110,7 @@ class CommitCommand(BaseCommand):
 
         # Summary
         first_line = result.message.strip().split("\n")[0]
-        short_sha = result.commit_sha[:7]
+        short_sha = short(result.commit_sha)
         if result.is_root_commit:
             sys.stdout.write(f"[{result.branch_display} (root-commit) {short_sha}] {first_line}\n")
         else:

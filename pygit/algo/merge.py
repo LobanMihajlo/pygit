@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from pygit import names
-from pygit.algo.diff import Edit, is_binary, myers_diff, split_lines
+from pygit.algo.diff import Delete, Edit, Equal, is_binary, myers_diff, split_lines
 
 
 @dataclass(frozen=True)
@@ -43,9 +43,9 @@ def extract_changes(edits: List[Edit]) -> List[Change]:
     curr_a = 0
 
     while i < n:
-        if edits[i].op == "equal":
-            if edits[i].a_idx is not None:
-                curr_a = edits[i].a_idx + 1
+        edit = edits[i]
+        if isinstance(edit, Equal):
+            curr_a = edit.a_idx + 1
             i += 1
             continue
 
@@ -54,12 +54,11 @@ def extract_changes(edits: List[Edit]) -> List[Change]:
         c_end = curr_a
         new_lines: List[bytes] = []
 
-        while i < n and edits[i].op != "equal":
+        while i < n and not isinstance(edits[i], Equal):
             e = edits[i]
-            if e.op == "delete":
-                if e.a_idx is not None:
-                    c_end = e.a_idx + 1
-            elif e.op == "insert":
+            if isinstance(e, Delete):
+                c_end = e.a_idx + 1
+            else:
                 new_lines.append(e.line)
             i += 1
 
@@ -124,12 +123,12 @@ def _refine_conflict(ours: List[bytes], theirs: List[bytes]) -> List[Chunk]:
     o_run: List[bytes] = []
     t_run: List[bytes] = []
     for edit in myers_diff(ours, theirs):
-        if edit.op == "equal":
+        if isinstance(edit, Equal):
             if o_run or t_run:
                 chunks.append(Conflict(o_run, t_run))
                 o_run, t_run = [], []
             chunks.append(Unchanged([edit.line]))
-        elif edit.op == "delete":
+        elif isinstance(edit, Delete):
             o_run.append(edit.line)
         else:
             t_run.append(edit.line)
@@ -153,16 +152,11 @@ def _join_close_conflicts(chunks: List[Chunk]) -> List[Chunk]:
 
     out: List[Chunk] = []
     for chunk in merged:
-        if (
-            isinstance(chunk, Conflict)
-            and len(out) >= 2
-            and isinstance(out[-1], Unchanged)
-            and isinstance(out[-2], Conflict)
-            and len(out[-1].lines) <= _JOIN_DISTANCE
-        ):
-            gap = out.pop().lines
-            first = out.pop()
-            chunk = Conflict(first.ours + gap + chunk.ours, first.theirs + gap + chunk.theirs)
+        if isinstance(chunk, Conflict) and len(out) >= 2:
+            first, gap = out[-2], out[-1]
+            if isinstance(first, Conflict) and isinstance(gap, Unchanged) and len(gap.lines) <= _JOIN_DISTANCE:
+                del out[-2:]
+                chunk = Conflict(first.ours + gap.lines + chunk.ours, first.theirs + gap.lines + chunk.theirs)
         out.append(chunk)
     return out
 

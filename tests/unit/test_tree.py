@@ -8,7 +8,7 @@ import re
 import pytest
 
 from pygit.cli import main
-from pygit.core.index import Index, IndexEntry
+from pygit.core.index import MODE_REGULAR, Index, IndexEntry, Version
 from pygit.core.refs import resolve_ref
 from pygit.core.tree import (
     InvalidIndexObjectError,
@@ -267,6 +267,6 @@ def test_a_tree_entry_named_dotdot_is_refused_everywhere(repo: Path, capsys: pyt
 def test_build_tree_raises_on_conflict(tmp_path: Path):
     """An unmerged path has no single blob to put in a tree."""
     idx = Index()
-    idx.set_conflict("conflict.txt", ours_sha="1" * 40, theirs_sha="2" * 40)
+    idx.set_conflict("conflict.txt", {2: Version(MODE_REGULAR, "1" * 40), 3: Version(MODE_REGULAR, "2" * 40)})
     with pytest.raises(ValueError, match="unmerged index entries"):
         build_tree_from_index(tmp_path, idx)

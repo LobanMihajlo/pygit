@@ -10,7 +10,7 @@ from pathlib import Path
 import stat
 import struct
 from collections.abc import Iterator, Mapping
-from typing import Callable, Dict, List, Optional, Set, Tuple, TypeVar
+from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple, TypeVar
 
 from pygit import names
 from pygit.errors import PygitError
@@ -29,6 +29,14 @@ FLAG_NAME_MASK = 0xFFF  # name length, capped at 0xFFF for longer paths
 MODE_REGULAR = 0o100644
 MODE_EXECUTABLE = 0o100755
 MODE_SYMLINK = 0o120000
+MODE_TREE = 0o040000  # a directory, in a tree object; never an index entry
+
+
+class Version(NamedTuple):
+    """What a tree or the index records for a path: its git mode and its blob's sha.
+    A path that is absent is None where an Optional[Version] is expected."""
+    mode: int
+    sha: str
 
 
 def git_mode_from_stat(st_mode: int) -> int:
@@ -207,7 +215,7 @@ class Index:
         """Paths in conflict (have stage 1-3 entries), in the order of their bytes."""
         return sorted({path for (path, stage) in self._entries if stage > 0}, key=names.to_bytes)
 
-    def staged_changes(self, tree: Dict[str, Tuple[int, str]]) -> List[str]:
+    def staged_changes(self, tree: Dict[str, Version]) -> List[str]:
         """
         Paths whose merged entry differs from a flattened tree (path -> (mode, sha)), in
         the order of their bytes, like `git diff --cached --name-only <tree>`: staged
@@ -241,24 +249,12 @@ class Index:
             self._drop(entry.path, 0)
         self._put(entry)
 
-    def set_conflict(
-        self,
-        path: str,
-        base_sha: Optional[str] = None,
-        base_mode: int = MODE_REGULAR,
-        ours_sha: Optional[str] = None,
-        ours_mode: int = MODE_REGULAR,
-        theirs_sha: Optional[str] = None,
-        theirs_mode: int = MODE_REGULAR,
-    ) -> None:
-        """Record conflict entries for path across stages 1 (base), 2 (ours), and 3 (theirs)."""
+    def set_conflict(self, path: str, stages: Dict[int, Version]) -> None:
+        """Replace every entry of path with its conflict stages: {1: base, 2: ours,
+        3: theirs}, a side that has no version left out."""
         self.remove(path)
-        if base_sha is not None:
-            self.add(IndexEntry.for_conflict(path, base_sha, base_mode, stage=1))
-        if ours_sha is not None:
-            self.add(IndexEntry.for_conflict(path, ours_sha, ours_mode, stage=2))
-        if theirs_sha is not None:
-            self.add(IndexEntry.for_conflict(path, theirs_sha, theirs_mode, stage=3))
+        for stage, version in stages.items():
+            self.add(IndexEntry.for_conflict(path, version.sha, version.mode, stage=stage))
 
     def remove(self, path: str) -> None:
         """Remove a path completely (all stages)."""

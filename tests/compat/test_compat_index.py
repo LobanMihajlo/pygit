@@ -14,7 +14,7 @@ import pytest
 from pygit.cli import main
 
 
-from pygit.core.index import Index, IndexEntry
+from pygit.core.index import MODE_REGULAR, Index, IndexEntry, Version
 from pygit.storage.objects import hash_object, write_object
 
 
@@ -144,7 +144,7 @@ def test_native_git_ls_files_stage_reads_mixed_clean_and_conflicted_index(repo: 
     )
 
     # 2. Conflicted file "b.txt" (stages 1, 2, 3)
-    idx.set_conflict("b.txt", base_sha=sha_b_base, ours_sha=sha_b_ours, theirs_sha=sha_b_theirs)
+    idx.set_conflict("b.txt", {1: Version(MODE_REGULAR, sha_b_base), 2: Version(MODE_REGULAR, sha_b_ours), 3: Version(MODE_REGULAR, sha_b_theirs)})
 
     # 3. Clean file "c.txt" (stage 0)
     idx.add(

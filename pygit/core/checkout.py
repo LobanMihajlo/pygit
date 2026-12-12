@@ -13,7 +13,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from pygit import names
 from pygit.core.branch import BranchCreationError, check_new_branch, create_branch
 from pygit.core.commit import parse_commit
-from pygit.core.index import Index, IndexEntry, index_file, update_index
+from pygit.core.index import Index, IndexEntry, Version, index_file, update_index
 from pygit.core.refs import (
     BrokenRefError,
     Detached,
@@ -67,9 +67,6 @@ class CheckoutResult:
             raise ValueError(f"checkout status {self.status} with HEAD {self.head}")
 
 
-Version = Optional[Tuple[int, str]]  # (mode, blob sha) of a path, or None if absent
-
-
 @dataclass
 class CheckoutPlan:
     """
@@ -77,7 +74,7 @@ class CheckoutPlan:
     writes/removes are applied to the worktree and the index; every other index entry
     is carried over unchanged (with its stat data). Non-empty refusal lists abort.
     """
-    writes: Dict[str, Tuple[int, str]] = field(default_factory=dict)
+    writes: Dict[str, Version] = field(default_factory=dict)
     removes: List[str] = field(default_factory=list)
     local_changes: List[str] = field(default_factory=list)
     untracked: List[str] = field(default_factory=list)
@@ -157,7 +154,7 @@ def _untracked_parent_file(repo_root: Path, path: str, tracked: Set[str]) -> Opt
 
 def _files_under(directory: Path, repo_root: Path) -> List[str]:
     """Repo-relative paths of all files and symlinks below a real directory."""
-    found = []
+    found: List[str] = []
     for root, dirs, files in os.walk(directory):
         names = files + [d for d in dirs if (Path(root) / d).is_symlink()]
         found.extend((Path(root) / n).relative_to(repo_root).as_posix() for n in names)
@@ -167,8 +164,8 @@ def _files_under(directory: Path, repo_root: Path) -> List[str]:
 def plan_checkout(
     repo_root: Path,
     index: Index,
-    head_tree: Dict[str, Tuple[int, str]],
-    target_tree: Dict[str, Tuple[int, str]],
+    head_tree: Dict[str, Version],
+    target_tree: Dict[str, Version],
     force: bool,
 ) -> CheckoutPlan:
     """
@@ -206,7 +203,7 @@ def plan_checkout(
             continue
 
         entry = index.get(path)
-        staged: Version = (entry.mode, entry.sha1) if entry else None
+        staged: Optional[Version] = Version(entry.mode, entry.sha1) if entry else None
         if feat == main:
             continue  # keep
         if staged == feat:
@@ -302,8 +299,8 @@ def apply_checkout_plan(repo_root: Path, plan: CheckoutPlan, index: Index) -> Tu
 def _checkout_under_index_lock(
     repo_root: Path,
     index: Index,
-    head_tree: Dict[str, Tuple[int, str]],
-    target_tree: Dict[str, Tuple[int, str]],
+    head_tree: Dict[str, Version],
+    target_tree: Dict[str, Version],
     force: bool,
 ) -> Tuple[int, int]:
     """Runs inside update_index(): index.lock is held from reading the index to writing it."""
@@ -495,7 +492,7 @@ def _checkout_holding_head(
     # 2. Flatten the trees of HEAD (empty on an unborn branch) and of the target
     _, commit_data = read_object(repo_root, target_commit_sha)
     target_tree_files = flatten_tree(repo_root, parse_commit(commit_data).tree_sha)
-    head_tree_files: Dict[str, Tuple[int, str]] = {}
+    head_tree_files: Dict[str, Version] = {}
     if current_commit is not None:
         _, head_data = read_object(repo_root, current_commit)
         head_tree_files = flatten_tree(repo_root, parse_commit(head_data).tree_sha)

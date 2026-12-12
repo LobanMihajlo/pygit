@@ -556,6 +556,20 @@ def _both_change_a_path_differently(state: MergeState) -> bool:
     return any(len({state.base.get(p), state.ours.get(p), state.theirs.get(p)}) == 3 for p in MERGE_PATHS)
 
 
+def _symlink_and_file_over_a_symlink_base(state: MergeState) -> bool:
+    """A path one side turns into a regular file while the other keeps a symlink, both
+    from a symlink base: git keeps the base stage with the symlink, not the moved file."""
+    if state.fast_forward or state.ours is None or state.theirs is None:
+        return False
+    def is_link(version: int) -> bool:
+        return MERGE_VERSIONS[version][0] == 0o120000
+    return any(
+        p in state.base and p in state.ours and p in state.theirs
+        and is_link(state.base[p]) and is_link(state.ours[p]) != is_link(state.theirs[p])
+        for p in MERGE_PATHS
+    )
+
+
 # What merge_states must draw, with the least share of draws that has it.
 MERGE_STATE_REACH = {
     "non_ascii_path": (lambda m: any("é" in tree for tree in (m.base, m.ours or {}, m.theirs or {})), 0.05),
@@ -569,6 +583,7 @@ MERGE_STATE_REACH = {
     "binary": (lambda m: bool(_versions(m) & {18, 19, 20}), 0.05),
     "not_utf8": (lambda m: bool(_versions(m) & {11, 12, 13, 14}), 0.05),
     "symlink": (lambda m: bool(_versions(m) & {7, 8, 9}), 0.05),
+    "symlink_and_file_over_a_symlink_base": (_symlink_and_file_over_a_symlink_base, 0.03),
     "branch_in_a_directory": (lambda m: m.branch == "f/x", 0.05),
 }
 
@@ -766,6 +781,8 @@ MERGE_SCENARIOS = [
                  id="content_conflict_worktree_gets_3way_merged_mode_644"),
     pytest.param(MergeState({"a": 0}, {"a": 5}, {"a": 3}),
                  id="ours_chmod_theirs_edit_merge_cleanly_to_755"),
+    pytest.param(MergeState({"a": 0}, {"a": 3}, {"a": 5}),
+                 id="ours_edit_theirs_chmod_merge_cleanly_to_755"),
     pytest.param(MergeState({"a": 0}, {"a": 6}, {"a": 4}),
                  id="content_conflict_keeps_ours_755"),
     # a path of HEAD beyond a symlink on disk (d/x tracked, d now a symlink): deleted
@@ -782,6 +799,11 @@ MERGE_SCENARIOS = [
                  id="distinct_types_theirs_file_moves_to_a~feat"),
     pytest.param(MergeState({}, {"a": 0}, {"a": 7}),
                  id="distinct_types_ours_file_moves_to_a~HEAD"),
+    # a symlink base is a stage of the symlink, which stays at the path, not of the moved file
+    pytest.param(MergeState({"a": 7}, {"a": 8}, {"a": 1}),
+                 id="distinct_types_symlink_base_stays_with_ours_symlink"),
+    pytest.param(MergeState({"a": 7}, {"a": 1}, {"a": 8}),
+                 id="distinct_types_symlink_base_stays_with_theirs_symlink"),
     pytest.param(MergeState({"a": 7}, {"a": 8}, {"a": 9}),
                  id="symlink_retargeted_on_both_sides_conflicts_without_line_merge"),
     pytest.param(MergeState({}, {"a": 7}, {"a": 8}),

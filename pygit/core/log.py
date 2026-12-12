@@ -19,7 +19,7 @@ from pygit import names
 from pygit.core.commit import Commit, parse_commit
 from pygit.core.identity import offset_seconds
 from pygit.errors import PygitError
-from pygit.storage.objects import ObjectError, read_object
+from pygit.storage.objects import ObjectError, read_object, short
 
 
 class HistoryError(PygitError):
@@ -163,11 +163,12 @@ def reencoded(commit: Commit) -> Commit:
     from that encoding and is printed as UTF-8. An encoding Python does not know, or
     bytes that are not valid in it, leave the commit as stored: git prints the bytes too.
     """
-    if commit.encoding is None:
+    encoding = commit.encoding
+    if encoding is None:
         return commit
 
     def decoded(text: str) -> str:
-        return names.to_bytes(text).decode(commit.encoding)
+        return names.to_bytes(text).decode(encoding)
 
     try:
         return replace(
@@ -224,7 +225,7 @@ def format_commit_standard(sha: str, commit: Commit) -> Iterator[str]:
     commit = reencoded(commit)
     yield f"commit {sha}"
     if len(commit.parent_shas) > 1:
-        yield f"Merge: {' '.join(p[:7] for p in commit.parent_shas)}"
+        yield f"Merge: {' '.join(short(p) for p in commit.parent_shas)}"
     # One step, as git prints them: when the date fails, neither line is printed.
     date = format_git_date(commit.author_time, commit.author_tz)
     yield f"Author: {commit.author_name} <{commit.author_email}>\nDate:   {date}"
@@ -243,4 +244,4 @@ def format_commit_oneline(sha: str, commit: Commit) -> str:
     """
     lines = message_lines(reencoded(commit).message)
     paragraph = lines[:lines.index("")] if "" in lines else lines
-    return f"{sha[:7]} {' '.join(paragraph)}"
+    return f"{short(sha)} {' '.join(paragraph)}"

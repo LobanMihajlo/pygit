@@ -24,10 +24,10 @@ from typing import Dict, List, Optional, Set, Tuple, Union
 from pygit import names
 from pygit.algo.graph import MultipleMergeBasesError, NoMergeBaseError, find_merge_base
 from pygit.algo.merge import merge3
-from pygit.core.checkout import CheckoutPlan, Version, apply_checkout_plan, plan_checkout
+from pygit.core.checkout import CheckoutPlan, apply_checkout_plan, plan_checkout
 from pygit.core.commit import MergeParent, commit_holding_head, parse_commit
 from pygit.core.identity import resolve_identity
-from pygit.core.index import MODE_SYMLINK, Index, IndexEntry, update_index
+from pygit.core.index import MODE_SYMLINK, Index, Version, update_index
 from pygit.core.log import load_commit_graph
 from pygit.core.refs import (
     HeadLock,
@@ -130,9 +130,9 @@ class ConflictKind(StrEnum):
 @dataclass(frozen=True)
 class LineMerge:
     """Both sides changed a regular file in different ways: merge3 decides the content."""
-    base: Version
-    ours: Tuple[int, str]
-    theirs: Tuple[int, str]
+    base: Optional[Version]  # None: both sides added the file
+    ours: Version
+    theirs: Version
     mode: int  # 3-way merged mode; ours when both sides changed it differently
     mode_conflict: bool
 
@@ -149,25 +149,25 @@ class PathPlan:
       moved_from: the original path, if a directory forced the file to move away
     """
     path: str
-    result: Union[Version, LineMerge]
-    stages: Dict[int, Tuple[int, str]] = field(default_factory=dict)
+    result: Union[Version, LineMerge, None]
+    stages: Dict[int, Version] = field(default_factory=dict)
     kind: Optional[ConflictKind] = None
     moved_from: Optional[str] = None
 
 
-def _is_link(version: Tuple[int, str]) -> bool:
-    return version[0] == MODE_SYMLINK
+def _is_link(version: Version) -> bool:
+    return version.mode == MODE_SYMLINK
 
 
-def _merge_modes(base: Version, ours: Tuple[int, str], theirs: Tuple[int, str]) -> Tuple[int, bool]:
+def _merge_modes(base: Optional[Version], ours: Version, theirs: Version) -> Tuple[int, bool]:
     """3-way merge of the modes of two regular files: (mode, conflicted)."""
-    if ours[0] == theirs[0]:
-        return ours[0], False
-    if base is not None and base[0] == ours[0]:
-        return theirs[0], False
-    if base is not None and base[0] == theirs[0]:
-        return ours[0], False
-    return ours[0], True
+    if ours.mode == theirs.mode:
+        return ours.mode, False
+    if base is not None and base.mode == ours.mode:
+        return theirs.mode, False
+    if base is not None and base.mode == theirs.mode:
+        return ours.mode, False
+    return ours.mode, True
 
 
 def _unique_path(path: str, label: str, taken: Set[str]) -> str:
@@ -183,9 +183,9 @@ def _unique_path(path: str, label: str, taken: Set[str]) -> str:
 
 def _plan_path(
     path: str,
-    base: Version,
-    ours: Version,
-    theirs: Version,
+    base: Optional[Version],
+    ours: Optional[Version],
+    theirs: Optional[Version],
     ours_label: str,
     theirs_label: str,
     taken: Set[str],
@@ -199,7 +199,10 @@ def _plan_path(
         return [PathPlan(path, ours)]  # only ours changed it
 
     # Both sides changed the path, in different ways
-    stages = {s: v for s, v in ((1, base), (2, ours), (3, theirs)) if v is not None}
+    stages: Dict[int, Version] = {}
+    for stage, version in ((1, base), (2, ours), (3, theirs)):
+        if version is not None:
+            stages[stage] = version
     if ours is None or theirs is None:
         return [PathPlan(path, ours or theirs, stages, ConflictKind.MODIFY_DELETE)]
 
@@ -209,9 +212,10 @@ def _plan_path(
         # side of the same type.
         file_stage, link_stage = (2, 3) if _is_link(theirs) else (3, 2)
         file_version, link_version = (ours, theirs) if file_stage == 2 else (theirs, ours)
-        base_is_link = base is not None and _is_link(base)
-        link_stages = {link_stage: link_version, **({1: base} if base_is_link else {})}
-        file_stages = {file_stage: file_version, **({1: base} if base and not base_is_link else {})}
+        link_stages: Dict[int, Version] = {link_stage: link_version}
+        file_stages: Dict[int, Version] = {file_stage: file_version}
+        if base is not None:
+            (link_stages if _is_link(base) else file_stages)[1] = base
         file_label = ours_label if file_stage == 2 else theirs_label
         return [
             PathPlan(path, link_version, link_stages, ConflictKind.DISTINCT_TYPES),
@@ -229,7 +233,7 @@ def _plan_path(
 
 def _move_files_out_of_directories(
     plans: List[PathPlan],
-    ours: Dict[str, Tuple[int, str]],
+    ours: Dict[str, Version],
     ours_label: str,
     theirs_label: str,
     taken: Set[str],
@@ -242,7 +246,7 @@ def _move_files_out_of_directories(
     Exactly one side holds the file: a side with the directory cannot also have the
     file, so the file comes from the other side.
     """
-    dirs = set()
+    dirs: Set[str] = set()
     for plan in plans:
         if plan.result is not None:
             parts = plan.path.split("/")
@@ -253,6 +257,8 @@ def _move_files_out_of_directories(
         if plan.result is None or plan.path not in dirs:
             moved.append(plan)
             continue
+        # Never a LineMerge: that needs a file on both sides, so no path below it survives.
+        assert not isinstance(plan.result, LineMerge)
         side = 2 if (2 in plan.stages if plan.stages else plan.result == ours.get(plan.path)) else 3
         stages = plan.stages or {side: plan.result}
         label = ours_label if side == 2 else theirs_label
@@ -261,9 +267,9 @@ def _move_files_out_of_directories(
 
 
 def plan_tree_merge(
-    base: Dict[str, Tuple[int, str]],
-    ours: Dict[str, Tuple[int, str]],
-    theirs: Dict[str, Tuple[int, str]],
+    base: Dict[str, Version],
+    ours: Dict[str, Version],
+    theirs: Dict[str, Version],
     ours_label: str,
     theirs_label: str,
 ) -> List[PathPlan]:
@@ -290,8 +296,8 @@ class TreeMerge:
                  into the worktree (e.g. the file with conflict markers)
       conflicts: path -> {stage: (mode, sha)} for the index
     """
-    tree: Dict[str, Tuple[int, str]]
-    conflicts: Dict[str, Dict[int, Tuple[int, str]]]
+    tree: Dict[str, Version]
+    conflicts: Dict[str, Dict[int, Version]]
     messages: List[str]
 
     @property
@@ -306,23 +312,23 @@ def _run_line_merge(
     ours_label: str,
     theirs_label: str,
     messages: List[str],
-) -> Tuple[Tuple[int, str], bool]:
+) -> Tuple[Version, bool]:
     """Merge a regular file's content: ((mode, merged blob sha), conflicted)."""
-    if plan.ours[1] == plan.theirs[1]:
-        return (plan.mode, plan.ours[1]), plan.mode_conflict  # same content, only modes differ
+    if plan.ours.sha == plan.theirs.sha:
+        return Version(plan.mode, plan.ours.sha), plan.mode_conflict  # same content, only modes differ
     messages.append(f"Auto-merging {path}")
     merged = merge3(
-        base=read_object(repo_root, plan.base[1])[1] if plan.base else b"",
-        ours=read_object(repo_root, plan.ours[1])[1],
-        theirs=read_object(repo_root, plan.theirs[1])[1],
+        base=read_object(repo_root, plan.base.sha)[1] if plan.base else b"",
+        ours=read_object(repo_root, plan.ours.sha)[1],
+        theirs=read_object(repo_root, plan.theirs.sha)[1],
         ours_label=ours_label,
         theirs_label=theirs_label,
     )
     merged_sha = write_object(repo_root, "blob", merged.content)
-    return (plan.mode, merged_sha), merged.is_conflict or plan.mode_conflict
+    return Version(plan.mode, merged_sha), merged.is_conflict or plan.mode_conflict
 
 
-def _conflict_message(kind: ConflictKind, path: str, stages: Dict[int, Tuple[int, str]], ours_label: str, theirs_label: str) -> str:
+def _conflict_message(kind: ConflictKind, path: str, stages: Dict[int, Version], ours_label: str, theirs_label: str) -> str:
     if kind == ConflictKind.MODIFY_DELETE:
         deleted_in, modified_in = (theirs_label, ours_label) if 2 in stages else (ours_label, theirs_label)
         return (
@@ -354,8 +360,8 @@ def merge_trees(
     ours = flatten_tree(repo_root, ours_tree_sha)
     theirs = flatten_tree(repo_root, theirs_tree_sha)
 
-    tree: Dict[str, Tuple[int, str]] = {}
-    conflicts: Dict[str, Dict[int, Tuple[int, str]]] = {}
+    tree: Dict[str, Version] = {}
+    conflicts: Dict[str, Dict[int, Version]] = {}
     messages: List[str] = []
     for plan in plan_tree_merge(base, ours, theirs, ours_label, theirs_label):
         result, stages, kind = plan.result, plan.stages, plan.kind
@@ -387,8 +393,8 @@ def merge_trees(
 def _plan_worktree_update(
     repo_root: Path,
     index: Index,
-    head_tree: Dict[str, Tuple[int, str]],
-    merged_tree: Dict[str, Tuple[int, str]],
+    head_tree: Dict[str, Version],
+    merged_tree: Dict[str, Version],
     refusal_exit_code: int,
 ) -> CheckoutPlan:
     """
@@ -408,7 +414,7 @@ def _plan_worktree_update(
 
 
 def _fast_forward_worktree(
-    repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, str]], target_tree: Dict[str, Tuple[int, str]],
+    repo_root: Path, index: Index, head_tree: Dict[str, Version], target_tree: Dict[str, Version],
     refusal_exit_code: int = REFUSED_FAST_FORWARD,
 ) -> None:
     """Runs inside update_index(): a fast-forward is a switch to the target tree."""
@@ -419,7 +425,7 @@ def _fast_forward_worktree(
 def _apply_tree_merge(
     repo_root: Path,
     index: Index,
-    head_tree: Dict[str, Tuple[int, str]],
+    head_tree: Dict[str, Version],
     result: TreeMerge,
     target_sha: str,
     merge_msg: str,
@@ -451,9 +457,7 @@ def _apply_tree_merge(
     write_merge_state(repo_root, target_sha, merge_msg)
     apply_checkout_plan(repo_root, plan, index)
     for path, stages in result.conflicts.items():
-        index.remove(path)
-        for stage, (mode, sha) in stages.items():
-            index.add(IndexEntry.for_conflict(path, sha, mode, stage=stage))
+        index.set_conflict(path, stages)
 
 
 # How a merge ended: one class per outcome, each with the fields that outcome has.
@@ -489,7 +493,7 @@ class Conflicted:
 MergeResult = Union[AlreadyUpToDate, FastForward, Merged, Conflicted]
 
 
-def _reset_merge(repo_root: Path, index: Index, head_tree: Dict[str, Tuple[int, str]]) -> None:
+def _reset_merge(repo_root: Path, index: Index, head_tree: Dict[str, Version]) -> None:
     """
     git's `reset --merge` to HEAD. Runs inside update_index(); the caller forgets the
     merge state once the index is written.

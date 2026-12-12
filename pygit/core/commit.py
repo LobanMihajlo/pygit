@@ -14,7 +14,7 @@ from pygit.core.tree import build_tree_from_index
 from pygit import names
 from pygit.errors import PygitError
 from pygit.storage.lockfile import LockFile
-from pygit.storage.objects import ObjectError, read_object, write_object
+from pygit.storage.objects import ObjectError, is_sha, read_object, short, write_object
 
 
 class CommitCorruptError(PygitError):
@@ -285,13 +285,10 @@ def utf8_like_git(payload: bytes) -> bytes:
         pos += bad + 1
 
 
-_SHA = re.compile(r"[0-9a-f]{40}")
-
-
 def _describe_head(branch: Optional[str], sha: Optional[str]) -> str:
     """'main at 1a2b3c4', 'detached HEAD at 1a2b3c4', 'main (no commits)'."""
     where = branch if branch is not None else "detached HEAD"
-    return f"{where} at {sha[:7]}" if sha is not None else f"{where} (no commits)"
+    return f"{where} at {short(sha)}" if sha is not None else f"{where} (no commits)"
 
 
 def _read_merge_head(repo_path: Path) -> Optional[str]:
@@ -304,7 +301,7 @@ def _read_merge_head(repo_path: Path) -> Optional[str]:
     if not path.is_file():
         return None
     content = path.read_bytes().decode("utf-8", errors="replace").strip()
-    if not _SHA.fullmatch(content):
+    if not is_sha(content):
         raise CorruptMergeHeadError(content)
     try:
         obj_type, _ = read_object(repo_path, content)

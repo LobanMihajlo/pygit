@@ -4,18 +4,37 @@ Implements Eugene Myers' 1986 O(ND) greedy shortest-edit-script algorithm on byt
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 from pygit import names
 
 
+# One line of an edit script, one class per operation: each holds the 0-based index of
+# its line in the sequence(s) the line belongs to, and no other.
+
 @dataclass(frozen=True)
-class Edit:
-    """Represents a single atomic edit operation on a line of bytes."""
-    op: Literal["equal", "insert", "delete"]
+class Equal:
+    """A line of A that is also in B: a_idx in A, b_idx in B."""
     line: bytes
-    a_idx: Optional[int]  # 0-based line index in sequence A (None for insert)
-    b_idx: Optional[int]  # 0-based line index in sequence B (None for delete)
+    a_idx: int
+    b_idx: int
+
+
+@dataclass(frozen=True)
+class Delete:
+    """A line of A that B does not have."""
+    line: bytes
+    a_idx: int
+
+
+@dataclass(frozen=True)
+class Insert:
+    """A line of B that A does not have."""
+    line: bytes
+    b_idx: int
+
+
+Edit = Union[Equal, Delete, Insert]
 
 
 @dataclass(frozen=True)
@@ -77,8 +96,8 @@ def compute_numstat(edits: List[Edit]) -> Tuple[int, int]:
     Returns:
         (additions, deletions)
     """
-    additions = sum(1 for e in edits if e.op == "insert")
-    deletions = sum(1 for e in edits if e.op == "delete")
+    additions = sum(1 for e in edits if isinstance(e, Insert))
+    deletions = sum(1 for e in edits if isinstance(e, Delete))
     return additions, deletions
 
 
@@ -87,7 +106,7 @@ def apply_patch(a_data: bytes | List[bytes], edits: List[Edit]) -> bytes:
     Apply an edit script to original content A to mathematically reconstruct B.
     Strictly verifies that:
     1. Equal and delete operations match sequence A lines and indices exactly.
-    2. Insert operations contain valid b_idx and no a_idx.
+    2. Equal and insert operations number the lines of B in order.
     3. All lines in sequence A are consumed in order.
     Mathematical invariant: apply_patch(A, myers_diff(split_lines(A), split_lines(B))) == B.
     """
@@ -100,37 +119,32 @@ def apply_patch(a_data: bytes | List[bytes], edits: List[Edit]) -> bytes:
     cursor_b = 0
 
     for edit in edits:
-        if edit.op == "equal":
-            if cursor_a >= len(a_lines):
-                raise ValueError(f"Edit script extends beyond sequence A (cursor_a={cursor_a}, len={len(a_lines)})")
-            if edit.line != a_lines[cursor_a]:
-                raise ValueError(f"Equal line mismatch at index {cursor_a}: expected {a_lines[cursor_a]!r}, got {edit.line!r}")
-            if edit.a_idx != cursor_a:
-                raise ValueError(f"Equal edit a_idx mismatch: expected {cursor_a}, got {edit.a_idx}")
-            if edit.b_idx != cursor_b:
-                raise ValueError(f"Equal edit b_idx mismatch: expected {cursor_b}, got {edit.b_idx}")
-            result.extend(edit.line)
-            cursor_a += 1
-            cursor_b += 1
-        elif edit.op == "delete":
-            if cursor_a >= len(a_lines):
-                raise ValueError(f"Delete edit extends beyond sequence A (cursor_a={cursor_a}, len={len(a_lines)})")
-            if edit.line != a_lines[cursor_a]:
-                raise ValueError(f"Delete line mismatch at index {cursor_a}: expected {a_lines[cursor_a]!r}, got {edit.line!r}")
-            if edit.a_idx != cursor_a:
-                raise ValueError(f"Delete edit a_idx mismatch: expected {cursor_a}, got {edit.a_idx}")
-            if edit.b_idx is not None:
-                raise ValueError(f"Delete edit must have b_idx=None, got {edit.b_idx}")
-            cursor_a += 1
-        elif edit.op == "insert":
-            if edit.a_idx is not None:
-                raise ValueError(f"Insert edit must have a_idx=None, got {edit.a_idx}")
-            if edit.b_idx != cursor_b:
-                raise ValueError(f"Insert edit b_idx mismatch: expected {cursor_b}, got {edit.b_idx}")
-            result.extend(edit.line)
-            cursor_b += 1
-        else:
-            raise ValueError(f"Unknown edit operation: {edit.op}")
+        match edit:
+            case Equal():
+                if cursor_a >= len(a_lines):
+                    raise ValueError(f"Edit script extends beyond sequence A (cursor_a={cursor_a}, len={len(a_lines)})")
+                if edit.line != a_lines[cursor_a]:
+                    raise ValueError(f"Equal line mismatch at index {cursor_a}: expected {a_lines[cursor_a]!r}, got {edit.line!r}")
+                if edit.a_idx != cursor_a:
+                    raise ValueError(f"Equal edit a_idx mismatch: expected {cursor_a}, got {edit.a_idx}")
+                if edit.b_idx != cursor_b:
+                    raise ValueError(f"Equal edit b_idx mismatch: expected {cursor_b}, got {edit.b_idx}")
+                result.extend(edit.line)
+                cursor_a += 1
+                cursor_b += 1
+            case Delete():
+                if cursor_a >= len(a_lines):
+                    raise ValueError(f"Delete edit extends beyond sequence A (cursor_a={cursor_a}, len={len(a_lines)})")
+                if edit.line != a_lines[cursor_a]:
+                    raise ValueError(f"Delete line mismatch at index {cursor_a}: expected {a_lines[cursor_a]!r}, got {edit.line!r}")
+                if edit.a_idx != cursor_a:
+                    raise ValueError(f"Delete edit a_idx mismatch: expected {cursor_a}, got {edit.a_idx}")
+                cursor_a += 1
+            case Insert():
+                if edit.b_idx != cursor_b:
+                    raise ValueError(f"Insert edit b_idx mismatch: expected {cursor_b}, got {edit.b_idx}")
+                result.extend(edit.line)
+                cursor_b += 1
 
     if cursor_a != len(a_lines):
         raise ValueError(f"Edit script did not consume all lines of sequence A: processed {cursor_a}/{len(a_lines)}")
@@ -302,13 +316,13 @@ def _edits_from_changes(a: List[bytes], b: List[bytes], changed_a: List[bool], c
     while i < len(a) or j < len(b):
         if (i < len(a) and changed_a[i]) or (j < len(b) and changed_b[j]):
             while i < len(a) and changed_a[i]:
-                edits.append(Edit(op="delete", line=a[i], a_idx=i, b_idx=None))
+                edits.append(Delete(line=a[i], a_idx=i))
                 i += 1
             while j < len(b) and changed_b[j]:
-                edits.append(Edit(op="insert", line=b[j], a_idx=None, b_idx=j))
+                edits.append(Insert(line=b[j], b_idx=j))
                 j += 1
         else:
-            edits.append(Edit(op="equal", line=a[i], a_idx=i, b_idx=j))
+            edits.append(Equal(line=a[i], a_idx=i, b_idx=j))
             i += 1
             j += 1
     return edits
@@ -323,7 +337,7 @@ def generate_unified_hunks(
     Adjacent hunks within 2 * context_lines are automatically merged into a single hunk.
     """
     # 1. Identify indices of all change edits (insert / delete)
-    change_indices = [i for i, e in enumerate(edits) if e.op != "equal"]
+    change_indices = [i for i, e in enumerate(edits) if not isinstance(e, Equal)]
     if not change_indices:
         return []
 
@@ -348,7 +362,7 @@ def generate_unified_hunks(
 
     # 3. Build Hunk objects with 1-based start lines and counts
     hunks: List[Hunk] = []
-    a_all = [e.line for e in edits if e.op != "insert"]
+    a_all = [e.line for e in edits if not isinstance(e, Insert)]
     function = b""
     scanned = 0  # a_all[:scanned] has been searched for a function line
     for start_idx, end_idx in groups:
@@ -356,35 +370,27 @@ def generate_unified_hunks(
 
         # Calculate a_start, a_count, b_start, b_count
         # Find 1-based line numbers from edits
-        a_lines = [e for e in hunk_edits if e.op in ("equal", "delete")]
-        b_lines = [e for e in hunk_edits if e.op in ("equal", "insert")]
+        a_lines = [e for e in hunk_edits if not isinstance(e, Insert)]
+        b_lines = [e for e in hunk_edits if not isinstance(e, Delete)]
 
         a_count = len(a_lines)
         b_count = len(b_lines)
 
+        # A hunk with no lines on one side (a pure insertion or deletion with no context)
+        # is numbered by the line before it, as "-k,0" / "+k,0": the edit just before
+        # the hunk. That edit is always an Equal (a change right before it would have
+        # joined the hunk), or there is none and the count starts at 0.
+        before_hunk = edits[start_idx - 1] if start_idx else None
+        assert before_hunk is None or isinstance(before_hunk, Equal)
         if a_lines:
-            assert a_lines[0].a_idx is not None
             a_start = a_lines[0].a_idx + 1
         else:
-            # Pure insertion: line in A before the insertion point
-            prev_a_idx = None
-            for e in reversed(edits[:start_idx]):
-                if e.a_idx is not None:
-                    prev_a_idx = e.a_idx
-                    break
-            a_start = prev_a_idx + 1 if prev_a_idx is not None else 0
+            a_start = before_hunk.a_idx + 1 if before_hunk else 0
 
         if b_lines:
-            assert b_lines[0].b_idx is not None
             b_start = b_lines[0].b_idx + 1
         else:
-            # Pure deletion: line in B before the deletion point
-            prev_b_idx = None
-            for e in reversed(edits[:start_idx]):
-                if e.b_idx is not None:
-                    prev_b_idx = e.b_idx
-                    break
-            b_start = prev_b_idx + 1 if prev_b_idx is not None else 0
+            b_start = before_hunk.b_idx + 1 if before_hunk else 0
 
         # The function context is the nearest line of A before the hunk that gives
         # one (a pure insertion follows line a_start, so that line counts). Hunks come
@@ -457,7 +463,7 @@ def format_unified_diff(
     for hunk in hunks:
         out.append(format_hunk_header(hunk))
         for edit in hunk.edits:
-            prefix = " " if edit.op == "equal" else ("-" if edit.op == "delete" else "+")
+            prefix = " " if isinstance(edit, Equal) else ("-" if isinstance(edit, Delete) else "+")
             line_str = edit.line.decode("utf-8", errors="surrogateescape")
             out.append(f"{prefix}{line_str}")
 

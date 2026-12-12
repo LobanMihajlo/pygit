@@ -4,10 +4,10 @@ Git Tree object formatting, serialization, parsing, and hierarchical builder (DD
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
 from pygit import names
-from pygit.core.index import Index, is_unsafe_name
+from pygit.core.index import MODE_TREE, Index, Version, is_unsafe_name
 from pygit.errors import PygitError
 from pygit.storage.objects import ObjectError, get_object_path, read_object, write_object
 
@@ -21,7 +21,7 @@ class TreeEntry:
     @property
     def is_dir(self) -> bool:
         """Check if entry represents a subdirectory tree."""
-        return (self.mode & 0o170000) == 0o040000
+        return (self.mode & 0o170000) == MODE_TREE
 
     def sort_key(self) -> bytes:
         """
@@ -97,8 +97,8 @@ def parse_tree(data: bytes) -> List[TreeEntry]:
 class _TreeNode:
     """Internal helper to organize flat index paths into hierarchical directory trees."""
 
-    def __init__(self):
-        self.files: Dict[str, Tuple[int, str]] = {}  # name -> (mode, blob_sha)
+    def __init__(self) -> None:
+        self.files: Dict[str, Version] = {}  # name -> (mode, blob_sha)
         self.subdirs: Dict[str, "_TreeNode"] = {}    # name -> _TreeNode
 
 
@@ -125,10 +125,10 @@ def build_tree_from_index(repo_root: Path, index: Index) -> str:
     for entry in index.entries.values():
         if not get_object_path(repo_root, entry.sha1).is_file():
             raise InvalidIndexObjectError(entry.mode, entry.sha1, entry.path)
-    return write_tree(repo_root, {e.path: (e.mode, e.sha1) for e in index.entries.values()})
+    return write_tree(repo_root, {e.path: Version(e.mode, e.sha1) for e in index.entries.values()})
 
 
-def write_tree(repo_root: Path, files: Dict[str, Tuple[int, str]]) -> str:
+def write_tree(repo_root: Path, files: Dict[str, Version]) -> str:
     """
     Construct hierarchical Git tree objects bottom-up from flat paths -> (mode, blob sha)
     (the inverse of flatten_tree). Writes every tree object; returns the root tree SHA.
@@ -141,7 +141,7 @@ def write_tree(repo_root: Path, files: Dict[str, Tuple[int, str]]) -> str:
         current = root_node
         for dir_name in parts[:-1]:
             current = current.subdirs.setdefault(dir_name, _TreeNode())
-        current.files[parts[-1]] = (mode, blob_sha)
+        current.files[parts[-1]] = Version(mode, blob_sha)
 
     # 2. Recursively write tree objects in post-order (bottom-up)
     def write_node(node: _TreeNode) -> str:
@@ -150,7 +150,7 @@ def write_tree(repo_root: Path, files: Dict[str, Tuple[int, str]]) -> str:
         # Recursively process subdirectories first
         for dir_name, subdir_node in node.subdirs.items():
             subdir_sha = write_node(subdir_node)
-            tree_entries.append(TreeEntry(mode=0o040000, name=dir_name, sha1=subdir_sha))
+            tree_entries.append(TreeEntry(mode=MODE_TREE, name=dir_name, sha1=subdir_sha))
 
         # Add files in this directory
         for file_name, (mode, blob_sha) in node.files.items():
@@ -167,7 +167,7 @@ def flatten_tree(
     repo_root: Path,
     tree_sha: str,
     prefix: str = "",
-) -> Dict[str, Tuple[int, str]]:
+) -> Dict[str, Version]:
     """
     Recursively traverse a Git tree object and return a flat dictionary mapping:
         relative_path -> (mode, blob_sha)
@@ -183,7 +183,7 @@ def flatten_tree(
         raise TreeCorruptError(f"Object {tree_sha} is a {obj_type}, expected tree")
 
     entries = parse_tree(data)
-    result: Dict[str, Tuple[int, str]] = {}
+    result: Dict[str, Version] = {}
 
     for entry in entries:
         current_path = f"{prefix}{entry.name}"
@@ -191,7 +191,7 @@ def flatten_tree(
             sub_entries = flatten_tree(repo_root, entry.sha1, prefix=f"{current_path}/")
             result.update(sub_entries)
         else:
-            result[current_path] = (entry.mode, entry.sha1)
+            result[current_path] = Version(entry.mode, entry.sha1)
 
     return result
 

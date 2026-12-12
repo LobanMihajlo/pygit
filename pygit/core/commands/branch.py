@@ -19,7 +19,7 @@ from pygit.core.commit import parse_commit
 from pygit.core.refs import BrokenRefError, RefError, read_ref
 from pygit.core.worktree import find_repo_root
 from pygit.storage.lockfile import LockError
-from pygit.storage.objects import ObjectNotFoundError, read_object
+from pygit.storage.objects import ObjectNotFoundError, read_object, short
 
 
 @dataclass(frozen=True)
@@ -122,7 +122,7 @@ class BranchCommand(BaseCommand):
             for name in options.names:
                 try:
                     old_sha = delete_branch(repo_root, name, force=options.force)
-                    print(f"Deleted branch {name} (was {old_sha[:7]}).")
+                    print(f"Deleted branch {name} (was {short(old_sha)}).")
                 except RefError as e:
                     if e.exit_code != 1:
                         raise
@@ -168,7 +168,7 @@ class BranchCommand(BaseCommand):
                     except ObjectNotFoundError:  # listed without a subject, as by git
                         pass  # (a corrupt commit is fatal, as in git)
                 padding = " " * (column - names.display_width(branch_name))
-                print(f"{prefix}{padding} {sha[:7]} {subject}".rstrip())
+                print(f"{prefix}{padding} {short(sha)} {subject}".rstrip())
             else:
                 print(prefix)
         return 0

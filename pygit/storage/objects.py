@@ -15,6 +15,18 @@ from pygit.storage.fs import atomic_write
 
 VALID_OBJECT_TYPES = {"blob", "tree", "commit"}  # git's tag objects are out of scope
 _SHA = re.compile(r"[0-9a-f]{40}")
+# git's default abbreviation: the first 7 hex digits of a sha (core.abbrev).
+SHORT_SHA_LENGTH = 7
+
+
+def is_sha(text: str) -> bool:
+    """Whether text is an object name as pygit stores it: 40 lowercase hex digits."""
+    return _SHA.fullmatch(text) is not None
+
+
+def short(sha: str) -> str:
+    """The abbreviated sha git prints in messages, log and diff index lines."""
+    return sha[:SHORT_SHA_LENGTH]
 _HEADER = re.compile(rb"(blob|tree|commit) ([0-9]+)")
 OBJECT_TMP_PREFIX = "tmp_obj_"  # temporary files of object writes; gc removes stale ones
 
@@ -60,7 +72,7 @@ def hash_object(obj_type: str, data: bytes) -> Tuple[str, bytes]:
 
 def get_object_path(repo_dir: Path, sha1: str) -> Path:
     """Resolve the path of an object in .pygit/objects/<2-chars>/<38-chars>."""
-    if not _SHA.fullmatch(sha1):
+    if not is_sha(sha1):
         raise ValueError(f"Invalid SHA-1 '{sha1}': expected 40 lowercase hex characters")
     return Path(repo_dir) / ".pygit" / "objects" / sha1[:2] / sha1[2:]
 

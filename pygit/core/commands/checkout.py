@@ -11,6 +11,7 @@ from pygit.core.checkout import CheckoutStatus, checkout
 from pygit.core.refs import Detached, OnBranch
 from pygit.core.commands.base import BaseCommand, CommandLineError
 from pygit.core.worktree import EmptyPathspecError, find_repo_root
+from pygit.storage.objects import short
 
 
 @dataclass(frozen=True)
@@ -108,7 +109,7 @@ class CheckoutCommand(BaseCommand):
             case Detached(commit=sha):
                 print(f"Note: switching to '{sha}'.\n", file=sys.stderr)
                 print("You are in 'detached HEAD' state.\n", file=sys.stderr)
-                print(f"HEAD is now at {sha[:7]}", file=sys.stderr)
+                print(f"HEAD is now at {short(sha)}", file=sys.stderr)
             case OnBranch(branch=name) if result.status == CheckoutStatus.ALREADY_ON:
                 print(f"Already on '{name}'", file=sys.stderr)
             case OnBranch(branch=name) if result.status == CheckoutStatus.NEW_BRANCH:

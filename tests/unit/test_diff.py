@@ -13,7 +13,9 @@ import pytest
 from pygit.cli import main
 import pygit.algo.diff as diff_module
 from pygit.algo.diff import (
-    Edit,
+    Delete,
+    Equal,
+    Insert,
     _mark_changes,
     apply_patch,
     compute_numstat,
@@ -65,7 +67,7 @@ def test_myers_diff_identical_sequences():
     edits = myers_diff(lines, lines)
 
     assert len(edits) == 3
-    assert all(e.op == "equal" for e in edits)
+    assert all(isinstance(e, Equal) for e in edits)
     add, rm = compute_numstat(edits)
     assert add == 0 and rm == 0
 
@@ -88,7 +90,7 @@ def test_myers_diff_pure_insertion():
     edits = myers_diff(a, b)
 
     assert len(edits) == 2
-    assert all(e.op == "insert" for e in edits)
+    assert all(isinstance(e, Insert) for e in edits)
     assert edits[0].line == b"first\n" and edits[0].b_idx == 0
     assert edits[1].line == b"second\n" and edits[1].b_idx == 1
 
@@ -114,7 +116,7 @@ def test_myers_diff_pure_deletion():
     edits = myers_diff(a, b)
 
     assert len(edits) == 2
-    assert all(e.op == "delete" for e in edits)
+    assert all(isinstance(e, Delete) for e in edits)
     assert edits[0].line == b"line 1\n" and edits[0].a_idx == 0
     assert edits[1].line == b"line 2\n" and edits[1].a_idx == 1
 
@@ -169,7 +171,7 @@ def test_myers_diff_walkthrough_example():
     b = [b"B\n", b"C\n", b"D\n"]
 
     edits = myers_diff(a, b)
-    assert [e.op for e in edits] == ["delete", "equal", "equal", "insert"]
+    assert [type(e) for e in edits] == [Delete, Equal, Equal, Insert]
     assert edits[0].line == b"A\n"
     assert edits[1].line == b"B\n"
     assert edits[2].line == b"C\n"
@@ -201,8 +203,8 @@ def test_prefix_suffix_optimization():
     assert apply_patch(a_bytes, edits) == b_bytes
 
     # Check indices on changes
-    delete_edits = [e for e in edits if e.op == "delete"]
-    insert_edits = [e for e in edits if e.op == "insert"]
+    delete_edits = [e for e in edits if isinstance(e, Delete)]
+    insert_edits = [e for e in edits if isinstance(e, Insert)]
 
     assert delete_edits[0].a_idx == 100
     assert delete_edits[1].a_idx == 101
@@ -252,8 +254,8 @@ def test_myers_tie_breaking_deletions_before_insertions():
 
     edits = myers_diff(a, b)
     assert len(edits) == 2
-    assert edits[0].op == "delete" and edits[0].line == b"apple\n"
-    assert edits[1].op == "insert" and edits[1].line == b"orange\n"
+    assert edits[0] == Delete(b"apple\n", 0)
+    assert edits[1] == Insert(b"orange\n", 0)
 
     hunks = generate_unified_hunks(edits)
     diff_text = format_unified_diff("fruit.txt", "fruit.txt", hunks)
@@ -265,56 +267,6 @@ def test_myers_tie_breaking_deletions_before_insertions():
         "+orange\n"
     )
     assert diff_text == expected
-
-
-def test_apply_patch_detects_corrupt_script():
-    """apply_patch raises ValueError on any script with inconsistent lines, indices, or unconsumed input."""
-    a = b"line 1\nline 2\n"
-
-    # 1. Mismatching equal line content
-    bad_line_edits = [
-        Edit(op="equal", line=b"wrong line\n", a_idx=0, b_idx=0),
-        Edit(op="equal", line=b"line 2\n", a_idx=1, b_idx=1),
-    ]
-    with pytest.raises(ValueError, match="Equal line mismatch at index 0"):
-        apply_patch(a, bad_line_edits)
-
-    # 2. Corrupt a_idx
-    bad_a_idx_edits = [
-        Edit(op="equal", line=b"line 1\n", a_idx=99, b_idx=0),
-        Edit(op="equal", line=b"line 2\n", a_idx=1, b_idx=1),
-    ]
-    with pytest.raises(ValueError, match="Equal edit a_idx mismatch"):
-        apply_patch(a, bad_a_idx_edits)
-
-    # 3. Corrupt b_idx
-    bad_b_idx_edits = [
-        Edit(op="equal", line=b"line 1\n", a_idx=0, b_idx=5),
-        Edit(op="equal", line=b"line 2\n", a_idx=1, b_idx=1),
-    ]
-    with pytest.raises(ValueError, match="Equal edit b_idx mismatch"):
-        apply_patch(a, bad_b_idx_edits)
-
-    # 4. Insert with an a_idx
-    bad_insert_edits = [
-        Edit(op="insert", line=b"new\n", a_idx=0, b_idx=0),
-    ]
-    with pytest.raises(ValueError, match="Insert edit must have a_idx=None"):
-        apply_patch(b"", bad_insert_edits)
-
-    # 5. Delete with a b_idx
-    bad_delete_edits = [
-        Edit(op="delete", line=b"line 1\n", a_idx=0, b_idx=0),
-    ]
-    with pytest.raises(ValueError, match="Delete edit must have b_idx=None"):
-        apply_patch(b"line 1\n", bad_delete_edits)
-
-    # 6. Unconsumed input lines in sequence A
-    incomplete_edits = [
-        Edit(op="equal", line=b"line 1\n", a_idx=0, b_idx=0),
-    ]
-    with pytest.raises(ValueError, match="Edit script did not consume all lines"):
-        apply_patch(a, incomplete_edits)
 
 
 @pytest.mark.parametrize(("a", "b", "expected"), [
@@ -342,15 +294,17 @@ def test_apply_patch_accepts_a_as_lines():
 
 
 @pytest.mark.parametrize(("edits", "error"), [
-    pytest.param([Edit("equal", b"x\n", 0, 0), Edit("equal", b"y\n", 1, 1)],
+    pytest.param([Equal(b"y\n", 0, 0)], "Equal line mismatch at index 0", id="equal_wrong_line"),
+    pytest.param([Equal(b"x\n", 5, 0)], "Equal edit a_idx mismatch", id="equal_wrong_a_idx"),
+    pytest.param([Equal(b"x\n", 0, 5)], "Equal edit b_idx mismatch", id="equal_wrong_b_idx"),
+    pytest.param([Equal(b"x\n", 0, 0), Equal(b"y\n", 1, 1)],
                  "Edit script extends beyond sequence A", id="equal_past_the_end"),
-    pytest.param([Edit("equal", b"x\n", 0, 0), Edit("delete", b"y\n", 1, None)],
+    pytest.param([Equal(b"x\n", 0, 0), Delete(b"y\n", 1)],
                  "Delete edit extends beyond sequence A", id="delete_past_the_end"),
-    pytest.param([Edit("delete", b"y\n", 0, None)], "Delete line mismatch at index 0", id="delete_wrong_line"),
-    pytest.param([Edit("delete", b"x\n", 1, None)], "Delete edit a_idx mismatch", id="delete_wrong_a_idx"),
-    pytest.param([Edit("insert", b"n\n", None, 1), Edit("equal", b"x\n", 0, 1)],
-                 "Insert edit b_idx mismatch", id="insert_wrong_b_idx"),
-    pytest.param([Edit("move", b"x\n", 0, 0)], "Unknown edit operation: move", id="unknown_operation"),  # type: ignore[arg-type]
+    pytest.param([Delete(b"y\n", 0)], "Delete line mismatch at index 0", id="delete_wrong_line"),
+    pytest.param([Delete(b"x\n", 1)], "Delete edit a_idx mismatch", id="delete_wrong_a_idx"),
+    pytest.param([Insert(b"n\n", 1), Equal(b"x\n", 0, 1)], "Insert edit b_idx mismatch", id="insert_wrong_b_idx"),
+    pytest.param([], "Edit script did not consume all lines", id="a_not_consumed"),
 ])
 def test_apply_patch_refuses_an_inconsistent_script(edits, error: str):
     """A = 'x\\n'. Each script breaks one rule and is refused with a message naming it

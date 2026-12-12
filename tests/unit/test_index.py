@@ -19,6 +19,7 @@ from pygit.core.index import (
     Index,
     IndexCorruptError,
     IndexEntry,
+    Version,
     git_mode_from_stat,
     update_index,
 )
@@ -228,7 +229,7 @@ def test_multi_stage_index_roundtrip():
     sha_ours = _blob_sha(b"our version content\n")
     sha_theirs = _blob_sha(b"their version content\n")
 
-    idx.set_conflict("conflict.txt", base_sha=sha_base, ours_sha=sha_ours, theirs_sha=sha_theirs)
+    idx.set_conflict("conflict.txt", {1: Version(MODE_REGULAR, sha_base), 2: Version(MODE_REGULAR, sha_ours), 3: Version(MODE_REGULAR, sha_theirs)})
     assert idx.has_conflicts()
     assert len(idx.all_entries()) == 3
 
@@ -265,12 +266,7 @@ def test_index_add_resolves_conflict():
     sha_theirs = _blob_sha(b"remote edit\n")
     resolved_sha = _blob_sha(b"manually resolved edit\n")
 
-    idx.set_conflict(
-        "file.txt",
-        base_sha=sha_base,
-        ours_sha=sha_ours,
-        theirs_sha=sha_theirs,
-    )
+    idx.set_conflict("file.txt", {1: Version(MODE_REGULAR, sha_base), 2: Version(MODE_REGULAR, sha_ours), 3: Version(MODE_REGULAR, sha_theirs)})
     assert idx.has_conflicts()
     assert len(idx.all_entries()) == 3
 
@@ -297,7 +293,7 @@ def test_partial_conflict_stages_add_add_and_modify_delete():
     sha_theirs = _blob_sha(b"new file on theirs\n")
 
     # 1. Add/Add conflict
-    idx.set_conflict("added_both.txt", ours_sha=sha_ours, theirs_sha=sha_theirs)
+    idx.set_conflict("added_both.txt", {2: Version(MODE_REGULAR, sha_ours), 3: Version(MODE_REGULAR, sha_theirs)})
     assert idx.has_conflicts()
     assert len(idx.conflicts()["added_both.txt"]) == 2
     assert idx.get_stage("added_both.txt", 1) is None
@@ -308,7 +304,7 @@ def test_partial_conflict_stages_add_add_and_modify_delete():
     # 2. Modify/Delete conflict (ours modified, theirs deleted)
     sha_base = _blob_sha(b"original base content\n")
     sha_mod = _blob_sha(b"ours modified content\n")
-    idx.set_conflict("mod_del.txt", base_sha=sha_base, ours_sha=sha_mod)
+    idx.set_conflict("mod_del.txt", {1: Version(MODE_REGULAR, sha_base), 2: Version(MODE_REGULAR, sha_mod)})
     assert len(idx.conflicts()["mod_del.txt"]) == 2
     assert idx.get_stage("mod_del.txt", 1).sha1 == sha_base
     assert idx.get_stage("mod_del.txt", 2).sha1 == sha_mod
@@ -326,11 +322,7 @@ def test_partial_conflict_stages_add_add_and_modify_delete():
 def test_index_remove_resolves_conflict_for_deletion():
     """Resolving a conflict by deleting the file (pygit rm) removes all conflict stages."""
     idx = Index()
-    idx.set_conflict(
-        "del_conflict.txt",
-        base_sha=_blob_sha(b"base\n"),
-        ours_sha=_blob_sha(b"ours\n"),
-    )
+    idx.set_conflict("del_conflict.txt", {1: Version(MODE_REGULAR, _blob_sha(b"base\n")), 2: Version(MODE_REGULAR, _blob_sha(b"ours\n"))})
     assert idx.has_conflicts()
     assert "del_conflict.txt" in idx.all_paths()
 
@@ -359,10 +351,34 @@ def test_add_file_over_existing_directory_removes_everything_under_it():
     assert idx.all_paths() == {"lib", "libx.py"}
 
 
+def test_set_conflict_keeps_each_stage_mode():
+    """Each stage keeps its version's mode and sha."""
+    idx = Index()
+    base, ours, theirs = _blob_sha(b"b"), _blob_sha(b"o"), _blob_sha(b"t")
+
+    idx.set_conflict("p", {1: Version(MODE_REGULAR, base), 2: Version(MODE_SYMLINK, ours), 3: Version(MODE_EXECUTABLE, theirs)})
+
+    assert [(e.stage, e.mode, e.sha1) for e in idx.all_entries()] == [
+        (1, MODE_REGULAR, base), (2, MODE_SYMLINK, ours), (3, MODE_EXECUTABLE, theirs),
+    ]
+
+
+def test_set_conflict_drops_the_stages_it_is_not_given():
+    """The new stages replace every entry of the path: a stage the path held before and
+    the new conflict lacks (here the base) does not stay behind."""
+    idx = Index()
+    idx.set_conflict("p", {1: Version(MODE_REGULAR, _blob_sha(b"b")), 2: Version(MODE_REGULAR, _blob_sha(b"o"))})
+    ours, theirs = _blob_sha(b"o2"), _blob_sha(b"t2")
+
+    idx.set_conflict("p", {2: Version(MODE_REGULAR, ours), 3: Version(MODE_REGULAR, theirs)})
+
+    assert [(e.stage, e.sha1) for e in idx.all_entries()] == [(2, ours), (3, theirs)]
+
+
 def test_directory_file_rule_also_removes_conflicted_paths():
     """The D/F rule applies to all stages: a conflicted file 'a' is removed by adding 'a/b'."""
     idx = Index()
-    idx.set_conflict("a", ours_sha=_blob_sha(b"o"), theirs_sha=_blob_sha(b"t"))
+    idx.set_conflict("a", {2: Version(MODE_REGULAR, _blob_sha(b"o")), 3: Version(MODE_REGULAR, _blob_sha(b"t"))})
     idx.add(IndexEntry.for_conflict("a/b", _blob_sha(b"x"), stage=0))
     assert idx.all_paths() == {"a/b"}
     assert not idx.has_conflicts()

@@ -12,6 +12,9 @@ import pytest
 from generators import draws, files, share
 
 from pygit.algo.diff import (
+    Delete,
+    Equal,
+    Insert,
     apply_patch,
     compute_numstat,
     myers_diff,
@@ -81,7 +84,7 @@ def test_diff_identity_property(lines):
     edits = myers_diff(lines, lines)
 
     assert len(edits) == len(lines)
-    assert all(e.op == "equal" for e in edits)
+    assert all(isinstance(e, Equal) for e in edits)
 
     additions, deletions = compute_numstat(edits)
     assert additions == 0
@@ -184,17 +187,14 @@ def test_diff_small_scope_exhaustive_minimality():
 def test_diff_indices_monotonic_and_consecutive(a_lines, b_lines):
     """
     Verifies that a_idx and b_idx are strictly consecutive and monotonic:
-    - a_idx spans 0..len(a)-1 exactly across equal and delete edits.
+    - a_idx spans 0..len(a)-1 exactly across equal and delete edits;
     - b_idx spans 0..len(b)-1 exactly across equal and insert edits.
-    - insert edits have a_idx is None, and delete edits have b_idx is None.
+    (An insert has no a_idx and a delete no b_idx: their classes have no such field.)
     """
     edits = myers_diff(a_lines, b_lines)
 
-    a_indices = [e.a_idx for e in edits if e.op in ("equal", "delete")]
-    b_indices = [e.b_idx for e in edits if e.op in ("equal", "insert")]
+    a_indices = [e.a_idx for e in edits if not isinstance(e, Insert)]
+    b_indices = [e.b_idx for e in edits if not isinstance(e, Delete)]
 
     assert a_indices == list(range(len(a_lines)))
     assert b_indices == list(range(len(b_lines)))
-
-    assert all(e.a_idx is None for e in edits if e.op == "insert")
-    assert all(e.b_idx is None for e in edits if e.op == "delete")

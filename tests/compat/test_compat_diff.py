@@ -14,6 +14,8 @@ from hypothesis import assume, example, given, settings, strategies as st
 import pytest
 
 from pygit.algo.diff import (
+    Delete,
+    Insert,
     compute_numstat,
     format_unified_diff,
     generate_unified_hunks,
@@ -273,9 +275,9 @@ def test_generated_diff_of_repeated_lines_chooses_like_git(tmp_path_factory, a: 
     changed_a = [False] * len(a)
     changed_b = [False] * len(b)
     for edit in edits:
-        if edit.op == "delete":
+        if isinstance(edit, Delete):
             changed_a[edit.a_idx] = True
-        elif edit.op == "insert":
+        elif isinstance(edit, Insert):
             changed_b[edit.b_idx] = True
     assume(a != b and not _git_could_slide(a, changed_a) and not _git_could_slide(b, changed_b))
 

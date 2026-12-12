@@ -8,7 +8,8 @@ The syntax, as git reads it:
 - `[section]`, or `[section "subsection"]` (in quotes, '\\' takes the next character as
   it is); section and key names are ASCII letters, digits and '-' (and '.' in a section
   name), compared without case. `[user "x"]` is the section user.x, not user.
-- `key = value` on its own line or after a header; a key alone has no value (None).
+- `key = value` on its own line or after a header; a key alone has no value (None),
+  and only its line end may follow it (no comment).
   A key before any section is read as 'key', with no section.
 - In a value: '#' or ';' outside quotes starts a comment; whitespace outside quotes is
   dropped at both ends, and inside becomes one space per character; `"..."` keeps its
@@ -125,8 +126,10 @@ class _Reader:
         while self._peek() in b" \t":
             self.pos += 1
         c = self._peek()
-        if c == ord("\n") or c in b"#;":
-            value = None  # a key alone (true, for a yes/no key); the line end is read by the caller
+        if c == ord("\n"):
+            # A key alone (true, for a yes/no key); the line end is read by the caller.
+            # Only a line end may follow it: git refuses a comment there ('key ;c').
+            value = None
         elif c == ord("="):
             self.pos += 1
             value = self._value()

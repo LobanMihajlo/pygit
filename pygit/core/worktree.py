@@ -280,10 +280,10 @@ def scan_worktree_paths(
     # Remove duplicates while preserving order
     unique_files: List[Path] = []
     seen: Set[Path] = set()
-    for f in files_to_stage:
-        if f not in seen:
-            seen.add(f)
-            unique_files.append(f)
+    for file_path in files_to_stage:
+        if file_path not in seen:
+            seen.add(file_path)
+            unique_files.append(file_path)
 
     unique_removals: List[str] = []
     seen_removals: Set[str] = set()

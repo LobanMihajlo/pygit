@@ -17,6 +17,7 @@ from pygit.core.merge import (
     merge,
 )
 from pygit.core.worktree import find_repo_root
+from pygit.storage.objects import short
 
 
 @dataclass(frozen=True)
@@ -84,7 +85,7 @@ class MergeCommand(BaseCommand):
                 return 0
             case FastForward(old_head_sha=old, new_head_sha=new):
                 if old is not None:  # else the branch had no commit to update from
-                    print(f"Updating {old[:7]}..{new[:7]}")
+                    print(f"Updating {short(old)}..{short(new)}")
                 print("Fast-forward")
                 return 0
             case Merged(messages=messages):

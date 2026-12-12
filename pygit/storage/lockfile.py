@@ -79,6 +79,7 @@ class LockFile:
         """The open descriptor of our lock file, or a LockError saying why there is none."""
         if self._state is not _State.HELD:
             raise LockError(f"Cannot {action} for {self.target}: {_NOT_HELD[self._state]}")
+        assert self.fd is not None  # HELD always has the lock file open (see _State)
         return self.fd
 
     def read_existing(self) -> Optional[bytes]:
