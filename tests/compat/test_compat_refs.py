@@ -74,6 +74,11 @@ NAMES = [
     pytest.param(_nothing, "heads/main", id="name_under_refs"),
     pytest.param(_git_dir_file("ORIG_HEAD", lambda s: f"{s[0]}\n"), "ORIG_HEAD", id="file_in_git_dir_holding_a_sha"),
     pytest.param(_tag, "v1", id="tag_made_by_git"),
+    # git reads the hex digits of a ref file in either case (another tool may write
+    # capitals); the SHA is the object's name only in lowercase, as files are named
+    pytest.param(_git_dir_file("refs/heads/upper", lambda s: f"{s[0].upper()}\n"), "upper",
+                 id="ref_file_in_capital_hex"),
+    pytest.param(_git_dir_file("HEAD", lambda s: f"{s[1].upper()}\n"), "HEAD", id="detached_head_in_capital_hex"),
     pytest.param(_nothing, "{0}", id="full_sha"),
     pytest.param(_nothing, "{2}", id="sha_of_a_blob"),
     pytest.param(_nothing, "{3}", id="sha_of_a_tree"),

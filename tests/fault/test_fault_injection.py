@@ -1018,8 +1018,32 @@ def _killed_at(repo: Path, args: List[str], count: int) -> int:
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 
 
+def _detached_commit_template(template_dir: Path) -> str:
+    """_commit_template with HEAD detached at the first commit: the commit then moves
+    HEAD itself, through HEAD.lock, instead of a branch."""
+    from pygit.cli import main
+    parent = _commit_template(template_dir)
+    assert main(["checkout", parent]) == 0  # the same commit: the staged changes stay
+    return parent
+
+
+def _assert_locked_files_unchanged(base: Path, run_dir: Path, where: str) -> None:
+    """
+    git's lock protocol: a file is changed only by renaming its lock over it, so a lock
+    left by a dead command means the file it guards is as it was. (A ref is deleted while
+    its lock is held, as git does: a guarded file may be gone.) A write past the lock,
+    or a lock renamed before it is complete, would leave the lock and a changed file.
+    """
+    for lock in leftover_locks(run_dir):
+        guarded = Path(lock[:-len(".lock")])
+        before = base / guarded.relative_to(run_dir.resolve())
+        now = guarded.read_bytes() if guarded.exists() else None
+        assert now in (before.read_bytes() if before.exists() else None, None), f"{where}: {lock} left, file changed"
+
+
 KILLED_COMMANDS = [
     pytest.param(_commit_template, COMMIT, id="commit"),
+    pytest.param(_detached_commit_template, COMMIT, id="commit_on_a_detached_head"),
     pytest.param(_add_template, ["add", "."], id="add"),
     pytest.param(_branch_template, ["branch", "new"], id="branch"),
     pytest.param(_branch_template, ["branch", "-f", "side", "main"], id="branch_force"),
@@ -1058,11 +1082,56 @@ def test_kill_at_every_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap
         assert _killed_at(run_dir, args, count) == 137, where
         fsck = run_git_fsck(run_dir)
         assert fsck.returncode == 0, f"{where}:\n{fsck.stdout}{fsck.stderr}"
+        _assert_locked_files_unchanged(base, run_dir, where)
 
         for lock in leftover_locks(run_dir):
             os.unlink(lock)
         monkeypatch.chdir(run_dir)
         main(args)  # 0, or the answer to work already done ("nothing to commit", "already exists")
+        assert _settled(run_dir) == done, where
+        capsys.readouterr()
+
+
+@pytest.mark.parametrize(("build", "args"), KILLED_COMMANDS)
+def test_ctrl_c_at_every_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, build, args):
+    """
+    Ctrl-C raises KeyboardInterrupt wherever the command is; here before each call that
+    changes the repository in turn. Every time the command exits 130 (DD Section 2.5),
+    and no lock is left: they are released on any exception, Ctrl-C included, except
+    the one whose removal was the interrupted call. Then, as after a death, the
+    recovery (delete that lock, run the command again) ends where the command ends.
+    """
+    from pygit.cli import main
+    base = tmp_path / "base"
+    base.mkdir()
+    monkeypatch.chdir(base)
+    build(base)
+
+    trace_dir = tmp_path / "trace"
+    shutil.copytree(base, trace_dir)
+    monkeypatch.chdir(trace_dir)
+    tracer = traced(trace_dir, lambda: main(args))
+    done = _settled(trace_dir)
+    capsys.readouterr()
+
+    for count in range(1, tracer.call_count + 1):
+        run_dir = tmp_path / f"interrupted_{count}"
+        shutil.copytree(base, run_dir)
+        monkeypatch.chdir(run_dir)
+        where = f"Ctrl-C before call #{count} {tracer.calls[count - 1][:2]}"
+        with SyscallFaultInjector(run_dir, fail_on_count=count, error_to_raise=KeyboardInterrupt()) as injector:
+            code = main(args)
+        assert injector.fault_injected, where
+        assert (code, capsys.readouterr().err.endswith("\nOperation aborted by user\n")) == (130, True), where
+        op, info, _ = injector.failed_call
+        interrupted_removal = [str(Path(info).resolve())] if op == "remove" and info.endswith(".lock") else []
+        assert leftover_locks(run_dir) == interrupted_removal, where
+        fsck = run_git_fsck(run_dir)
+        assert fsck.returncode == 0, f"{where}:\n{fsck.stdout}{fsck.stderr}"
+
+        for lock in leftover_locks(run_dir):
+            os.unlink(lock)
+        main(args)
         assert _settled(run_dir) == done, where
         capsys.readouterr()
 

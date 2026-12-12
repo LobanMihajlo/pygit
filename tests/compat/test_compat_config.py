@@ -63,6 +63,7 @@ CONFIG_FILES = [
     pytest.param(b"[user]\nname = one\nname = two\n", id="last_value_wins"),
     pytest.param(b"[user] name = same line\n", id="key_after_the_header"),
     pytest.param(b'[user "x"]\nname = sub\n', id="subsection_is_not_user"),
+    pytest.param(b'[User "X"]\nname = sub\n', id="subsection_keeps_its_case"),
     pytest.param(b'[user "a\\"b\\\\c\\d"]\nname = x\n', id="escapes_in_a_subsection"),
     pytest.param(b"[user.X]\nname = legacy\n", id="dotted_section"),
     pytest.param(b'[remote "origin"]\n\turl = x\n[branch "main"]\n\tremote = origin\n[user]\nname = y\n',
@@ -108,7 +109,7 @@ def test_config_file_is_read_like_git(tmp_path: Path, text: bytes):
 # combinations no hand-written case has. A file draws about 20 pieces; one that breaks
 # it (git refuses the file) is drawn one time in 64, so about a quarter of the files are
 # refused, and most of the others define user.name.
-HEADERS = ([b"[user]", b"[User]", b'[user "x"]', b'[user "a\\"b"]', b"[user.x]", b"[core]", b"[us-er]",
+HEADERS = ([b"[user]", b"[User]", b'[user "x"]', b'[User "X"]', b'[user "a\\"b"]', b"[user.x]", b"[core]", b"[us-er]",
             b"[user] name = h"],
            [b"[ user ]", b"[]", b"[user", b'[user "x" ]'])
 KEYS = ([b"name", b"NAME", b"name", b"email", b"my-name"], [b"na_me", b"1name"])

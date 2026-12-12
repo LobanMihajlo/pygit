@@ -660,11 +660,14 @@ def test_diff_of_a_worktree_state_matches_git(compat_repo: Path, capsysbinary, p
 def _args_repo(repo: Path) -> dict[str, str]:
     """c1 -> c2 on main, then a.txt and sub/f.txt edited and deleted.txt removed in the
     worktree; a branch 'both' at c1 has the name of the file sub/both, which no
-    comparison changes. Returns the names the argument lists use."""
+    comparison changes. subx, edited too, begins with the name of the directory sub:
+    the pathspec 'sub' names the directory, not every path that starts with it.
+    Returns the names the argument lists use."""
     (repo / "sub").mkdir()
     (repo / "a.txt").write_text("1\n")
     (repo / "sub" / "f.txt").write_text("f\n")
     (repo / "sub" / "both").write_text("b\n")
+    (repo / "subx").write_text("x\n")
     (repo / "deleted.txt").write_text("d\n")
     assert main(["add", "."]) == 0
     c1 = commit_staged(repo, "c1")
@@ -674,6 +677,7 @@ def _args_repo(repo: Path) -> dict[str, str]:
     c2 = commit_staged(repo, "c2")
     (repo / "a.txt").write_text("3\n")
     (repo / "sub" / "f.txt").write_text("g\n")
+    (repo / "subx").write_text("y\n")
     (repo / "deleted.txt").unlink()
     tree = subprocess.run(["git", "rev-parse", f"{c1}^{{tree}}"], cwd=repo, env=GIT_ENV,
                           capture_output=True, text=True, check=True).stdout.strip()

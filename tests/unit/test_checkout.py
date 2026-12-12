@@ -871,9 +871,11 @@ def test_checkout_of_tracked_paths_says_paths_are_not_restored(tracked_dir: Path
     assert repo_state(tracked_dir) == before
 
 
-@pytest.mark.parametrize("target", ["u", "nope", "d/y"], ids=["untracked_file", "missing", "missing_in_dir"])
+@pytest.mark.parametrize("target", ["u", "nope", "d/y", "file1"],
+                         ids=["untracked_file", "missing", "missing_in_dir", "beginning_of_a_tracked_name"])
 def test_checkout_of_a_path_matching_no_tracked_file_did_not_match(tracked_dir: Path, repo_state, capsys, target: str):
-    """As in git: a path is matched against the index, so an untracked file matches nothing."""
+    """As in git: a path is matched against the index, so an untracked file matches nothing,
+    and a path names a file or a directory, not every name it begins (file1.txt is tracked)."""
     before = repo_state(tracked_dir)
     assert main(["checkout", target]) == 1
     assert capsys.readouterr().err == f"error: pathspec '{target}' did not match any file(s) known to git\n"
