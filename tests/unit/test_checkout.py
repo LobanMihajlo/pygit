@@ -927,3 +927,22 @@ def test_checkout_without_a_target_is_refused_before_the_first_commit(repo: Path
     capsys.readouterr()
     assert (main(["checkout"]), capsys.readouterr().err) == (128, "fatal: You are on a branch yet to be born\n")
     assert repo_state(repo) == before
+
+
+def test_checkout_of_the_current_branch_without_an_index_keeps_every_file(repo_with_commit, capsys):
+    """
+    DD 3.5.4: with the index file deleted, git takes a checkout for the first one and
+    refuses (1), since the branch's files are in the worktree untracked. pygit reads the
+    missing index as empty, as git reads it: it writes it empty and leaves every file as
+    it is, the edit included.
+    """
+    repo, _ = repo_with_commit
+    (repo / ".pygit" / "index").unlink()
+    (repo / "file1.txt").write_text("edited\n")
+    capsys.readouterr()
+
+    assert main(["checkout", "main"]) == 0
+
+    assert (repo / "file1.txt").read_text() == "edited\n"
+    assert list(Index.read_from(repo).all_entries()) == []
+    assert get_head(repo) == ("main", resolve_ref(repo, "main"))

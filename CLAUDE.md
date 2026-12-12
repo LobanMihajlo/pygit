@@ -31,6 +31,8 @@ reads it via `git --git-dir=.pygit`.
   thin CLI adapters with no domain logic: the parsed command line becomes one typed
   options record per mode (e.g. `ListBranches`/`CreateBranch`/`DeleteBranches`), or a
   `CommandLineError` with git's exit code; no flag of one mode is silently ignored in another.
+  A command line argparse cannot read exits with `BaseCommand.usage_exit_code`: 129, but 128
+  for `log`, whose command line git reads with its revision parser.
 - Every state-file mutation (HEAD, refs, index) goes through `storage.lockfile.LockFile`;
   read-check-write must happen while the lock is held. A command that reads HEAD and changes
   what depends on it (`commit`, `checkout`, `merge`, `merge --abort`, `branch -d`/`-f`) holds
@@ -86,7 +88,8 @@ reads it via `git --git-dir=.pygit`.
 - Layers: `unit/`, `compat/` (real git is the oracle), `fault/` (syscall fault injection: the
   injector replaces the fd calls and os.replace and sees every other change through an audit
   hook; each traced run checks that the injector saw every file the command changed; failure,
-  short-write and `os._exit(137)` kill loops at every call, and `test_contention.py`: six real processes released by
+  short-write, Ctrl-C (exit 130, no lock left) and `os._exit(137)` kill loops at every call
+  (after each death, every lock left must guard an unchanged file), and `test_contention.py`: six real processes released by
   a barrier, checking invariants, not one window; `PYGIT_CONTENTION_ROUNDS` sets the rounds),
   `property/` (Hypothesis), `performance/` (DD 6.5: a time budget and a correctness oracle per
   scenario, plus n vs 2n scaling; marked `performance`; `test_work.py` there counts the work
@@ -195,6 +198,22 @@ reads it via `git --git-dir=.pygit`.
   `tests/unit/test_branch.py`).
 
 ## Known limitations (accepted; remove an entry if it is ever addressed)
+
+- `log` shows the history of one revision, not limited to paths (DD 3.5.4): `log -- f`,
+  `log f` (an existing file) and a second revision are refused (128) with that cause, where
+  git limits the history or joins the histories (exit 0). Tests in `tests/unit/test_log.py`;
+  the command lines git and pygit both run are compared in `tests/compat/test_compat_log.py`.
+- No combined diff (DD 3.5.4): while a path is unmerged, `pygit diff` prints
+  `* Unmerged path <path>` for it, git a `diff --cc` patch (test in
+  `tests/compat/test_compat_merge.py`).
+- A path is no pattern (DD 3.5.4): `*`, `?` and `[` stand for themselves, as in git's
+  `:(literal)` pathspecs, the oracle of the tests (`tests/compat/test_compat_add.py`,
+  `tests/compat/test_compat_diff.py`). So `add 'a*'` and `diff 'a*'` are refused when no
+  file has that name, and `diff -- 'a*'` shows nothing, where git reads a glob.
+- `checkout` of the current branch with the index file deleted (DD 3.5.4): git takes it for
+  a first checkout and refuses (1), the branch's files being untracked in the worktree;
+  pygit reads the missing index as empty, writes it so, keeps every file and exits 0 (test
+  in `tests/unit/test_checkout.py`).
 
 - Not in the DD: myers_diff does not slide a change past equal lines as git's xdiff does: for
   `0 x z` -> `x z z` git adds the second `z` after the first, pygit before it (an equally short,

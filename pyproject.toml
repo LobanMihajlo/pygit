@@ -24,7 +24,7 @@ test = [
     "hypothesis>=6.0.0",
     "ruff>=0.6.0",
     "mutmut>=3.9,<4",  # mutation testing (DD 6.4); [tool.mutmut] below is mutmut 3's format
-    "mypy>=1.11",  # static type checking of pygit/ (and tests/): the type hints are checked, not only read
+    "mypy>=1.11",  # static type checking of pygit/: the type hints are checked, not only read
 ]
 
 [project.scripts]

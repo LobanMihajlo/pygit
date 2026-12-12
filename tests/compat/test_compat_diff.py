@@ -25,7 +25,7 @@ from pygit.algo.diff import (
 from pygit.cli import main
 from generators import draws, share
 from pygit.core.commands.add import AddCommand
-from helpers import commit_staged
+from helpers import commit_all, commit_staged, write_files
 
 
 def _run_git_numstat(path_a: Path, path_b: Path) -> tuple[int, int]:
@@ -851,3 +851,23 @@ def test_generated_state_diffs_like_git(tmp_path_factory, state):
         git = subprocess.run(["git", "--git-dir=.pygit", "--work-tree=.", "diff", "--no-renames", *args],
                              cwd=git_copy, env=GIT_ENV, capture_output=True)
         assert _pygit_run(repo, ["diff", *args]) == (git.returncode, git.stdout), args
+
+
+# ---------------------------------------------------------------------------
+# A path is no pattern (DD 3.5.4): '*', '?' and '[' stand for themselves, as in git's
+# ':(literal)' pathspecs, which are the oracle here (plain git reads 'a*' as a glob)
+# ---------------------------------------------------------------------------
+
+def test_a_path_with_a_star_names_only_the_file_of_that_name(compat_repo: Path, capsysbinary):
+    """ax and a file named 'a*' are both edited: the path 'a*' names the second only.
+    A glob would show both; a pattern that matched nothing would show neither."""
+    write_files(compat_repo, {"ax": "1\n", "a*": "1\n"})
+    commit_all(compat_repo, "c1")
+    write_files(compat_repo, {"ax": "2\n", "a*": "2\n"})
+    capsysbinary.readouterr()
+
+    assert main(["diff", "--", "a*"]) == 0
+
+    git = subprocess.run(["git", "diff", "--", ":(literal)a*"], cwd=compat_repo, env=GIT_ENV, capture_output=True)
+    assert capsysbinary.readouterr().out == git.stdout
+    assert git.stdout.startswith(b"diff --git a/a* b/a*\n")

@@ -205,3 +205,18 @@ def test_add_of_a_symlink_to_a_repository_matches_git(repo: Path, git_listing, p
 
     assert code == git.returncode
     assert git_listing.staged(repo) == git_listing.staged(with_git)
+
+
+def test_add_of_a_path_with_a_star_matches_no_other_file(repo: Path, git_listing, capsys):
+    """DD 3.5.4: a path is no pattern. 'a*' names no file here (ax exists): refused,
+    as git refuses the literal pathspec ':(literal)a*', and nothing is staged."""
+    (repo / "ax").write_text("x\n")
+    capsys.readouterr()
+
+    assert main(["add", "a*"]) == 128
+
+    git = subprocess.run(["git", "--git-dir=.pygit", "--work-tree=.", "add", "--", ":(literal)a*"],
+                         cwd=repo, capture_output=True)
+    assert git.returncode == 128
+    assert capsys.readouterr().err == "fatal: pathspec 'a*' did not match any files\n"
+    assert git_listing.staged(repo) == []
