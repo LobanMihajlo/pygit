@@ -35,8 +35,8 @@ Production code is classified into **Core** (named algorithms and data formats),
 > - **Core**: 3,056 code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/merge.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `core/gc.py`, `core/config.py`, `storage/objects.py`, `storage/lockfile.py`. Of these, 47 lines are used only by the tests: `apply_patch` in `algo/diff.py` (38), which applies an edit script and is the oracle of the property test $\text{apply}(A, \text{diff}(A, B)) == B$ (DD 6.3), and `Index.replace_with`, `Index.get_stage` and `Index.write_to` in `core/index.py` (9), with which tests build and read index states directly. The pygit commands run the other 3,009.
 > - **Judgment**: 756 code lines across `core/log.py`, `core/worktree.py`, `core/branch.py`, `core/identity.py`, `core/add.py`, `names.py`, `storage/fs.py`.
 > - **Core + Judgment**: **3,812 code lines**.
-> - **Excluded**: 993 code lines (`cli.py`, `errors.py`, `core/commands/*`, `core/init.py`, package `__init__.py`/`__main__.py`).
-> - **Total production code**: **4,805 code lines**.
+> - **Excluded**: 996 code lines (`cli.py`, `errors.py`, `core/commands/*`, `core/init.py`, package `__init__.py`/`__main__.py`).
+> - **Total production code**: **4,808 code lines**.
 
 #### Detailed Code Classification by File
 
@@ -63,7 +63,7 @@ Production code is classified into **Core** (named algorithms and data formats),
 | `pygit/core/add.py` | 23 | **Judgment** | `add`: patterns refused, stat before read, stage files and deletions inside `update_index` |
 | `pygit/names.py` | 49 | **Judgment** | Names as git stores them: bytes held as `str` (`surrogateescape`), git's path quoting, git's pathspec wildcards, terminal width of a character |
 | `pygit/storage/fs.py` | 56 | **Judgment** | `write_all` short-write loop, `write_file`, `atomic_write`, `fsync` helpers |
-| `pygit/core/commands/branch.py` | 134 | Excluded | `BranchCommand` CLI adapter: `ListBranches`, `CreateBranch`, `DeleteBranches` |
+| `pygit/core/commands/branch.py` | 137 | Excluded | `BranchCommand` CLI adapter: `ListBranches`, `CreateBranch`, `DeleteBranches` |
 | `pygit/core/commands/log.py` | 135 | Excluded | `LogCommand` CLI adapter with typed `LogOptions`: options anywhere before `--`, `-<n>`, counts read as git reads them, error messages |
 | `pygit/core/commands/commit.py` | 99 | Excluded | `CommitCommand` CLI adapter with typed `CommitOptions` |
 | `pygit/core/commands/diff.py` | 104 | Excluded | `DiffCommand` CLI adapter with typed `DiffOptions` |
@@ -78,7 +78,7 @@ Production code is classified into **Core** (named algorithms and data formats),
 | `pygit/errors.py` | 16 | Excluded | `PygitError` (message and git's exit code), warnings |
 | Package boilerplate & exports | 67 | Excluded | `__init__.py`, `__main__.py`, package re-exports |
 | **Total Core + Judgment** | **3,812** | | |
-| **Total Production Code** | **4,805** | | |
+| **Total Production Code** | **4,808** | | |
 
 ---
 
@@ -319,9 +319,9 @@ Every test runs with git's and pygit's user and system configuration blocked, an
 
 ### Results at a Given Commit
 
-Measured on 2026-12-12 (Linux, Python 3.12, 22 CPU cores), with git 2.56.1 as the reference for the comparison tests (`pytest` prints the git it uses in its header). These numbers are a record of those runs, not a guarantee for later commits: re-run the commands above to check. The tests ran at the commit that reads option values and `--` as git does; performance and mutation testing at an earlier commit (2e3bc37), as the commits since change none of the mutated files and only how command lines and paths are read.
+Measured on 2026-12-12 and 2026-12-13 (Linux, Python 3.12, 22 CPU cores), with git 2.56.1 as the reference for the comparison tests (`pytest` prints the git it uses in its header). These numbers are a record of those runs, not a guarantee for later commits: re-run the commands above to check. The tests ran at the commit that refuses `checkout --branch` and a branch named twice in `branch -d`; performance and mutation testing at an earlier commit (2e3bc37), as the commits since change none of the mutated files and only how command lines and paths are read.
 
-**Tests.** 2,168 passed in the default run: 983 unit, 1,029 compat, 117 fault, 32 property, and 7 work-count tests (`tests/performance/test_work.py`); plus 16 performance tests, all passed.
+**Tests.** 2,176 passed in the default run: 983 unit, 1,037 compat, 117 fault, 32 property, and 7 work-count tests (`tests/performance/test_work.py`); plus 16 performance tests, all passed.
 
 **Mutation testing.** 1,530 mutants. 1,436 killed and 53 timed out (a timeout counts as caught: the mutant made a loop run until mutmut's limit); 2 were marked suspicious, and their tests fail (the mutant runs out of memory). One more survived the run: a `_middle_snake` mutant that chose another shortest diff than git on files of repeated lines; an example added to the comparison with `git diff --minimal` kills it (re-run by name). In all 1,492 caught (97.5%). The 38 survivors are equivalent mutants: no input makes the mutated program behave differently, so no test can catch them. Those in `algo/` and `core/config.py` were also run against the original on 4,000 diff pairs, 4,000 merge triples and 6,000 config files, with identical results.
 

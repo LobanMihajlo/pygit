@@ -205,7 +205,15 @@ reads it via `git --git-dir=.pygit`.
   the command lines git and pygit both run are compared in `tests/compat/test_compat_log.py`.
 - No combined diff (DD 3.5.4): while a path is unmerged, `pygit diff` prints
   `* Unmerged path <path>` for it, git a `diff --cc` patch (test in
-  `tests/compat/test_compat_merge.py`).
+  `tests/compat/test_compat_merge.py`). With `--numstat` both print `0\t0\t<path>`, and
+  git then a second line: the change from stage 2 ("ours") to the worktree file.
+- `checkout` refuses every path with exit 1 (DD 1.1). git refuses some of them itself,
+  with 128: a word before `--` that is no revision (`checkout f.txt --`: "invalid
+  reference") and a path outside the repository after the target; pygit answers 1.
+- `commit` takes no paths, so a `--` with none after it (`commit -m x --`) is a usage error
+  (129), where git commits (0).
+- `commit` prints no summary of the change (`1 file changed, 1 insertion(+)`), and
+  `checkout` no list of the local changes it keeps (`M\tf.txt`); git prints both on stdout.
 - No pathspec patterns (DD 3.5.4): a path with `*`, `?`, `[` or `\` is a glob to git
   (`\` escapes the next character), and one starting with `:` is magic (`:/f`, `:!f`);
   git takes every path it fits. `add` and `diff` refuse it (128, `PathspecPatternError` in
