@@ -38,11 +38,10 @@ def test_unknown_command_exits_1(capsys: pytest.CaptureFixture):
 
 @pytest.mark.parametrize("argv", [
     pytest.param(["branch", "--bogus"], id="unknown_option"),
-    pytest.param(["checkout"], id="missing_argument"),
     pytest.param(["checkout", "-b"], id="option_without_its_value"),
     pytest.param(["branch", "--a"], id="abbreviated_option"),  # git: ambiguous (--all, --abbrev, ...)
     pytest.param(["branch", "--forc", "x"], id="abbreviation_unique_in_pygit"),
-    pytest.param(["log", "-n", "x"], id="not_a_number"),
+    pytest.param(["merge", "-m"], id="missing_value"),
     pytest.param(["init", "a", "b"], id="extra_argument"),
 ])
 def test_a_command_line_argparse_cannot_parse_exits_129(argv: list, capsys: pytest.CaptureFixture):
@@ -109,8 +108,8 @@ def test_branch_command_line_selects_one_mode(argv: list, expected):
     pytest.param(["checkout", "-b", "-x"], CreateAndSwitch("-x"), id="create_name_like_an_option"),
     pytest.param(["checkout", "-bn"], CreateAndSwitch("n"), id="create_value_attached"),
     pytest.param(["checkout", "-b", "n", "--", "main"], CreateAndSwitch("n", "main"), id="create_start_after_dashes"),
-    pytest.param(["checkout"], ("usage: pygit checkout [-f] <branch|commit>\n"
-                                "   or: pygit checkout [-f] -b <new-branch> [<start-point>]", 129), id="no_target"),
+    pytest.param(["checkout"], SwitchTo(None), id="no_target_is_head_as_it_is"),
+    pytest.param(["checkout", "-f"], SwitchTo(None, force=True), id="forced_without_a_target"),
     pytest.param(["checkout", "main", "a.txt", "b.txt"],
                  ("error: pygit checkout does not restore paths: 'a.txt' 'b.txt'", 1), id="switch_with_paths"),
 ])
@@ -141,9 +140,39 @@ def test_merge_command_line_selects_one_mode(argv: list, expected):
     pytest.param(["log", "-n", "0"], 0, id="zero"),
     pytest.param(["log", "-n", "-1"], None, id="negative_means_no_limit"),
     pytest.param(["log", "--max-count=-3"], None, id="negative_long_form"),
+    pytest.param(["log", "-3"], 3, id="dash_count"),
+    pytest.param(["log", "main", "-n", "-1"], None, id="negative_after_the_revision"),
+    pytest.param(["log", "-n", "1", "main", "-4"], 4, id="later_count_wins"),
 ])
 def test_log_max_count_like_git(argv: list, max_count):
-    assert LogOptions.from_namespace(build_parser().parse_args(argv)).max_count == max_count
+    assert LogOptions.from_namespace(parse_command_line(build_parser(), argv)).max_count == max_count
+
+
+@pytest.mark.parametrize(("argv", "error"), [
+    pytest.param(["log", "main", "--bogus"], "fatal: unrecognized argument: --bogus\n", id="unknown_option"),
+    # -<n> takes ASCII digits, as git's isdigit: another script's digit is no count
+    pytest.param(["log", "main", "-\u0663"], "fatal: unrecognized argument: -\u0663\n", id="dash_other_digit"),
+    pytest.param(["log", "main", "-3x"], "fatal: '3x': not an integer\n", id="dash_count_not_a_number"),
+    pytest.param(["log", "main", "-n=1_0"], "fatal: argument -n/--max-count: '1_0': not an integer\n",
+                 id="count_not_a_number"),
+])
+def test_log_names_the_option_it_cannot_read(repo_with_commit, capsys, argv: list, error: str):
+    """Options after the revision are read by pygit, not argparse: the refusal is git's
+    (128) and names the word."""
+    capsys.readouterr()
+    assert (main(argv), *capsys.readouterr()) == (128, "", error)
+
+
+@pytest.mark.parametrize(("argv", "expected"), [
+    pytest.param(["log"], LogOptions(), id="nothing"),
+    pytest.param(["log", "--oneline", "main", "--first-parent", "--", "-n"],
+                 LogOptions(("main", "--", "-n"), oneline=True, first_parent=True), id="options_read_words_kept"),
+    pytest.param(["log", "--", "--oneline"], LogOptions(("--", "--oneline")), id="after_dashdash_every_word_is_a_path"),
+])
+def test_log_options_are_read_anywhere_before_dashdash(argv: list, expected: LogOptions):
+    """The revision and path words reach log_start as given, '--' included; the
+    options among them are read, and no word after '--' is an option."""
+    assert LogOptions.from_namespace(parse_command_line(build_parser(), argv)) == expected
 
 
 @pytest.mark.parametrize(("argv", "refusal"), [

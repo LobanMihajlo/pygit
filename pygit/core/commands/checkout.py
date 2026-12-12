@@ -16,8 +16,9 @@ from pygit.storage.objects import short
 
 @dataclass(frozen=True)
 class SwitchTo:
-    """'pygit checkout [-f] <branch|commit>'."""
-    target: str
+    """'pygit checkout [-f] [<branch|commit>]'; no target: HEAD as it is (git's
+    `checkout` alone, and `checkout -f` to throw local changes away)."""
+    target: Optional[str]
     force: bool = False
 
 
@@ -46,9 +47,6 @@ def checkout_options(args: argparse.Namespace) -> CheckoutOptions:
                 f"fatal: Cannot update paths and switch to branch '{args.new_branch}' at the same time.", 128
             )
         return CreateAndSwitch(args.new_branch, positional[0] if positional else None, force=bool(args.force))
-    if args.target is None:
-        raise CommandLineError("usage: pygit checkout [-f] <branch|commit>\n"
-                               "   or: pygit checkout [-f] -b <new-branch> [<start-point>]", 129)
     extra = list(args.paths)
     if args.target == "":  # not a revision, so git reads it as a path, and refuses it
         raise CommandLineError(str(EmptyPathspecError()), 128)

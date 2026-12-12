@@ -29,7 +29,7 @@ from pygit.algo.diff import (
 )
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index, Version
-from pygit.core.refs import BrokenRefError, get_head, resolve_ref
+from pygit.core.refs import BrokenRefError, get_head, split_revisions_and_paths
 from pygit.core.tree import flatten_tree
 from pygit.core.worktree import is_modified, read_worktree_blob, symlinked_parent, to_repo_path
 from pygit.errors import PygitError
@@ -310,41 +310,18 @@ def parse_diff_args(
     cwd: Optional[Path] = None,
 ) -> DiffRequest:
     """
-    Split diff's arguments into revisions and paths, as git does:
-
-    - With '--', the arguments before it are revisions and those after it are paths,
-      which need not exist.
-    - Without '--', arguments are revisions while they resolve as one, and the rest
-      are paths. Each path must exist on disk, so that a mistyped revision is an error
-      instead of a filter that matches nothing.
-    - Paths are relative to the current directory and must be inside the repository.
+    Split diff's arguments into revisions and paths as git does
+    (split_revisions_and_paths), then check that they name one comparison. Paths are
+    relative to the current directory and must be inside the repository.
     """
     cwd = Path(os.path.abspath(cwd or Path.cwd()))
-    if "--" in args:
-        split = args.index("--")
-        revs, paths = args[:split], args[split + 1:]
-    else:
-        n = 0
-        while n < len(args) and resolve_ref(repo_root, args[n]) is not None:
-            n += 1
-        revs, paths = args[:n], args[n:]
-        for path in paths:
-            # lexists: a dangling symlink is a path. '' would name cwd itself, so it is no path.
-            if path == "" or not os.path.lexists(cwd / path):
-                raise DiffArgsError(
-                    f"ambiguous argument '{path}': not a revision or a path in the "
-                    "working tree (use '--' to separate them)"
-                )
-
+    revs, paths = split_revisions_and_paths(repo_root, args, cwd)
     if len(revs) > 2:
         raise DiffArgsError("more than two revisions are not supported")
     if cached and len(revs) == 2:
         raise DiffArgsError("--cached takes at most one revision")
     trees = []
-    for rev in revs:
-        sha = resolve_ref(repo_root, rev)
-        if sha is None:
-            raise DiffArgsError(f"bad revision '{rev}'")
+    for rev, sha in revs:
         tree = _tree_of(repo_root, sha)
         if tree is None:
             raise DiffArgsError(f"'{rev}' is not a commit or a tree")

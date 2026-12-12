@@ -39,10 +39,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-# git's exit code for a command line it cannot parse; argparse's own is 2.
-USAGE_ERROR = 129
-
-
 def parse_command_line(parser: argparse.ArgumentParser, argv: List[str]) -> argparse.Namespace:
     """parser.parse_args, with the values of the command's options attached first
     (attach_option_values). argparse's SystemExit propagates."""
@@ -99,7 +95,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         args = parse_command_line(parser, argv)
     except SystemExit as exc:  # --help exits 0; every parse error exits 2 in argparse
         code = exc.code if isinstance(exc.code, int) else 2
-        return USAGE_ERROR if code == 2 else code
+        if code != 2:
+            return code
+        command = next((c for c in COMMANDS if argv and c.name == argv[0]), None)
+        return 129 if command is None else command.usage_exit_code  # 129: git's usage error
 
     if not args.command or not hasattr(args, "cmd_cls"):
         parser.print_help(sys.stderr)

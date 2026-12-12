@@ -659,13 +659,16 @@ def test_diff_of_a_worktree_state_matches_git(compat_repo: Path, capsysbinary, p
 
 def _args_repo(repo: Path) -> dict[str, str]:
     """c1 -> c2 on main, then a.txt and sub/f.txt edited and deleted.txt removed in the
-    worktree. Returns the names the argument lists use."""
+    worktree; a branch 'both' at c1 has the name of the file sub/both, which no
+    comparison changes. Returns the names the argument lists use."""
     (repo / "sub").mkdir()
     (repo / "a.txt").write_text("1\n")
     (repo / "sub" / "f.txt").write_text("f\n")
+    (repo / "sub" / "both").write_text("b\n")
     (repo / "deleted.txt").write_text("d\n")
     assert main(["add", "."]) == 0
     c1 = commit_staged(repo, "c1")
+    assert main(["branch", "both"]) == 0
     (repo / "a.txt").write_text("2\n")
     assert main(["add", "a.txt"]) == 0
     c2 = commit_staged(repo, "c2")
@@ -696,6 +699,13 @@ ARG_FORMS = [
     pytest.param("sub", ["."], id="subdir-dot"),
     pytest.param("sub", ["../a.txt"], id="subdir-parent_path"),
     pytest.param("sub", ["--numstat", "HEAD", "--", "."], id="subdir-numstat"),
+    # a word that is a revision and names a file in the current directory: git refuses
+    # to guess (128) unless '--' says which it is
+    pytest.param(".", ["both"], id="revision_named_like_a_file_elsewhere"),
+    pytest.param("sub", ["both"], id="subdir-revision_and_file"),
+    pytest.param("sub", ["HEAD", "both"], id="subdir-second_word_revision_and_file"),
+    pytest.param("sub", ["both", "--"], id="subdir-revision_and_file_before_dashdash"),
+    pytest.param("sub", ["--", "both"], id="subdir-revision_and_file_after_dashdash"),
     # git reads an option anywhere before '--', but not after a path; after '--' every
     # word is a path
     pytest.param(".", ["HEAD", "--numstat"], id="option_after_a_revision"),

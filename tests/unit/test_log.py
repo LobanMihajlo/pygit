@@ -385,3 +385,24 @@ def test_log_on_a_broken_branch_names_its_ref(repo_with_commit: tuple[Path, str]
             "fatal: your current branch appears to be broken (refs/heads/main holds no commit id)\n")
     finally:
         ref.write_text(f"{sha}\n")
+
+
+# What pygit log does not do (git does): it shows the history of one revision, not
+# limited to paths. Each is refused (128) with its cause, never ignored: `log main --
+# f.txt` showing all of main's history would answer another question.
+
+@pytest.mark.parametrize(("args", "error"), [
+    pytest.param(["file1.txt"], "fatal: pygit log does not limit history to paths: 'file1.txt'\n",
+                 id="a_file_without_dashdash"),
+    pytest.param(["--", "nosuch"], "fatal: pygit log does not limit history to paths: 'nosuch'\n",
+                 id="a_path_after_dashdash"),
+    pytest.param(["main", "--", "file1.txt", "d"], "fatal: pygit log does not limit history to paths: 'file1.txt' 'd'\n",
+                 id="paths_after_a_revision"),
+    pytest.param(["main", "main"], "fatal: pygit log takes one revision: 'main' 'main'\n", id="two_revisions"),
+])
+def test_log_refuses_paths_and_a_second_revision(repo_with_commit: tuple[Path, str], repo_state, capsys, args, error):
+    repo, _ = repo_with_commit
+    before = repo_state(repo)
+    capsys.readouterr()
+    assert (main(["log", *args]), *capsys.readouterr()) == (128, "", error)
+    assert repo_state(repo) == before

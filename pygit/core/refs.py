@@ -6,7 +6,7 @@ Handles HEAD resolution, name lookup and atomic ref updates via LockFile.
 import os
 from pathlib import Path
 import re
-from typing import Callable, Dict, NamedTuple, Optional, Tuple, Union
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple, Union
 
 from pygit import names
 from pygit.errors import PygitError, unable_to_remove, warn
@@ -377,6 +377,48 @@ class UnsupportedRevisionError(RefError):
     def __init__(self, rev: str):
         super().__init__(
             f"revision syntax is not supported: '{rev}' (pygit takes a branch name, HEAD or a full 40-hex SHA)")
+
+
+def split_revisions_and_paths(
+    repo_root: Path, args: List[str], cwd: Path
+) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """
+    A command's revisions, each as (word, SHA), and its paths, split as git splits them
+    (diff and log):
+
+    - With '--', the words before it are revisions (each must resolve: "bad revision")
+      and those after it are paths, which need not exist.
+    - Without '--', words are revisions while they resolve as one, and the rest are
+      paths; each of those must exist on disk (relative to cwd), so that a mistyped
+      revision is an error instead of a filter that matches nothing. A word that is a
+      revision and also names a file or directory is refused: git will not guess which
+      one is meant, and either guess would show something else than was asked for.
+    """
+    if "--" in args:
+        split = args.index("--")
+        revisions = []
+        for word in args[:split]:
+            sha = resolve_ref(repo_root, word)
+            if sha is None:
+                raise RefError(f"bad revision '{word}'")
+            revisions.append((word, sha))
+        return revisions, args[split + 1:]
+    revisions = []
+    for n, word in enumerate(args):
+        sha = resolve_ref(repo_root, word)
+        if sha is None:
+            break
+        if os.path.lexists(cwd / word):
+            raise RefError(f"ambiguous argument '{word}': both a revision and a path in the working tree "
+                           "(use '--' to separate them)")
+        revisions.append((word, sha))
+    paths = args[len(revisions):]
+    for path in paths:
+        # lexists: a dangling symlink is a path. '' would name cwd itself, so it is no path.
+        if path == "" or not os.path.lexists(cwd / path):
+            raise RefError(f"ambiguous argument '{path}': not a revision or a path in the working tree "
+                           "(use '--' to separate them)")
+    return revisions, paths
 
 
 def _lookup(repo_root: Path, ref_name: str) -> Optional[str]:

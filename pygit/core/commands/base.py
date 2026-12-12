@@ -30,6 +30,8 @@ class BaseCommand(ABC):
     name: str = ""
     help: str = ""
     description: str = ""
+    # git's exit code for a command line the command cannot parse (argparse's is 2).
+    usage_exit_code: int = 129
 
     @classmethod
     @abstractmethod

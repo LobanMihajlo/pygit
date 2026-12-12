@@ -406,7 +406,7 @@ def _verify_commit(repo_root: Path, sha: str, rev: str) -> None:
 
 def checkout(
     repo_root: Path,
-    target: str,
+    target: Optional[str],
     start_point: Optional[str] = None,
     create_branch_flag: bool = False,
     force: bool = False,
@@ -425,7 +425,9 @@ def checkout(
 
     Checking out the branch (or detached commit) you are already on is not a shortcut:
     it runs the same steps, which keep every path (HEAD tree == target tree), refuse
-    while the index is unmerged, and clear merge state, as git does.
+    while the index is unmerged, and clear merge state, as git does. The target HEAD
+    (and no target, as `pygit checkout` alone) is HEAD as it is: its branch stays
+    checked out, where any other name of the same commit would detach HEAD.
 
     All of it runs under HEAD.lock (DD Section 4.4), from reading HEAD to pointing it at
     the target: another command cannot move HEAD in between, so HEAD, the index and
@@ -438,13 +440,17 @@ def checkout(
 def _checkout_holding_head(
     repo_root: Path,
     head: HeadLock,
-    target: str,
+    target: Optional[str],
     start_point: Optional[str],
     create_branch_flag: bool,
     force: bool,
 ) -> CheckoutResult:
     current = head.read()
     current_branch, current_commit = current.branch, current.commit
+    if target is None:  # `checkout` alone checks out HEAD, which git refuses before its first commit
+        if current_commit is None:
+            raise RefError("You are on a branch yet to be born")
+        target = "HEAD"
     if create_branch_flag and start_point is None:
         if current_commit is None:  # even with --force: git has no commit to reset to
             return _rename_unborn_branch(repo_root, head, target)
@@ -478,6 +484,8 @@ def _checkout_holding_head(
             raise _not_a_branch_or_commit(repo_root, target)
         target_commit_sha = resolved
         target_branch = target if branch_sha else None
+        if target == "HEAD":  # HEAD as it is: on its branch (git does not detach it), or detached
+            target_branch = current_branch
     _verify_commit(repo_root, target_commit_sha, rev)
 
     if target_branch is None:

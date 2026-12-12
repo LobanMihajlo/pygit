@@ -914,3 +914,14 @@ def test_checkout_new_branch_on_a_branch_with_no_commit_refuses_a_bad_name(repo:
 
     assert get_head(repo) == ("main", None)
     assert capsys.readouterr().err == "fatal: 'a..b' is not a valid branch name\n"
+
+
+def test_checkout_without_a_target_is_refused_before_the_first_commit(repo: Path, repo_state, capsys):
+    """`checkout` alone checks out HEAD as it is; on a branch with no commit there is
+    nothing to check out, and git refuses (128) without touching the staged file."""
+    (repo / "a.txt").write_text("a\n")
+    assert main(["add", "a.txt"]) == 0
+    before = repo_state(repo)
+    capsys.readouterr()
+    assert (main(["checkout"]), capsys.readouterr().err) == (128, "fatal: You are on a branch yet to be born\n")
+    assert repo_state(repo) == before

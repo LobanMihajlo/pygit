@@ -18,6 +18,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 from pygit import names
 from pygit.core.commit import Commit, parse_commit
 from pygit.core.identity import offset_seconds
+from pygit.core.refs import split_revisions_and_paths
 from pygit.errors import PygitError
 from pygit.storage.objects import ObjectError, read_object, short
 
@@ -29,6 +30,26 @@ class HistoryError(PygitError):
 class NotACommitError(HistoryError):
     def __init__(self, sha: str, obj_type: str):
         super().__init__(f"object {sha} is a {obj_type}, not a commit")
+
+
+class LogArgsError(PygitError):
+    """A log command line pygit does not run (fatal, 128: git's log never refuses with 129)."""
+
+
+def log_start(repo_root: Path, args: List[str], cwd: Path) -> Optional[str]:
+    """
+    The commit 'pygit log' starts from, from its revision and path words split as git
+    splits them (split_revisions_and_paths); None when no revision is given (HEAD).
+    pygit log shows the history of one revision and does not limit it to paths. A path
+    or a second revision is refused, not ignored: showing the whole history of 'main'
+    for `log main -- f.txt` would answer another question than the one asked.
+    """
+    revisions, paths = split_revisions_and_paths(repo_root, args, cwd)
+    if paths:
+        raise LogArgsError("pygit log does not limit history to paths: " + " ".join(f"'{p}'" for p in paths))
+    if len(revisions) > 1:
+        raise LogArgsError("pygit log takes one revision: " + " ".join(f"'{word}'" for word, _ in revisions))
+    return revisions[0][1] if revisions else None
 
 
 class UnreadableParentError(HistoryError):

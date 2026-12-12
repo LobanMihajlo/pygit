@@ -225,7 +225,9 @@ _git = partial(git_out, env=DIFF_ENV)
 
 
 HEAD_STATES = ["branch", "detached", "unborn"]
-COMMANDS = [["feat"], ["-b", "new"], ["-b", "new", "feat"]]
+# [] is `checkout` alone and ["HEAD"] HEAD by name: both check out HEAD as it is,
+# keeping its branch (with -f, they throw local changes away).
+COMMANDS = [["feat"], ["-b", "new"], ["-b", "new", "feat"], [], ["HEAD"]]
 
 
 def _build_repo(repo: Path, main: dict, feat: dict, index: dict, disk: dict, head_state: str = "branch") -> None:
@@ -317,6 +319,10 @@ def _file_dir_clash(t1: dict, t2: dict) -> bool:
 @example(state=({}, {"a": 0}, {}, {}), force=False, head_state="unborn", command=["-b", "feat"])  # exists: refused
 @example(state=({}, {"a": 0}, {}, {}), force=False, head_state="unborn", command=["-b", "a..b"])  # invalid: refused
 @example(state=({}, {"a": 0}, {"b": 0}, {"b": 0}), force=False, head_state="unborn", command=["-b", "new", "feat"])
+# HEAD by name stays on its branch, where its commit's SHA would detach it
+@example(state=({"a": 0}, {}, {"a": 0}, {"a": 1}), force=False, head_state="branch", command=["HEAD"])
+@example(state=({"a": 0}, {}, {"a": 0}, {"a": 1}), force=True, head_state="branch", command=[])  # -f: edit goes
+@example(state=({}, {"a": 0}, {"b": 0}, {"b": 0}), force=False, head_state="unborn", command=[])  # refused
 def test_checkout_matches_native_git_on_generated_states(state, force, head_state, command, repository_check):
     main, feat, index, disk = state
     head = {} if head_state == "unborn" else main

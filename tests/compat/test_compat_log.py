@@ -19,7 +19,7 @@ import pytest
 
 from pygit.cli import main
 from generators import draws, share
-from helpers import git
+from helpers import commit_all, git, write_files
 
 
 def test_compat_pygit_log_matches_native_git_log_default(repo: Path, capsys: pytest.CaptureFixture):
@@ -141,6 +141,79 @@ def test_log_of_a_merge_history_made_by_git_matches_git(
     capsys.readouterr()
     assert main(["log", *args]) == 0
     assert capsys.readouterr().out == git_out
+
+
+# ---------------------------------------------------------------------------
+# The command line: options, counts, and which word is a revision
+# ---------------------------------------------------------------------------
+
+def _arguments_repo(repo: Path) -> None:
+    """Three commits on main; a branch 'both' at the first, with the name of the file
+    sub/both (a word that is a revision in the root and also a file in sub/)."""
+    write_files(repo, {"a.txt": "1\n", "sub/both": "b\n"})
+    commit_all(repo, "c1", date="1700000000 +0000")
+    assert main(["branch", "both"]) == 0
+    for n in (2, 3):
+        write_files(repo, {"a.txt": f"{n}\n"})
+        commit_all(repo, f"c{n}", date=f"170000000{n} +0000")
+
+
+LOG_ARG_FORMS = [
+    # (directory, arguments)
+    pytest.param(".", ["--"], id="dashdash_alone"),
+    pytest.param(".", ["both"], id="revision"),
+    pytest.param(".", ["both", "--"], id="revision_before_dashdash"),
+    pytest.param(".", ["nosuch"], id="neither_revision_nor_path"),
+    pytest.param(".", ["nosuch", "--"], id="bad_revision_before_dashdash"),
+    pytest.param("sub", ["both"], id="subdir-revision_and_file"),
+    pytest.param("sub", ["both", "--"], id="subdir-revision_and_file_before_dashdash"),
+    # options anywhere before '--'; git's log refuses with 128, never 129
+    pytest.param(".", ["main", "--oneline"], id="option_after_the_revision"),
+    pytest.param(".", ["main", "-n", "1", "--first-parent"], id="count_after_the_revision"),
+    pytest.param(".", ["-n", "1", "main", "-n", "2"], id="later_count_wins"),
+    pytest.param(".", ["--bogus"], id="unknown_option"),
+    pytest.param(".", ["main", "--bogus"], id="unknown_option_after_the_revision"),
+    pytest.param(".", ["-n"], id="count_without_its_value"),
+    pytest.param(".", ["main", "-n"], id="count_without_its_value_after_the_revision"),
+    # -n's value as git reads it (strtol into a C int): sign and leading white space,
+    # ASCII digits only, nothing after them
+    pytest.param(".", ["-n2"], id="count_attached"),
+    pytest.param(".", ["--max-count", "2"], id="count_long_form"),
+    pytest.param(".", ["-n", "+2"], id="count_with_a_plus"),
+    pytest.param(".", ["-n", " \t2"], id="count_after_white_space"),
+    pytest.param(".", ["-n", "\u00a02"], id="count_after_a_no_break_space"),  # C's white space only
+    pytest.param(".", ["-n", "2 "], id="count_before_white_space"),
+    pytest.param(".", ["-n", ""], id="count_empty"),
+    pytest.param(".", ["-n", "x"], id="count_not_a_number"),
+    pytest.param(".", ["-n", "1_0"], id="count_with_an_underscore"),
+    pytest.param(".", ["-n", "\u0663"], id="count_in_arabic_indic_digits"),
+    pytest.param(".", ["-n", "2147483647"], id="count_largest_c_int"),
+    pytest.param(".", ["-n", "2147483648"], id="count_beyond_c_int"),
+    pytest.param(".", ["-n", "-2147483649"], id="count_below_c_int"),
+    pytest.param(".", ["-n", "99999999999999999999"], id="count_beyond_any_integer"),
+    # -<n> is -n <n>
+    pytest.param(".", ["-2"], id="dash_count"),
+    pytest.param(".", ["-0"], id="dash_count_zero"),
+    pytest.param(".", ["main", "-1"], id="dash_count_after_the_revision"),
+    pytest.param(".", ["-2x"], id="dash_count_not_a_number"),
+    pytest.param(".", ["main", "-2x"], id="dash_count_not_a_number_after_the_revision"),
+    pytest.param(".", ["-\u0663"], id="dash_arabic_indic_digit"),
+]
+
+
+@pytest.mark.parametrize(("where", "args"), LOG_ARG_FORMS)
+def test_log_reads_its_command_line_like_git(
+        compat_repo: Path, capsysbinary, monkeypatch: pytest.MonkeyPatch, where: str, args: list[str]):
+    """Exit code and output of the same command line, in the same directory."""
+    _arguments_repo(compat_repo)
+    cwd = compat_repo / where
+    monkeypatch.chdir(cwd)
+    capsysbinary.readouterr()
+
+    code = main(["log", *args])
+
+    git = subprocess.run(["git", "log", *args], cwd=cwd, capture_output=True)
+    assert (code, capsysbinary.readouterr().out) == (git.returncode, git.stdout)
 
 
 def _three_commits(repo: Path) -> list[str]:

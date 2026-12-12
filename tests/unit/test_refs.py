@@ -17,6 +17,7 @@ from pygit.core.refs import (
     head_branch,
     resolve_commit,
     resolve_ref,
+    split_revisions_and_paths,
 )
 from helpers import empty_tree_commit, head_commit
 
@@ -483,3 +484,61 @@ def test_at_alone_is_refused_even_where_a_branch_at_exists(two_branches: Path, c
     assert main(["checkout", "@"]) == 128
     assert capsys.readouterr().err == _unsupported("@")
     assert get_head(two_branches).branch == "main"
+
+
+# How a command's words split into revisions and paths (diff and log), as git splits them.
+
+_BOTH = ("fatal: ambiguous argument 'both': both a revision and a path in the working tree "
+         "(use '--' to separate them)")
+
+
+def _neither(word: str) -> str:
+    return f"fatal: ambiguous argument '{word}': not a revision or a path in the working tree (use '--' to separate them)"
+
+
+@pytest.mark.parametrize(("args", "expected"), [
+    pytest.param([], ([], []), id="nothing"),
+    pytest.param(["feat", "main"], (["feat", "main"], []), id="revisions"),
+    pytest.param(["file1.txt", "d"], ([], ["file1.txt", "d"]), id="paths"),
+    pytest.param(["feat", "file1.txt"], (["feat"], ["file1.txt"]), id="revision_then_path"),
+    pytest.param(["dangling"], ([], ["dangling"]), id="dangling_symlink_is_a_path"),
+    pytest.param(["file1.txt", "feat"], _neither("feat"), id="a_revision_after_a_path_must_be_a_path"),
+    pytest.param(["nosuch"], _neither("nosuch"), id="neither"),
+    pytest.param([""], _neither(""), id="empty_word"),
+    pytest.param(["both"], _BOTH, id="both"),
+    pytest.param(["feat", "both"], _BOTH, id="both_after_a_revision"),
+    pytest.param(["both", "--"], (["both"], []), id="both_before_dashdash_is_a_revision"),
+    pytest.param(["--", "both"], ([], ["both"]), id="both_after_dashdash_is_a_path"),
+    pytest.param(["feat", "--", "nosuch", "-x"], (["feat"], ["nosuch", "-x"]), id="after_dashdash_need_not_exist"),
+    pytest.param(["nosuch", "--"], "fatal: bad revision 'nosuch'", id="bad_revision_before_dashdash"),
+])
+def test_words_split_into_revisions_and_paths_like_git(two_branches: Path, args: list[str], expected):
+    """
+    Without '--', words are revisions while they resolve and paths after that, and each
+    path must exist; a word that is both a revision and a file is refused, since either
+    reading could show the user something else than they asked for. '--' decides.
+    """
+    repo = two_branches
+    assert main(["branch", "both"]) == 0
+    (repo / "both").write_text("a file named like the branch\n")
+    (repo / "d").mkdir()
+    (repo / "dangling").symlink_to("nowhere")
+    try:
+        revisions, paths = split_revisions_and_paths(repo, args, repo)
+    except RefError as e:
+        assert (e.report(), e.exit_code) == (expected, 128)
+    else:
+        assert ([word for word, _ in revisions], paths) == expected
+        assert all(sha == resolve_ref(repo, word) for word, sha in revisions)
+
+
+def test_a_revision_is_ambiguous_only_where_a_file_has_its_name(two_branches: Path):
+    """The file is looked for relative to the current directory, as paths are: 'both'
+    is a revision at the root and ambiguous in d/, which holds a file 'both'."""
+    repo = two_branches
+    assert main(["branch", "both"]) == 0
+    (repo / "d").mkdir()
+    (repo / "d" / "both").write_text("x\n")
+    assert split_revisions_and_paths(repo, ["both"], repo) == ([("both", resolve_ref(repo, "both"))], [])
+    with pytest.raises(RefError, match="both a revision and a path"):
+        split_revisions_and_paths(repo, ["both"], repo / "d")
