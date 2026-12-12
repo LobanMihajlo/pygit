@@ -59,6 +59,12 @@ def branch_options(args: argparse.Namespace) -> BranchOptions:
             raise CommandLineError("fatal: options '-d' and '-a' cannot be used together", 128)
         if not names:
             raise CommandLineError("fatal: branch name required", 128)
+        # git deletes the branches it found in one ref update, which may name a ref only
+        # once: with a name given twice it deletes none (1). Each name in turn would
+        # delete the branch and then report the repetition as "not found".
+        repeated = next((n for i, n in enumerate(names) if n in names[:i]), None)
+        if repeated is not None:
+            raise CommandLineError(f"error: branch '{repeated}' is named twice: no branch deleted", 1)
         return DeleteBranches(names=tuple(names), force=bool(args.D or args.force))
     if not names:
         return ListBranches(verbose=bool(args.verbose))  # -f alone lists, as in git

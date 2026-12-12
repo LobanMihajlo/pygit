@@ -43,6 +43,7 @@ def test_unknown_command_exits_1(capsys: pytest.CaptureFixture):
     pytest.param(["branch", "--forc", "x"], id="abbreviation_unique_in_pygit"),
     pytest.param(["merge", "-m"], id="missing_value"),
     pytest.param(["init", "a", "b"], id="extra_argument"),
+    pytest.param(["checkout", "--branch", "x"], id="long_form_git_has_not"),  # git: -b only
 ])
 def test_a_command_line_argparse_cannot_parse_exits_129(argv: list, capsys: pytest.CaptureFixture):
     """git's code for a usage error is 129; argparse's own is 2."""
@@ -77,6 +78,8 @@ def _selected(options_of, argv: list):
     pytest.param(["branch", "-v", "x"], CreateBranch("x"), id="verbose_with_a_name_creates"),
     pytest.param(["branch", "--", "-x"], CreateBranch("-x"), id="name_after_double_dash"),
     pytest.param(["branch", "-d", "x"], DeleteBranches(("x",)), id="delete"),
+    pytest.param(["branch", "-D", "x", "y", "x"], ("error: branch 'x' is named twice: no branch deleted", 1),
+                 id="delete_a_name_given_twice"),
     pytest.param(["branch", "--delete", "x", "y"], DeleteBranches(("x", "y")), id="delete_several"),
     pytest.param(["branch", "-D", "x"], DeleteBranches(("x",), force=True), id="delete_forced"),
     pytest.param(["branch", "-d", "-f", "x"], DeleteBranches(("x",), force=True), id="delete_with_force_flag"),
@@ -98,7 +101,6 @@ def test_branch_command_line_selects_one_mode(argv: list, expected):
     pytest.param(["checkout", "-f", "main"], SwitchTo("main", force=True), id="switch_forced"),
     pytest.param(["checkout", "--force", "main"], SwitchTo("main", force=True), id="switch_forced_long"),
     pytest.param(["checkout", "-b", "n"], CreateAndSwitch("n"), id="create"),
-    pytest.param(["checkout", "--branch", "n"], CreateAndSwitch("n"), id="create_long"),
     pytest.param(["checkout", "-b", "n", "main"], CreateAndSwitch("n", "main"), id="create_at_start_point"),
     pytest.param(["checkout", "-f", "-b", "n", "main"], CreateAndSwitch("n", "main", force=True),
                  id="create_forced"),
@@ -252,7 +254,6 @@ def _two_commits(repo: Path) -> tuple[str, str]:
     pytest.param(["-b", "feat1"], False, "Switched to a new branch 'feat1'\n", ("feat1", "c2"), id="new_branch"),
     pytest.param(["-b", "feat2", "{c1}"], False, "Switched to a new branch 'feat2'\n", ("feat2", "c1"),
                  id="new_branch_at_a_start_point"),
-    pytest.param(["--branch", "feat3"], False, "Switched to a new branch 'feat3'\n", ("feat3", "c2"), id="long_branch"),
     pytest.param(["other"], False, "Switched to branch 'other'\n", ("other", "c1"), id="switch"),
     pytest.param(["main"], False, "Already on 'main'\n", ("main", "c2"), id="already_on"),
     pytest.param(["{c1}"], False, "Note: switching to '{c1}'.\n\nYou are in 'detached HEAD' state.\n\nHEAD is now at {c1_short}\n",

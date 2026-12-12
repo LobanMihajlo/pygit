@@ -43,7 +43,7 @@ def checkout_options(args: argparse.Namespace) -> CheckoutOptions:
     the rest): `checkout -- main` restores a file in git and must not switch branches.
     """
     after_dashdash: List[str] = list(getattr(args, "after_dashdash", None) or [])
-    if "" in after_dashdash:  # git refuses an empty path first, whatever the mode
+    if "" in args.paths or "" in after_dashdash:  # git refuses an empty path first, whatever the mode
         raise CommandLineError(str(EmptyPathspecError()), 128)
     positional: List[str] = ([] if args.target is None else [args.target]) + list(args.paths)
     if args.new_branch is not None:  # -b <name> [<start-point>]: -b takes its value, as in git
@@ -82,7 +82,7 @@ class CheckoutCommand(BaseCommand):
             help="Paths to restore: refused, pygit checkout does not restore paths",
         )
         parser.add_argument(
-            "-b", "--branch",
+            "-b",  # no long form: git's checkout has none ('--branch' is clone's)
             dest="new_branch",
             metavar="NEW_BRANCH",
             help="Create and switch to a new branch",

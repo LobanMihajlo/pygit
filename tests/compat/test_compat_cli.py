@@ -142,6 +142,7 @@ _COMMIT = ["--author", "A <a@example.com>", "--date", "1700000500 +0000"]
     # A value attached to a short option is everything after the letter, '=' included.
     pytest.param(["commit", "-m=x", *_COMMIT], id="commit_message_attached_with_equals"),
     pytest.param(["commit", "-mx", *_COMMIT], id="commit_message_attached"),
+    pytest.param(["commit", "-m=", *_COMMIT], id="commit_message_attached_only_equals"),
     pytest.param(["commit", "--message=-x", *_COMMIT], id="commit_long_message_attached"),
     pytest.param(["merge", "-m=x", "side"], id="merge_message_attached_with_equals"),
     pytest.param(["merge", "-mx", "side"], id="merge_message_attached"),
@@ -158,8 +159,17 @@ _COMMIT = ["--author", "A <a@example.com>", "--date", "1700000500 +0000"]
     pytest.param(["checkout", "-b", "n", "--"], id="checkout_new_branch_before_dashdash"),
     pytest.param(["checkout", "--"], id="checkout_only_dashdash"),
     pytest.param(["checkout", "--", ""], id="checkout_empty_path_after_dashdash"),
+    pytest.param(["checkout", "side", "--", "--"], id="checkout_second_dashdash_is_a_path"),
+    pytest.param(["checkout", "file1.txt", "", "on_main.txt"], id="checkout_empty_path_among_paths"),
+    # git's checkout has -b only
+    pytest.param(["checkout", "--branch", "x"], id="checkout_long_branch_option"),
+    pytest.param(["checkout", "--branch=x"], id="checkout_long_branch_option_attached"),
+    # git deletes the branches in one ref update, which may not name a ref twice
+    pytest.param(["branch", "-D", "side", "side"], id="branch_delete_a_name_twice"),
+    pytest.param(["branch", "-D", "side", "nosuch", "side"], id="branch_delete_a_name_twice_among_others"),
     # Options after a revision: no abbreviations, no values for flags, no lone '-'.
     pytest.param(["diff", "side", "--numstat"], id="diff_option_after_a_revision"),
+    pytest.param(["diff", "side", "--numstat", "--cached"], id="diff_two_options_after_a_revision"),
     pytest.param(["diff", "side", "--nums"], id="diff_abbreviation_after_a_revision"),
     pytest.param(["diff", "side", "--stag"], id="diff_alias_abbreviation_after_a_revision"),
     pytest.param(["diff", "side", "--numstat=1"], id="diff_flag_with_a_value_after_a_revision"),
@@ -173,13 +183,15 @@ def test_option_values_and_dashdash_are_read_like_git(tmp_path: Path, diverged: 
     '=x'), drops a '--' that comes before positional arguments (so `checkout -- side`
     would switch to the branch where git reads a path), and takes a unique prefix of an
     option. The exit code, what each command line decided and, for log and diff, the
-    data printed must be git's. commit gets something to record, as everything else
-    runs on a clean worktree.
+    data printed must be git's. commit gets something to record, and diff an unstaged
+    edit (so that a lost --cached shows); everything else runs on a clean worktree.
     """
     repo = diverged
     if args[0] == "commit":
         (repo / "new.txt").write_text("new\n")
         assert main(["add", "new.txt"]) == 0
+    if args[0] == "diff":
+        (repo / "file1.txt").write_text("edited\n")
     git_copy = tmp_path / "git_copy"
     shutil.copytree(repo, git_copy, symlinks=True)
     capsysbinary.readouterr()
