@@ -248,6 +248,7 @@ def _git_could_slide(lines: list[bytes], changed: list[bool]) -> bool:
          b=[b"1\n", b"0\n"])
 @example(a=[b"0\n", b"1\n", b"1\n", b"0\n", b"0\n"], b=[b"1\n", b"0\n"])  # a 0 of a matches only b's suffix
 @example(a=[b"1\n", b"0\n", b"0\n", b"0\n", b"2\n"], b=[b"0\n", b"1\n"])  # the backward search's tie decides
+@example(a=[b"1\n", b"0\n"], b=[b"0\n", b"0\n", b"1\n", b"1\n", b"0\n", b"0\n"])  # the forward search's range shrinks at b's end
 def test_generated_diff_of_repeated_lines_chooses_like_git(tmp_path_factory, a: list[bytes], b: list[bytes]):
     """
     Files of repeated lines have many equally short edit scripts. Where none of pygit's

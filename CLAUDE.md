@@ -7,7 +7,7 @@ reads it via `git --git-dir=.pygit`.
 ## Ground truth
 
 - `Design Document_ PyGit.md` is the approved spec (in Ukrainian): formats, algorithms, fault model,
-  test strategy, milestones M1–M6. **Read only lines 1–346**: lines 347+ are base64 images.
+  test strategy, milestones M1–M6. **Read only the text before the first `[image1]:` line** (`grep -n '^\[image' ...`): the lines from there on are base64 images.
   Don't edit the DD without asking. When code and DD disagree, flag it rather than silently
   picking one.
 - Status: M1–M6 are implemented (M6: `gc`, mutation testing, performance tests).
@@ -64,10 +64,11 @@ reads it via `git --git-dir=.pygit`.
 ## Commands
 
 ```bash
-.venv/bin/python -m pytest                    # full suite (~1 min)
+.venv/bin/python -m pytest                    # full suite (~3 min)
 .venv/bin/python -m pytest tests/unit         # also: tests/compat, tests/fault, tests/property
 .venv/bin/python -m pytest -m performance     # DD 6.5 budgets and scaling (deselected by default)
-.venv/bin/mutmut run && .venv/bin/mutmut results   # mutation testing, DD 6.4 (~10 min)
+.venv/bin/mutmut run --max-children 8 && .venv/bin/mutmut results   # mutation testing, DD 6.4 (~40 min)
+.venv/bin/ruff check . && .venv/bin/mypy pygit   # lint, type check
 .venv/bin/python -m pygit <cmd> ...           # run the CLI
 ```
 

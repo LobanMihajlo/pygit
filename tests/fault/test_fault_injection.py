@@ -675,6 +675,14 @@ def test_systematic_merge_fault_injection(
     Every one of the five states must occur, so no window goes untested.
     """
     from pygit.cli import main
+    import pygit.core.commit as commit_module
+
+    # The merge commit is dated by the clock (merge has no --date). A run in another
+    # second would write another commit, whose objects/<2 hex> directory may already
+    # exist: one mkdir fewer, and every later call number shifts. A fixed date makes
+    # every run make the calls the traced one made.
+    resolve_timestamp = commit_module.resolve_timestamp
+    monkeypatch.setattr(commit_module, "resolve_timestamp", lambda date: resolve_timestamp(date or "1700000300 +0000"))
 
     template = tmp_path / "template"
     template.mkdir()

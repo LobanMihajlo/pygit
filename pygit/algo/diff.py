@@ -1,6 +1,7 @@
 """
 Myers Diff Algorithm Core and Unified Diff Formatter (DD Section 5.1 & 6.3).
-Implements Eugene Myers' 1986 O(ND) greedy shortest-edit-script algorithm on byte streams.
+Implements Eugene Myers' 1986 O(ND) shortest-edit-script algorithm on lines of bytes, in linear
+space (the middle snake), in the steps git's xdiff takes.
 """
 
 from dataclasses import dataclass

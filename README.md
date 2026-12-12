@@ -3,11 +3,11 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Zero Runtime Dependencies](https://img.shields.io/badge/dependencies-standard--library--only-brightgreen.svg)](#architecture-overview)
-[![Tests](https://img.shields.io/badge/tests-853%20%2B%2012%20performance-success.svg)](#results-at-a-given-commit)
+[![Tests](https://img.shields.io/badge/tests-2009%20%2B%2016%20performance-success.svg)](#results-at-a-given-commit)
 
 **PyGit** is a clean-room, Git-compatible version control engine written in pure Python 3.12 using **only the Python standard library for runtime execution** (zero external runtime dependencies).
 
-It implements the core systems algorithms of distributed version control: content-addressable Merkle storage, binary Index V2 parsing, atomic POSIX file locking, greedy $O(ND)$ Myers diff, topological commit DAG traversal, 3-way branch merging, and mark-and-sweep garbage collection.
+It implements the core systems algorithms of distributed version control: content-addressable Merkle storage, binary Index V2 parsing, atomic POSIX file locking, Myers $O(ND)$ diff in linear space, date-ordered commit DAG traversal, merge bases, 3-way branch merging, and mark-and-sweep garbage collection.
 
 ---
 
@@ -32,50 +32,53 @@ Production code is classified into **Core** (named algorithms and data formats),
 
 > [!NOTE]
 > **Line Count Breakdown**:
-> - **Core**: 2,578 code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/merge.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `core/gc.py`, `storage/objects.py`, `storage/lockfile.py`.
-> - **Judgment**: 531 code lines across `core/log.py`, `core/worktree.py`, `core/branch.py`, `core/identity.py`, `core/add.py`, `storage/fs.py`.
-> - **Core + Judgment**: **3,109 code lines**.
-> - **Excluded**: 974 code lines (`cli.py`, `core/commands/*`, `core/init.py`, package `__init__.py`/`__main__.py`).
-> - **Total production code**: **4,083 code lines**.
+> - **Core**: 3,029 code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/merge.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `core/gc.py`, `core/config.py`, `storage/objects.py`, `storage/lockfile.py`.
+> - **Judgment**: 735 code lines across `core/log.py`, `core/worktree.py`, `core/branch.py`, `core/identity.py`, `core/add.py`, `names.py`, `storage/fs.py`.
+> - **Core + Judgment**: **3,764 code lines**.
+> - **Excluded**: 938 code lines (`cli.py`, `errors.py`, `core/commands/*`, `core/init.py`, package `__init__.py`/`__main__.py`).
+> - **Total production code**: **4,702 code lines**.
 
 #### Detailed Code Classification by File
 
 | File Path | Code lines | Category | Named Algorithm / Architectural Role |
 | :--- | :---: | :---: | :--- |
-| `pygit/algo/diff.py` | 280 | **Core** | Myers $O(ND)$ shortest edit script with trace backtracking; prefix/suffix trimming; unified hunk grouping |
-| `pygit/algo/graph.py` | 63 | **Core** | Pure commit-graph algorithms: ancestor sets, `is_ancestor`, merge bases (LCA) with a single-pass minimality filter, $O(V + E)$ |
-| `pygit/algo/merge.py` | 206 | **Core** | Three-way line merge over two Myers diffs; conflicts narrowed by a diff of ours against theirs and joined when close, like `git merge`; conflict markers (DD Section 5.3) |
-| `pygit/core/diff.py` | 285 | **Core** | Tree/index/worktree comparison (stat fast path), one change type per file, binary detection, git patch and `--numstat` output, revision/path argument parsing |
-| `pygit/core/index.py` | 328 | **Core** | Git index v2 binary codec (stages 0–3, padding, canonical order, SHA-1 trailer; optional extensions skipped, required ones refused); file/directory rule via per-directory entry counts; `update_index` read-modify-write under `index.lock` with racy-entry smudging |
-| `pygit/core/checkout.py` | 291 | **Core** | Two-tree switch planner (git's `read-tree -m` rules: carry local changes, refuse conflicts, untracked-file checks) and executor under `index.lock` |
-| `pygit/core/merge.py` | 393 | **Core** | Pure 3-way tree-merge planner (file/directory, mode and type conflicts), stage 1/2/3 indexing, fast-forward as a switch, merge state, `--abort` as `reset --merge` |
-| `pygit/core/refs.py` | 169 | **Core** | Ref name rules and resolution order, compare-and-swap ref/HEAD updates under `LockFile`, merge-state files |
-| `pygit/core/tree.py` | 103 | **Core** | Tree codec with git canonical sort order and safe-name checks; bottom-up Merkle tree construction |
-| `pygit/core/commit.py` | 222 | **Core** | Commit serialization/parsing, `commit()` orchestration under `index.lock`, 2-parent merge commits, MERGE_HEAD validation |
-| `pygit/core/gc.py` | 88 | **Core** | Mark and sweep (DD 4.3): reachability from refs, HEAD and every index stage by iterative DFS; sweep of unreachable objects and stale temporary files past a 2-week grace period, with a re-check of each file's age before deleting it |
-| `pygit/storage/objects.py` | 77 | **Core** | Content-addressed loose object store, atomic object write, typed read errors (missing, unreadable, corrupt) |
-| `pygit/storage/lockfile.py` | 73 | **Core** | Lock-file protocol (`O_EXCL`, atomic rename commit point, stale-lock error, `read_existing`) |
-| `pygit/core/log.py` | 96 | **Judgment** | Loading the commit graph from storage; date-ordered history traversal; unreadable parents are errors; git's log formats (full and oneline, git date format) |
-| `pygit/core/worktree.py` | 193 | **Judgment** | Worktree rules: path conversion, scanning, reading a path as git stores it, stat-based change check with racy-git handling, paths beyond a symlink, materialization |
-| `pygit/core/branch.py` | 99 | **Judgment** | Branch listing, creation (name rules, refs in the way, existence re-checked under the lock, never force-moving the current branch), deletion (refuses an unmerged branch unless forced) |
-| `pygit/core/identity.py` | 66 | **Judgment** | Author/committer identity and date resolution (flags, config, timezone rules) |
+| `pygit/algo/diff.py` | 302 | **Core** | Myers shortest edit script in linear space, in the steps of git's xdiff (common prefix and suffix; lines found nowhere in the other file left out of the search; the middle snake, divided in half recursively); unified hunks with function-context headers; binary detection; `--numstat` counts |
+| `pygit/algo/graph.py` | 66 | **Core** | Pure commit-graph algorithms: ancestor sets, `is_ancestor`, merge bases (LCA) with a single-pass minimality filter, $O(V + E)$ |
+| `pygit/algo/merge.py` | 225 | **Core** | Three-way line merge over two Myers diffs; conflicts narrowed by a diff of ours against theirs and joined when close, like `git merge`; conflict markers (DD Section 5.3), with CRLF line ends where git uses them |
+| `pygit/core/diff.py` | 295 | **Core** | Tree/index/worktree comparison (stat fast path), one change type per file, binary detection, git patch and `--numstat` output with git's path quoting, revision/path argument parsing |
+| `pygit/core/index.py` | 326 | **Core** | Git index v2 binary codec (stages 0–3, padding, canonical order, SHA-1 trailer; optional extensions skipped, required ones refused); file/directory rule via per-directory entry counts; conflict stages set per path; `update_index` read-modify-write under `index.lock` with racy-entry smudging |
+| `pygit/core/checkout.py` | 331 | **Core** | Two-tree switch planner (git's `read-tree -m` rules: carry local changes, refuse conflicts, untracked-file checks) and executor under `HEAD.lock` and `index.lock`; target resolution like git's |
+| `pygit/core/merge.py` | 418 | **Core** | Pure 3-way tree-merge planner (file/directory, mode and type conflicts), stage 1/2/3 indexing, fast-forward as a switch, merge state, git's default merge message, `--abort` as `reset --merge` |
+| `pygit/core/refs.py` | 238 | **Core** | Ref name rules and resolution order, compare-and-swap ref updates under `LockFile`, `HEAD.lock` held for a command's whole run (DD 4.2), merge-state files, commit resolution |
+| `pygit/core/tree.py` | 109 | **Core** | Tree codec with git canonical sort order and safe-name checks; bottom-up Merkle tree construction |
+| `pygit/core/commit.py` | 297 | **Core** | Commit serialization/parsing, message cleanup as git's `stripspace`, text stored as UTF-8 as git stores it, `commit()` under `HEAD.lock` and `index.lock`, 2-parent merge commits, MERGE_HEAD validation |
+| `pygit/core/gc.py` | 123 | **Core** | Mark and sweep (DD 4.3): reachability from refs, HEAD, every index stage and recent unreachable objects, by iterative DFS; each object to delete is first renamed aside and its age checked again, so an object written again meanwhile is put back |
+| `pygit/core/config.py` | 123 | **Core** | Config files in git's syntax (sections, subsections, quoted values, escapes, line continuations, comments): reads what git reads, refuses what git refuses |
+| `pygit/storage/objects.py` | 82 | **Core** | Content-addressed loose object store, atomic object write, typed read errors (missing, unreadable, corrupt), SHA checks and abbreviation |
+| `pygit/storage/lockfile.py` | 94 | **Core** | Lock-file protocol (`O_EXCL`, atomic rename commit point, stale-lock error, `read_existing`) |
+| `pygit/core/log.py` | 143 | **Judgment** | Loading the commit graph from storage; date-ordered history traversal; unreadable parents are errors; git's log formats (full and oneline, git's date format, message lines, tab expansion, the `encoding` header) |
+| `pygit/core/worktree.py` | 258 | **Judgment** | Worktree rules: path conversion, scanning, nested repositories, reading a path as git stores it, stat-based change check with racy-git handling, paths beyond a symlink, materialization |
+| `pygit/core/branch.py` | 117 | **Judgment** | Branch listing (`-v` columns by terminal width), creation (name rules, refs in the way, existence re-checked under the lock, never force-moving the current branch), deletion (refuses an unmerged branch unless forced) |
+| `pygit/core/identity.py` | 93 | **Judgment** | Author/committer identity and date resolution (flags, config files, date and timezone ranges) |
 | `pygit/core/add.py` | 22 | **Judgment** | `add`: stat before read, stage files and deletions inside `update_index` |
-| `pygit/storage/fs.py` | 55 | **Judgment** | `write_all` short-write loop, `write_file`, `atomic_write`, `fsync` helpers |
-| `pygit/core/commands/branch.py` | 153 | Excluded | `BranchCommand` CLI adapter (listing, `-v`, create, delete) |
-| `pygit/core/commands/merge.py` | 135 | Excluded | `MergeCommand` CLI adapter with typed `MergeOptions` |
-| `pygit/core/commands/commit.py` | 113 | Excluded | `CommitCommand` CLI adapter with typed `CommitOptions` |
-| `pygit/core/commands/log.py` | 108 | Excluded | `LogCommand` CLI adapter with typed `LogOptions` (start revision, error messages) |
-| `pygit/core/commands/diff.py` | 90 | Excluded | `DiffCommand` CLI adapter with typed `DiffOptions` |
-| `pygit/core/commands/checkout.py` | 93 | Excluded | `CheckoutCommand` CLI adapter with typed `CheckoutOptions` |
-| `pygit/core/commands/add.py` | 43 | Excluded | `AddCommand` CLI adapter with typed `AddOptions` |
+| `pygit/names.py` | 46 | **Judgment** | Names as git stores them: bytes held as `str` (`surrogateescape`), git's path quoting, terminal width of a character |
+| `pygit/storage/fs.py` | 56 | **Judgment** | `write_all` short-write loop, `write_file`, `atomic_write`, `fsync` helpers |
+| `pygit/core/commands/branch.py` | 134 | Excluded | `BranchCommand` CLI adapter: `ListBranches`, `CreateBranch`, `DeleteBranches` |
+| `pygit/core/commands/log.py` | 104 | Excluded | `LogCommand` CLI adapter with typed `LogOptions` (start revision, error messages) |
+| `pygit/core/commands/commit.py` | 99 | Excluded | `CommitCommand` CLI adapter with typed `CommitOptions` |
+| `pygit/core/commands/diff.py` | 97 | Excluded | `DiffCommand` CLI adapter with typed `DiffOptions` |
+| `pygit/core/commands/checkout.py` | 92 | Excluded | `CheckoutCommand` CLI adapter: `SwitchTo`, `CreateAndSwitch` |
+| `pygit/core/commands/merge.py` | 76 | Excluded | `MergeCommand` CLI adapter: `MergeTarget`, `AbortMerge` |
+| `pygit/core/commands/gc.py` | 59 | Excluded | `GcCommand` CLI adapter: dry run by default, `--prune` |
 | `pygit/core/commands/init.py` | 39 | Excluded | `InitCommand` CLI adapter with typed `InitOptions` |
-| `pygit/core/commands/gc.py` | 57 | Excluded | `GcCommand` CLI adapter: dry run by default, `--prune` |
-| `pygit/core/commands/base.py` | 15 | Excluded | `BaseCommand` abstract class for typed CLI commands |
+| `pygit/core/commands/add.py` | 38 | Excluded | `AddCommand` CLI adapter with typed `AddOptions` |
+| `pygit/core/commands/base.py` | 21 | Excluded | `BaseCommand` abstract class; `CommandLineError` with git's exit code |
 | `pygit/core/init.py` | 12 | Excluded | Repository directory layout |
-| `pygit/cli.py` | 49 | Excluded | Top-level parser, subcommand registry, exit codes |
+| `pygit/cli.py` | 84 | Excluded | Top-level parser, subcommand registry, the one error handler, exit codes |
+| `pygit/errors.py` | 16 | Excluded | `PygitError` (message and git's exit code), warnings |
 | Package boilerplate & exports | 67 | Excluded | `__init__.py`, `__main__.py`, package re-exports |
-| **Total Core + Judgment** | **3,109** | | |
-| **Total Production Code** | **4,083** | | |
+| **Total Core + Judgment** | **3,764** | | |
+| **Total Production Code** | **4,702** | | |
 
 ---
 
@@ -99,11 +102,12 @@ flowchart TD
         MergeEngine["Three-Way Tree Merge & Staging<br/>(pygit/core/merge.py)"]
         History["Commit Graph Loading & Log Traversal<br/>(pygit/core/log.py)"]
         Worktree["Worktree Rules<br/>(pygit/core/worktree.py)"]
+        Config["Config Files in Git's Syntax<br/>(pygit/core/config.py)"]
         GC["Mark & Sweep Garbage Collector<br/>(pygit/core/gc.py)"]
     end
 
     subgraph AlgoCore["3. Algorithmic Core (pygit/algo/)"]
-        Myers["Myers $O(ND)$ Greedy Diff SES<br/>(pygit/algo/diff.py)"]
+        Myers["Myers $O(ND)$ Diff in Linear Space<br/>(pygit/algo/diff.py)"]
         LCA["Graph LCA / Merge Base Finder<br/>(pygit/algo/graph.py)"]
         Merge3["Three-Way Line Merge (merge3)<br/>(pygit/algo/merge.py)"]
     end
@@ -180,17 +184,23 @@ pygit commit -m "feat: implement user authentication"
 # Commit with custom author and timestamp
 pygit commit -m "Initial commit" --author "Alice <alice@example.com>" --date "1700000000 +0200"
 ```
+The committer comes from `user.name` and `user.email` in `.pygit/config` or `~/.pygitconfig` (git's config syntax); with neither, `--author` is the committer too, and without `--author` the commit is refused. pygit never takes an identity from the system.
 
 ### Branch Management (`branch`)
 ```bash
-# List all branches (active branch marked with *)
+# List all branches (active branch marked with *); -v adds each tip's commit
 pygit branch
+pygit branch -v
 
 # Create a new branch
 pygit branch feature-auth
 
-# Delete a branch (with safety check against deleting active branch)
+# Delete a branch: -d refuses one HEAD's history does not contain, -D deletes it anyway
 pygit branch -d feature-auth
+pygit branch -D experiment
+
+# Move an existing branch (never the current one)
+pygit branch -f feature-auth main
 ```
 
 ### Switching Branches (`checkout`)
@@ -223,6 +233,9 @@ pygit diff main feature-auth
 
 # Machine-readable line stats
 pygit diff --numstat
+
+# Only some paths
+pygit diff -- src/app.py
 ```
 
 ### Inspecting Commit Logs (`log`)
@@ -257,7 +270,7 @@ pygit gc
 # Delete them, and temporary files left by interrupted writes
 pygit gc --prune
 ```
-Objects reachable from any ref, from HEAD or from the index (all stages, so staged but uncommitted files are kept) are never removed.
+Objects reachable from any ref, from HEAD or from the index (all stages, so staged but uncommitted files are kept) are never removed, nor are unreachable objects younger than 2 weeks and the objects they lead to.
 
 ---
 
@@ -267,14 +280,18 @@ PyGit contains an extensive, multi-layered automated test suite ensuring byte-le
 
 ### Running the Tests
 ```bash
-pytest                      # the full suite, about a minute
+pytest                      # the full suite, a few minutes
 pytest -m performance       # performance tests (deselected by default)
-mutmut run && mutmut results   # mutation testing, about 10 minutes
+mutmut run && mutmut results   # mutation testing, about 40 minutes
+ruff check .                # lint (unused names, undefined names)
+mypy pygit                  # type check of the production code
 ```
 
 ### Test Suite Structure
 
-- **Unit Tests (`tests/unit/`)**: Fast, isolated tests covering index binary packing, Merkle tree building, commit parsing, lockfiles, and commands:
+Every test runs with git's and pygit's user and system configuration blocked, and every repository a test leaves behind must pass `git fsck --strict` and be readable by pygit. Shared builders (a commit with a fixed date, running git or pygit in a directory) are in `tests/helpers.py`.
+
+- **Unit Tests (`tests/unit/`)**: Fast, isolated tests covering index binary packing, Merkle tree building, commit parsing, lockfiles, and commands (whole outputs and exit codes, every command-line form):
   ```bash
   pytest tests/unit/ -v
   ```
@@ -282,45 +299,48 @@ mutmut run && mutmut results   # mutation testing, about 10 minutes
   ```bash
   pytest tests/compat/ -v
   ```
-- **Syscall Fault Injection & Crash Tests (`tests/fault/`)**: Systematic interception of `os.open`, `os.read`, `os.write`, `os.replace`, and `os.fsync` at every call of a command, simulating disk exhaustion (`ENOSPC`), I/O errors (`EIO`), and hard uncatchable `SIGKILL` (`os._exit(137)`). The trace of each command is also checked for the durability order of DD 4.1/4.2: every renamed file is fsynced before its rename, and its directory right after:
+- **Syscall Fault Injection & Crash Tests (`tests/fault/`)**: Systematic interception of `os.open`, `os.read`, `os.write`, `os.replace`, and `os.fsync` at every call of a command, simulating disk exhaustion (`ENOSPC`), I/O errors (`EIO`), short writes, and hard uncatchable `SIGKILL` (`os._exit(137)`). An audit hook sees every other change to the filesystem, and each traced run checks that the injector saw every file the command changed. The trace of each command is also checked for the durability order of DD 4.1/4.2: every renamed file is fsynced before its rename, and its directory right after. `test_contention.py` releases six real processes at once with a barrier and checks the repository's invariants afterwards (`PYGIT_CONTENTION_ROUNDS` sets the rounds):
   ```bash
   pytest tests/fault/ -v
   ```
-- **Property-Based Testing (`tests/property/`)**: `hypothesis` checks invariants on generated inputs (e.g. $\text{apply}(A, \text{diff}(A, B)) == B$; merge bases equal a naive definition-based oracle on 100–150 commit DAGs; the index equals a plain reference model after any sequence of operations):
+- **Property-Based Testing (`tests/property/`)**: `hypothesis` checks invariants on generated inputs (e.g. $\text{apply}(A, \text{diff}(A, B)) == B$; merge bases equal a naive definition-based oracle on 100–150 commit DAGs; the index equals a plain reference model after any sequence of operations). File contents are drawn from `tests/generators.py` (repeated and blank lines, CRLF, lone CR, NUL, non-UTF-8, no final line break), and each generator has a reach test that fails when it stops drawing an input that matters:
   ```bash
   pytest tests/property/ -v
   ```
-- **Performance Tests (`tests/performance/`, DD Section 6.5)**: the DD's scenarios (add and commit of 2,000 files, Myers diff of a 1 MB file, `merge3` of 10,000 lines, merge base in a 5,000-commit DAG, reading 1,000 objects) plus an index of 50,000 entries. Each has a time budget several times the measured time, and checks its result against an oracle that does not depend on the code under test (git's tree SHA, `git merge-file`, the known fork point). A **scaling** check times every linear step at input size $n$ and $2n$: the ratio must stay below 2.5, which a quadratic step (ratio near 4) does not. Deselected by default (`-m performance` runs them).
-- **Mutation Testing (DD Section 6.4)**: `mutmut` mutates `algo/`, `storage/objects.py` and `storage/lockfile.py` (configured in `pyproject.toml`) and runs the tests that cover each mutated function. The DD's target is a mutation score of at least 85%, with surviving mutants reviewed by hand. Under mutmut, `tests/conftest.py` caps each test process at 2 GB of address space (enforced on Linux), so a mutant that loops while allocating fails with `MemoryError` instead of exhausting the machine's memory.
+- **Performance Tests (`tests/performance/`, DD Section 6.5)**: the DD's scenarios (add and commit of 2,000 files, Myers diff of a 1 MB file, `merge3` of 10,000 lines, merge base in a 5,000-commit DAG, reading 1,000 objects) plus an index of 50,000 entries. Each has a time budget several times the measured time, and checks its result against an oracle that does not depend on the code under test (git's tree SHA, `git merge-file`, the known fork point). A **scaling** check times every linear step at input size $n$ and $2n$: the ratio must stay below 2.5, which a quadratic step (ratio near 4) does not. Deselected by default (`-m performance` runs them). `test_work.py` there counts work instead of time (fsync calls, Python instructions, parent lists read), so its bounds are exact and it runs by default.
+- **Mutation Testing (DD Section 6.4)**: `mutmut` mutates `algo/`, `storage/objects.py`, `storage/lockfile.py` and `core/config.py` (configured in `pyproject.toml`) and runs the tests that cover each mutated function. The DD's target is a mutation score of at least 85%, with surviving mutants reviewed by hand. Under mutmut, `tests/conftest.py` caps each test process at 2 GB of address space (enforced on Linux), so a mutant that loops while allocating fails with `MemoryError` instead of exhausting the machine's memory.
 
 ### Results at a Given Commit
 
-Measured on 2026-12-03 at the commit that follows `4c500fb`, the one that added these numbers (Linux, Python 3.12, 22 CPU cores). They are a record of that run, not a guarantee for later commits: re-run the commands above to check.
+Measured on 2026-12-13 at the commit that follows `3dd6902`, the one that added these numbers (Linux, Python 3.12, git 2.43.0 as the reference for the comparison tests, 22 CPU cores). They are a record of that run, not a guarantee for later commits: re-run the commands above to check.
 
-**Tests.** 853 passed in the default run: 516 unit, 297 compat, 24 fault, 16 property; plus 12 performance tests, all passed.
+**Tests.** 2,009 passed in the default run: 914 unit, 947 compat, 109 fault, 32 property, and 7 work-count tests (`tests/performance/test_work.py`); plus 16 performance tests, all passed.
 
-**Mutation testing.** 1,146 mutants; 1,106 killed and 6 timed out (a timeout counts as caught: the mutant made a loop run until mutmut's limit), so 1,112 caught (97.0%). All 34 survivors are equivalent mutants: no input makes the mutated program behave differently, so no test can catch them.
+**Mutation testing.** 1,532 mutants. 1,448 killed and 43 timed out (a timeout counts as caught: the mutant made a loop run until mutmut's limit); 2 were marked suspicious, and their tests fail (the mutant runs out of memory). One more survived the run: a `_middle_snake` mutant that chose another shortest diff than git on files of repeated lines; an example added to the comparison with `git diff --minimal` kills it (re-run by name). In all 1,494 caught (97.5%). The 38 survivors are equivalent mutants: no input makes the mutated program behave differently, so no test can catch them. Those in `algo/` and `core/config.py` were also run against the original on 4,000 diff pairs, 4,000 merge triples and 6,000 config files, with identical results.
 
 | Module | Survivors | Why each one is equivalent |
 | :--- | :---: | :--- |
-| `algo/diff.py` | 11 | Myers loop bounds one step wider than the search can reach, and the message of an unreachable `AssertionError`; three backtrack conditions that only differ where `x == y`, which the code guarantees; `max(1, …)` in a hunk start that is never below 1; `"utf-8"` spelled `"UTF-8"` |
-| `algo/merge.py` | 6 | Guards that skip an empty slice (extending by an empty slice does nothing either way); `"utf-8"` spelled `"UTF-8"` |
-| `algo/graph.py` | 7 | `graph.get(sha, [])` with a different or missing default: every commit reached is a key of the graph, so the default is never used; `visited.add(None)`, which only adds work |
-| `storage/objects.py` | 5 | `"ascii"` spelled `"ASCII"` (twice); a read size of 65,537 instead of 65,536 bytes; `max(null_idx, 1)` for a header that is refused either way; 33 instead of 32 bytes of a corrupt header shown in an error message |
-| `storage/lockfile.py` | 5 | `is_committed` set in `__init__` (twice), which `__enter__` resets; `None` instead of `False` (both falsy); a read size of 4,097 bytes; `fd = ""` after the lock is closed, when it is not used again |
+| `algo/diff.py` | 26 | `_middle_snake` (19): the bounds of the search one step wider (arrays with a spare entry, a loop that also visits a diagonal outside the box, `>` for `>=` at the box's edge), sentinels with other values that are overwritten before they are read, and the parity `(fmid + bmid) & 1`, which equals `(fmid - bmid) & 1`; `myers_diff` (2): a line found only in the second file numbered `None` instead of a new number (it matches no line of the first file either way); `_edits_from_changes`: `j <= len(b)` where `j < len(b)` holds whenever the test is reached; `generate_unified_hunks`: `max(1, …)` in the start of a later change, which always joins the current hunk, so the value is not used; `"utf-8"` spelled `"UTF-8"` or left out (the default) (3) |
+| `algo/merge.py` | 4 | `>` for `>=` and `<` for `<=` in guards that then copy or extend by an empty slice, which changes nothing |
+| `core/config.py` | 5 | `<=` for `<` in the reader's loop (the extra pass reads nothing); `"ascii"` spelled `"ASCII"` (twice); a whitespace check with extra `X` letters, which cannot follow a section name there; `None` instead of `False` (both false) |
+| `storage/objects.py` | 3 | `"ascii"` spelled `"ASCII"` (twice); a read size of 65,537 instead of 65,536 bytes in a loop that reads to the end |
+| `storage/lockfile.py` | 1 | a read size of 4,097 instead of 4,096 bytes in a loop that reads to the end |
 
-**Performance.** Whole-test times (input generation and the oracle included) against the budgets of the timed operation:
+**Performance.** Whole-test times (input generation and the oracle included) against the budgets of the timed operation; the performance tests ran alone on the machine:
 
 | Scenario | Budget | Whole test |
 | :--- | :--- | :---: |
-| `add` + `commit` of 2,000 files | add < 30 s, commit < 2 s | 4.03 s |
-| Reading 1,000 objects of 8–32 KB | < 2 s | 3.22 s |
-| Myers diff of 1 MB, 400 changes | < 2 s; peak memory < 150 MB | 0.09 s; 0.47 s |
-| `merge3` of 10,000 lines | < 2 s | 0.11 s |
-| Merge base in a 5,000-commit DAG | < 2 s | < 0.01 s |
-| Index of 50,000 entries | < 2 s | 0.34 s |
+| `add` + `commit` of 2,000 files | add < 30 s, commit < 2 s | 27.08 s |
+| Reading 1,000 objects of 8–32 KB | < 2 s | 2.46 s |
+| Myers diff of 1 MB, 400 changes | < 2 s; peak memory < 150 MB | 0.03 s; 0.23 s |
+| Myers diff of a rewritten file / of a rewritten block in a large file | < 2 s; peak memory < 150 MB | 0.12 s / 0.41 s |
+| Myers diff of lines that all match somewhere | < 3 s; peak memory < 20 MB | 32.46 s |
+| Hunks of a large file with many changes | < 2 s | 0.24 s |
+| `merge3` of 10,000 lines | < 2 s | 0.04 s |
+| Merge base in a 5,000-commit DAG | < 2 s | 0.01 s |
+| Index of 50,000 entries | < 2 s | 0.33 s |
 
-Scaling ($t(2n) / t(n)$, must stay below 2.5): `Index.add` 2.09, Myers diff 2.01, `merge3` 2.02, merge base 2.10, reading objects 1.91.
+Scaling: for each linear step (`Index.add`, Myers diff, `merge3`, merge base, reading objects), $t(2n) / t(n)$ stayed below the test's bound of 2.5.
 
 ---
 
