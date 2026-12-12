@@ -19,6 +19,7 @@ the deterministic tests are the ones that catch a known window every time. Round
 default to 10; set PYGIT_CONTENTION_ROUNDS for a longer run.
 """
 
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ import pytest
 
 from pygit.cli import main
 from pygit.storage.objects import write_object
+from helpers import git_out
 
 ROUNDS = int(os.environ.get("PYGIT_CONTENTION_ROUNDS", "10"))
 REPEAT = 4  # each program repeats its commands: more chances to meet another's window
@@ -82,11 +84,7 @@ def _race(repo: Path, work: Path, programs: list[list[list[str]]]) -> list[list[
     return codes
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", f"--git-dir={repo / '.pygit'}", f"--work-tree={repo}", *args],
-        capture_output=True, text=True, check=True,
-    ).stdout
+_git = partial(git_out, on_pygit=True)
 
 
 def _files(repo: Path, rev: str) -> dict[str, str]:

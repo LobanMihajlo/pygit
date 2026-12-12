@@ -18,23 +18,22 @@ from pygit.cli import main
 from pygit.core.commit import parse_commit
 import pygit.core.gc as gc_module
 from pygit.core.gc import SET_ASIDE_PREFIX, find_reachable, gc_roots, plan_gc, prune
-from pygit.core.refs import BrokenRefError, get_head
+from pygit.core.refs import BrokenRefError
 from pygit.core.tree import parse_tree
 from pygit.storage.objects import ObjectNotFoundError, get_object_path, hash_object, read_object, write_object
+from helpers import commit_all, head_commit
 
 
-def _one_commit(repo: Path) -> str:
+def _commit_dir_a_txt(repo: Path) -> str:
+    """The commit 'c1' of one file, dir/a.txt ("a\\n"); returns its SHA."""
     (repo / "dir").mkdir()
     (repo / "dir" / "a.txt").write_text("a\n")
-    assert main(["add", "."]) == 0
-    assert main(["commit", "-m", "c1", "--author", "T <t@example.com>", "--date", "1700000000 +0000"]) == 0
-    sha = get_head(repo).commit
-    return sha
+    return commit_all(repo, "c1")
 
 
 def test_gc_roots_skip_lock_files(repo: Path):
     """A ref's lock file is an update in progress, not a ref: its content is not a root."""
-    sha = _one_commit(repo)
+    sha = _commit_dir_a_txt(repo)
     lock = repo / ".pygit" / "refs" / "heads" / "main.lock"
     lock.write_text("half-written")
     assert gc_roots(repo) == [sha]
@@ -42,7 +41,7 @@ def test_gc_roots_skip_lock_files(repo: Path):
 
 
 def test_gc_roots_include_refs_in_subdirectories(repo: Path):
-    sha = _one_commit(repo)
+    sha = _commit_dir_a_txt(repo)
     assert main(["branch", "feature/ui"]) == 0
     assert main(["checkout", "feature/ui"]) == 0
     (repo / "b.txt").write_text("b\n")
@@ -55,7 +54,7 @@ def test_gc_roots_include_refs_in_subdirectories(repo: Path):
 
 def test_gc_refuses_a_broken_ref(repo: Path):
     """gc cannot tell what a broken ref pointed to, so it must not decide what is garbage."""
-    _one_commit(repo)
+    _commit_dir_a_txt(repo)
     broken = repo / ".pygit" / "refs" / "heads" / "broken"
     broken.write_text("not a sha\n")
     with pytest.raises(BrokenRefError):
@@ -65,7 +64,7 @@ def test_gc_refuses_a_broken_ref(repo: Path):
 
 def test_gc_refuses_when_a_reachable_object_is_missing(repo: Path):
     """Without the tree of dir/, gc cannot know which blobs it names."""
-    commit_sha = _one_commit(repo)
+    commit_sha = _commit_dir_a_txt(repo)
     root_tree = parse_commit(read_object(repo, commit_sha)[1]).tree_sha
     dir_tree = next(e.sha1 for e in parse_tree(read_object(repo, root_tree)[1]) if e.name == "dir")
     path = get_object_path(repo, dir_tree)
@@ -80,7 +79,7 @@ def test_gc_refuses_when_a_reachable_object_is_missing(repo: Path):
 def test_gc_refuses_when_a_reachable_blob_is_missing(repo: Path, staged_only: bool):
     """Blobs are not read during marking, but a missing one is still a damaged
     repository: gc stops instead of deciding what is garbage."""
-    _one_commit(repo)
+    _commit_dir_a_txt(repo)
     content = b"a\n"
     if staged_only:
         content = b"only in the index\n"
@@ -101,7 +100,7 @@ def test_gc_refuses_when_a_reachable_blob_is_missing(repo: Path, staged_only: bo
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read any directory")
 def test_gc_refuses_an_unreadable_refs_directory(repo: Path):
     """os.walk skips a directory it cannot list unless told otherwise; gc must not."""
-    _one_commit(repo)
+    _commit_dir_a_txt(repo)
     assert main(["branch", "team/x"]) == 0
     team = repo / ".pygit" / "refs" / "heads" / "team"
     team.chmod(0o000)
@@ -128,7 +127,7 @@ def _age_all_objects(repo: Path, seconds: int) -> None:
 def _replaced_blob(repo: Path) -> str:
     """A commit, plus a staged version of a.txt replaced before committing: that
     version's blob is the only unreachable object. Returns its SHA."""
-    _one_commit(repo)
+    _commit_dir_a_txt(repo)
     (repo / "dir" / "a.txt").write_text("staged, then replaced\n")
     assert main(["add", "dir/a.txt"]) == 0
     (repo / "dir" / "a.txt").write_text("a2\n")
@@ -253,7 +252,7 @@ def test_gc_keeps_old_objects_a_recent_object_refers_to(repo: Path, capsys):
     garbage. The old commit, its tree and blob stay; only unrelated old garbage goes.
     """
     unrelated = _replaced_blob(repo)
-    old_commit = get_head(repo).commit
+    old_commit = head_commit(repo)
     old_tree = parse_commit(read_object(repo, old_commit)[1]).tree_sha
     _age_all_objects(repo, MONTH)
     _recent_commit(repo, old_tree, old_commit)
@@ -281,7 +280,7 @@ def test_gc_skips_a_missing_object_a_recent_object_refers_to(repo: Path, capsys,
     (removed earlier as garbage), does not stop gc: only reachable objects must all be
     there, as in git's prune.
     """
-    head = _one_commit(repo)
+    head = _commit_dir_a_txt(repo)
     tree = parse_commit(read_object(repo, head)[1]).tree_sha
     if missing == "commit_parent":
         recent = _recent_commit(repo, tree, "1" * 40)
@@ -301,7 +300,7 @@ def test_gc_puts_back_an_object_an_interrupted_prune_set_aside(repo: Path, capsy
     missing from its place. The next gc (a dry run too) puts it back before marking:
     an object that was set aside, then found fresh, may be reachable by now.
     """
-    head = _one_commit(repo)
+    head = _commit_dir_a_txt(repo)
     path = get_object_path(repo, head)
     path.rename(path.with_name(SET_ASIDE_PREFIX + path.name))
     capsys.readouterr()
@@ -321,7 +320,7 @@ def test_gc_removes_a_set_aside_copy_whose_object_was_written_again(repo: Path, 
     duplicate, listed by the dry run and removed by --prune, however recent its mtime
     (it is the mtime of the object it copies, which may have been freshened).
     """
-    head = _one_commit(repo)
+    head = _commit_dir_a_txt(repo)
     path = get_object_path(repo, head)
     aside = path.with_name(SET_ASIDE_PREFIX + path.name)
     aside.write_bytes(path.read_bytes())
@@ -342,7 +341,7 @@ def test_gc_removes_a_set_aside_copy_whose_object_was_written_again(repo: Path, 
 def test_gc_removes_stale_temporary_files_but_not_fresh_ones(repo: Path, capsys):
     """A tmp_obj_* file older than the grace period is left by an interrupted write; a
     newer one may belong to a write in progress."""
-    _one_commit(repo)
+    _commit_dir_a_txt(repo)
     fanout = repo / ".pygit" / "objects" / "ab"
     fanout.mkdir(exist_ok=True)
     stale, fresh = fanout / "tmp_obj_stale", fanout / "tmp_obj_fresh"
@@ -364,7 +363,7 @@ def test_gc_removes_stale_temporary_files_but_not_fresh_ones(repo: Path, capsys)
 
 
 def test_gc_never_touches_files_that_are_not_loose_objects(repo: Path):
-    _one_commit(repo)
+    _commit_dir_a_txt(repo)
     objects = repo / ".pygit" / "objects"
     (objects / "info").mkdir(exist_ok=True)
     foreign = [

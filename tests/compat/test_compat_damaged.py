@@ -32,9 +32,9 @@ import pytest
 
 from pygit.cli import main
 from pygit.core.commit import parse_commit
-from pygit.core.refs import get_head
 from pygit.core.tree import parse_tree
 from pygit.storage.objects import get_object_path, hash_object, read_object
+from helpers import head_commit
 
 DATE = "1700000000 +0000"
 GIT_ENV = {"GIT_AUTHOR_DATE": DATE, "GIT_COMMITTER_DATE": DATE}
@@ -72,7 +72,7 @@ def history(repo: Path) -> Path:
 
 
 def _head_commit(repo: Path) -> str:
-    return get_head(repo).commit
+    return head_commit(repo)
 
 
 def _root_tree(repo: Path) -> str:

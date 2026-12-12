@@ -16,11 +16,9 @@ from typing import Callable
 from hypothesis import settings
 import pytest
 
-from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.commands.init import InitCommand
 from pygit.core.index import Index
-from pygit.core.refs import get_head
+from helpers import commit_file, fork
 
 
 # A failing Hypothesis test prints, besides its example, the @reproduce_failure line that
@@ -77,35 +75,6 @@ def pytest_configure(config: pytest.Config) -> None:
     limit = MUTMUT_MEMORY_LIMIT if hard == resource.RLIM_INFINITY else min(MUTMUT_MEMORY_LIMIT, hard)
     if soft == resource.RLIM_INFINITY or soft > limit:
         resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
-
-
-@pytest.fixture
-def make_commit():
-    """
-    Factory fixture to create and write a minimal valid commit with an empty tree to storage.
-    Ensures that native Git 'fsck --strict' recognizes the repository as valid.
-    """
-    def _factory(repo: Path, message: str = "test commit", parents: list[str] | None = None) -> str:
-        from pygit.core.commit import Commit, serialize_commit
-        from pygit.storage.objects import write_object
-
-        tree_sha = write_object(repo, "tree", b"")
-        commit = Commit(
-            tree_sha=tree_sha,
-            author_name="Tester",
-            author_email="tester@example.com",
-            author_time=1700000000,
-            author_tz="+0000",
-            committer_name="Tester",
-            committer_email="tester@example.com",
-            committer_time=1700000000,
-            committer_tz="+0000",
-            message=message,
-            parent_shas=parents or [],
-        )
-        return write_object(repo, "commit", serialize_commit(commit))
-
-    return _factory
 
 
 def check_repository(git_dir: Path) -> None:
@@ -188,21 +157,11 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def repo_with_commit(repo: Path) -> tuple[Path, str]:
     """
-    Pre-populated repository containing an initial tracked file and commit.
-    Returns (repo_path, initial_commit_sha).
+    A repository with one commit, for tests that need some commit and not a particular
+    one: (repo, the commit). A test that relies on what is in it builds the repository
+    itself with helpers.commit_file, so the content is in the test.
     """
-    (repo / "file1.txt").write_text("initial version\n", encoding="utf-8")
-    AddCommand.run(argparse.Namespace(paths=["."]))
-    CommitCommand.run(
-        CommitOptions(
-            message="Initial commit",
-            author="Author <author@example.com>",
-            date="1700000000 +0000",
-        )
-    )
-    sha = get_head(repo).commit
-    assert sha is not None
-    return repo, sha
+    return repo, commit_file(repo, "file1.txt", "initial version\n", "Initial commit")
 
 
 class GitListing:
@@ -250,23 +209,12 @@ def git_listing() -> GitListing:
 
 
 @pytest.fixture
-def two_branches(repo_with_commit: tuple[Path, str]) -> Path:
+def two_branches(repo: Path) -> Path:
     """
-    On 'main' with a clean tree; branch 'feat' changes file1.txt and adds feat.txt.
-    An untracked new.txt is in the worktree (something for a concurrent 'add' to stage).
+    On 'main' with a clean tree; branch 'feat' exists, for tests that need two branches
+    and not their files. A test that relies on the files calls helpers.fork itself.
     """
-    from pygit.core.checkout import checkout
-
-    repo, _ = repo_with_commit
-    checkout(repo, "feat", create_branch_flag=True)
-    (repo / "file1.txt").write_text("feat version\n", encoding="utf-8")
-    (repo / "feat.txt").write_text("only on feat\n", encoding="utf-8")
-    AddCommand.run(argparse.Namespace(paths=["."]))
-    CommitCommand.run(
-        CommitOptions(message="feat", author="Author <author@example.com>", date="1700000100 +0000")
-    )
-    checkout(repo, "main")
-    (repo / "new.txt").write_text("new\n", encoding="utf-8")
+    fork(repo, {"file1.txt": "initial version\n"}, {"file1.txt": "feat version\n", "feat.txt": "only on feat\n"})
     return repo
 
 

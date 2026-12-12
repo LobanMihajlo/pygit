@@ -12,12 +12,12 @@ from pygit.algo.merge import merge3
 from pygit.cli import main
 from pygit.core.checkout import checkout
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.commit import parse_commit
 from pygit.core.index import Index
 from pygit.core.merge import plan_tree_merge
 from pygit.core.refs import get_head, resolve_ref
 from pygit.storage.objects import read_object
+from helpers import commit_all, head_commit
 
 
 BIN_BASE = b"\x00base_binary\x01\x02"
@@ -63,35 +63,12 @@ def test_merge3_custom_labels():
 # ==============================================================================
 
 
-def _setup_repo_user(repo: Path):
-    """Ensure user identity is configured in .pygit/config."""
-    cfg = repo / ".pygit" / "config"
-    cfg.write_text("[user]\nname = Tester\nemail = tester@example.com\n", encoding="utf-8")
-
-
-def _commit_all(repo: Path, message: str, date: str = "1700000000 +0000") -> str:
-    """Helper to stage all files and commit."""
-    _setup_repo_user(repo)
-    files = []
-    for root, _, filenames in os.walk(repo):
-        if ".pygit" in root or ".git" in root:
-            continue
-        for f in filenames:
-            rel = Path(root, f).relative_to(repo).as_posix()
-            files.append(rel)
-    if files:
-        AddCommand.run(argparse.Namespace(paths=files))
-    ret = CommitCommand.run(
-        CommitOptions(
-            message=message,
-            author="Tester <tester@example.com>",
-            date=date,
-        )
-    )
-    assert ret == 0
-    sha = get_head(repo).commit
-    assert sha is not None
-    return sha
+@pytest.fixture
+def repo(repo: Path) -> Path:
+    """The standard repository with an identity in .pygit/config: a merge commit takes
+    its committer from there (commit_all gives only the author)."""
+    (repo / ".pygit" / "config").write_text("[user]\nname = Tester\nemail = tester@example.com\n", encoding="utf-8")
+    return repo
 
 
 def test_merge_no_args(repo: Path, capsys):
@@ -113,7 +90,7 @@ def test_merge_unborn_head(repo: Path, capsys):
 def test_merge_nonexistent_branch(repo: Path, capsys):
     """Merging a nonexistent branch returns 1."""
     (repo / "f.txt").write_text("hello\n", encoding="utf-8")
-    _commit_all(repo, "Initial commit")
+    commit_all(repo, "Initial commit")
 
     code = main(["merge", "nonexistent"])
     assert code == 1
@@ -124,7 +101,7 @@ def test_merge_nonexistent_branch(repo: Path, capsys):
 def test_merge_already_up_to_date(repo: Path, capsys):
     """Merging a branch that is already an ancestor of HEAD outputs 'Already up to date.'."""
     (repo / "f.txt").write_text("v1\n", encoding="utf-8")
-    c1 = _commit_all(repo, "Commit 1")
+    c1 = commit_all(repo, "Commit 1")
 
     # Create feature branch pointing to c1
     branch_ref = repo / ".pygit" / "refs" / "heads" / "feature"
@@ -142,11 +119,11 @@ def test_merge_fast_forward(repo: Path, capsys):
     without creating a new commit.
     """
     (repo / "common.txt").write_text("base\n", encoding="utf-8")
-    c1 = _commit_all(repo, "Commit 1 on main")
+    c1 = commit_all(repo, "Commit 1 on main")
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "feature.txt").write_text("feature content\n", encoding="utf-8")
     (repo / "common.txt").write_text("base modified\n", encoding="utf-8")
-    c2 = _commit_all(repo, "Commit 2 on feature", date="1700000100 +0000")
+    c2 = commit_all(repo, "Commit 2 on feature", date="1700000100 +0000")
     checkout(repo, "main")
     capsys.readouterr()
 
@@ -167,11 +144,11 @@ def test_merge_fast_forward_untracked_collision(repo: Path, capsys):
     Fast-forward merge aborts if an untracked file would be overwritten.
     """
     (repo / "common.txt").write_text("base\n", encoding="utf-8")
-    c1 = _commit_all(repo, "Commit 1 on main")
+    c1 = commit_all(repo, "Commit 1 on main")
 
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "collide.txt").write_text("feature file\n", encoding="utf-8")
-    _commit_all(repo, "Commit 2 on feature")
+    commit_all(repo, "Commit 2 on feature")
 
     checkout(repo, "main")
     # Create untracked file colliding with feature's collide.txt
@@ -199,14 +176,14 @@ def test_clean_merge_names_each_file_it_merged_line_by_line(repo: Path, capsys):
     """
     (repo / "f.txt").write_text("1\n2\n3\n4\n5\n", encoding="utf-8")
     (repo / "g.txt").write_text("g\n", encoding="utf-8")
-    _commit_all(repo, "base")
+    commit_all(repo, "base")
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "f.txt").write_text("one\n2\n3\n4\n5\n", encoding="utf-8")
     (repo / "g.txt").write_text("g changed\n", encoding="utf-8")
-    _commit_all(repo, "feature edits line 1", date="1700000100 +0000")
+    commit_all(repo, "feature edits line 1", date="1700000100 +0000")
     checkout(repo, "main")
     (repo / "f.txt").write_text("1\n2\n3\n4\nfive\n", encoding="utf-8")
-    _commit_all(repo, "main edits line 5", date="1700000200 +0000")
+    commit_all(repo, "main edits line 5", date="1700000200 +0000")
     capsys.readouterr()
 
     assert main(["merge", "feature"]) == 0
@@ -221,17 +198,17 @@ def test_merge_3way_clean(repo: Path, capsys):
     with parents [HEAD, target].
     """
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
-    _commit_all(repo, "Base commit")
+    commit_all(repo, "Base commit")
 
     # Feature branch: add feat.txt
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "feat.txt").write_text("feat content\n", encoding="utf-8")
-    c_feat = _commit_all(repo, "Feat commit", date="1700000100 +0000")
+    c_feat = commit_all(repo, "Feat commit", date="1700000100 +0000")
 
     # Main branch: add main.txt
     checkout(repo, "main")
     (repo / "main.txt").write_text("main content\n", encoding="utf-8")
-    c_main = _commit_all(repo, "Main commit", date="1700000200 +0000")
+    c_main = commit_all(repo, "Main commit", date="1700000200 +0000")
 
     capsys.readouterr()
 
@@ -265,13 +242,13 @@ def test_merge_3way_clean(repo: Path, capsys):
 def test_merge_refusal_lists_every_staged_path(repo: Path, capsys):
     """git's message: sorted paths on one line, separated by spaces."""
     (repo / "a.txt").write_text("a\n", encoding="utf-8")
-    _commit_all(repo, "Base commit")
+    commit_all(repo, "Base commit")
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "b.txt").write_text("b\n", encoding="utf-8")
-    _commit_all(repo, "Feat commit", date="1700000100 +0000")
+    commit_all(repo, "Feat commit", date="1700000100 +0000")
     checkout(repo, "main")
     (repo / "c.txt").write_text("c\n", encoding="utf-8")
-    _commit_all(repo, "Main commit", date="1700000200 +0000")
+    commit_all(repo, "Main commit", date="1700000200 +0000")
     (repo / "n.txt").write_text("new\n", encoding="utf-8")
     (repo / "a.txt").write_text("a staged\n", encoding="utf-8")
     AddCommand.run(argparse.Namespace(paths=["n.txt", "a.txt"]))
@@ -297,13 +274,13 @@ def test_clean_merge_without_an_identity_changes_nothing(
     the identity first too, and exits 128). Checked late, it would leave a half-finished merge.
     """
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
-    _commit_all(repo, "Base commit")
+    commit_all(repo, "Base commit")
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "feat.txt").write_text("feat content\n", encoding="utf-8")
-    _commit_all(repo, "Feat commit", date="1700000100 +0000")
+    commit_all(repo, "Feat commit", date="1700000100 +0000")
     checkout(repo, "main")
     (repo / "main.txt").write_text("main content\n", encoding="utf-8")
-    _commit_all(repo, "Main commit", date="1700000200 +0000")
+    commit_all(repo, "Main commit", date="1700000200 +0000")
     config_path = repo / ".pygit" / "config"
     config_path.write_text(config, encoding="utf-8")
     monkeypatch.setattr(Path, "home", lambda: repo / "no_home")  # and no ~/.pygitconfig
@@ -325,20 +302,20 @@ def test_clean_merge_without_an_identity_changes_nothing(
 def test_merge_3way_clean_with_custom_message(repo: Path, capsys):
     """Clean 3-way merge respects -m / --message option."""
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
-    _commit_all(repo, "Base commit")
+    commit_all(repo, "Base commit")
 
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "feat.txt").write_text("feat\n", encoding="utf-8")
-    _commit_all(repo, "Feat")
+    commit_all(repo, "Feat")
 
     checkout(repo, "main")
     (repo / "main.txt").write_text("main\n", encoding="utf-8")
-    _commit_all(repo, "Main")
+    commit_all(repo, "Main")
 
     code = main(["merge", "-m", "My custom merge!", "feature"])
     assert code == 0
 
-    merge_sha = get_head(repo).commit
+    merge_sha = head_commit(repo)
     _, payload = read_object(repo, merge_sha)
     commit = parse_commit(payload)
     assert commit.message == "My custom merge!\n"
@@ -349,13 +326,13 @@ def conflicted(repo: Path, capsys) -> tuple[Path, str]:
     """main and feature edit conflict.txt differently; `merge feature` has just conflicted.
     Returns (repo, feature's SHA); the merge's output is left in capsys."""
     (repo / "conflict.txt").write_text("base line\n", encoding="utf-8")
-    _commit_all(repo, "Base commit")
+    commit_all(repo, "Base commit")
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "conflict.txt").write_text("feature line\n", encoding="utf-8")
-    c_feat = _commit_all(repo, "Feature edit", date="1700000100 +0000")
+    c_feat = commit_all(repo, "Feature edit", date="1700000100 +0000")
     checkout(repo, "main")
     (repo / "conflict.txt").write_text("main line\n", encoding="utf-8")
-    _commit_all(repo, "Main edit", date="1700000200 +0000")
+    commit_all(repo, "Main edit", date="1700000200 +0000")
     capsys.readouterr()
 
     assert main(["merge", "feature"]) == 1
@@ -408,7 +385,7 @@ def test_merge_abort_restores_the_pre_merge_state(conflicted: tuple[Path, str]):
 def test_merge_abort_without_active_merge(repo: Path, capsys):
     """Running merge --abort when no merge is in progress returns 128."""
     (repo / "f.txt").write_text("f\n", encoding="utf-8")
-    _commit_all(repo, "c1")
+    commit_all(repo, "c1")
 
     code = main(["merge", "--abort"])
     assert code == 128
@@ -419,14 +396,14 @@ def test_merge_abort_without_active_merge(repo: Path, capsys):
 def test_merge_unrelated_histories(repo: Path, capsys):
     """Merging disconnected histories is refused like git: fatal, exit 128."""
     (repo / "f1.txt").write_text("root 1\n", encoding="utf-8")
-    _commit_all(repo, "Root 1 on main")
+    commit_all(repo, "Root 1 on main")
 
     # Create orphan branch with unrelated root commit
     (repo / ".pygit" / "HEAD").write_text("ref: refs/heads/orphan\n", encoding="utf-8")
     (repo / "f2.txt").write_text("root 2\n", encoding="utf-8")
     (repo / "f1.txt").unlink()
     Index().write_to(repo)
-    _commit_all(repo, "Root 2 on orphan")
+    commit_all(repo, "Root 2 on orphan")
 
     checkout(repo, "main")
     code = main(["merge", "orphan"])
@@ -439,13 +416,13 @@ def test_merge_with_an_unreadable_history_fails_and_changes_nothing(repo: Path, 
     give a different merge base, or none, and so a different merge result.
     """
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
-    base_sha = _commit_all(repo, "Base commit")
+    base_sha = commit_all(repo, "Base commit")
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "feat.txt").write_text("feat content\n", encoding="utf-8")
-    _commit_all(repo, "Feat commit", date="1700000100 +0000")
+    commit_all(repo, "Feat commit", date="1700000100 +0000")
     checkout(repo, "main")
     (repo / "main.txt").write_text("main content\n", encoding="utf-8")
-    main_sha = _commit_all(repo, "Main commit", date="1700000200 +0000")
+    main_sha = commit_all(repo, "Main commit", date="1700000200 +0000")
     index_before = (repo / ".pygit" / "index").read_bytes()
     obj = repo / ".pygit" / "objects" / base_sha[:2] / base_sha[2:]
     saved, mode = obj.read_bytes(), obj.stat().st_mode
@@ -472,18 +449,18 @@ def test_merge_multiple_merge_bases_criss_cross(repo: Path, capsys):
     the bases first, which the DD does not include).
     """
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
-    _commit_all(repo, "Base commit")
+    commit_all(repo, "Base commit")
 
     # Branch A from base
     checkout(repo, "branch_a", create_branch_flag=True)
     (repo / "a.txt").write_text("a\n", encoding="utf-8")
-    c_a = _commit_all(repo, "Commit A", date="1700000100 +0000")
+    c_a = commit_all(repo, "Commit A", date="1700000100 +0000")
 
     # Branch B from base
     checkout(repo, "main")
     checkout(repo, "branch_b", create_branch_flag=True)
     (repo / "b.txt").write_text("b\n", encoding="utf-8")
-    _commit_all(repo, "Commit B", date="1700000200 +0000")
+    commit_all(repo, "Commit B", date="1700000200 +0000")
 
     # Merge B into A: creates cross commit A with parents [c_a, c_b]
     checkout(repo, "branch_a")
@@ -526,13 +503,13 @@ def _refused_while_index_locked(repo: Path, args: list[str]) -> None:
 
 def test_merge_refuses_while_index_lock_is_taken(repo: Path):
     (repo / "f.txt").write_text("base\n", encoding="utf-8")
-    _commit_all(repo, "Base commit")
+    commit_all(repo, "Base commit")
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "f.txt").write_text("feature\n", encoding="utf-8")
-    _commit_all(repo, "Feature edit", date="1700000100 +0000")
+    commit_all(repo, "Feature edit", date="1700000100 +0000")
     checkout(repo, "main")
     (repo / "g.txt").write_text("main\n", encoding="utf-8")
-    _commit_all(repo, "Main edit", date="1700000200 +0000")
+    commit_all(repo, "Main edit", date="1700000200 +0000")
     _refused_while_index_locked(repo, ["merge", "feature"])
 
 
@@ -644,13 +621,13 @@ def diverged(repo: Path) -> tuple[str, str]:
     """main adds main.txt, feature adds feat.txt (a clean 3-way merge); branch other is
     at main's commit. Returns (main's SHA, feature's SHA); main is checked out."""
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
-    _commit_all(repo, "Base commit")
+    commit_all(repo, "Base commit")
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "feat.txt").write_text("feat\n", encoding="utf-8")
-    c_feat = _commit_all(repo, "Feat", date="1700000100 +0000")
+    c_feat = commit_all(repo, "Feat", date="1700000100 +0000")
     checkout(repo, "main")
     (repo / "main.txt").write_text("main\n", encoding="utf-8")
-    c_main = _commit_all(repo, "Main", date="1700000200 +0000")
+    c_main = commit_all(repo, "Main", date="1700000200 +0000")
     assert main(["branch", "other"]) == 0
     return c_main, c_feat
 
@@ -777,7 +754,7 @@ def unborn_fresh(repo: Path) -> str:
     """main has a commit with a.txt; HEAD names fresh, a branch with no commit yet, and
     the index and worktree are empty. Returns main's SHA."""
     (repo / "a.txt").write_text("a\n", encoding="utf-8")
-    c_main = _commit_all(repo, "Main")
+    c_main = commit_all(repo, "Main")
     (repo / ".pygit" / "HEAD").write_text("ref: refs/heads/fresh\n")
     (repo / ".pygit" / "index").unlink()
     (repo / "a.txt").unlink()

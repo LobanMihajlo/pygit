@@ -16,6 +16,8 @@ from pygit.cli import main
 
 from pygit.core.index import MODE_REGULAR, Index, IndexEntry, Version
 from pygit.storage.objects import hash_object, write_object
+from functools import partial
+from helpers import git
 
 
 def test_native_git_ls_files_stage_reads_pygit_index(repo: Path):
@@ -229,8 +231,7 @@ def test_pygit_reads_index_written_by_native_git_during_a_conflict(tmp_path: Pat
 # and refuses required ones it does not implement (git's split index, 'link').
 # ---------------------------------------------------------------------------
 
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, check=True)
+_git = partial(git, text=False)
 
 
 def test_pygit_reads_and_rewrites_an_index_with_git_tree_cache(compat_repo: Path, git_listing):

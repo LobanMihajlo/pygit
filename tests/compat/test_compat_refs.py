@@ -20,13 +20,11 @@ import pytest
 
 from pygit.cli import main
 from pygit.core.refs import is_revision_syntax, is_valid_refname
+from functools import partial
+from helpers import git
 
 
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", f"--git-dir={repo / '.pygit'}", f"--work-tree={repo}", *args],
-        cwd=repo, capture_output=True, text=True,
-    )
+_git = partial(git, on_pygit=True, check=False)
 
 
 MISSING_SHA = "1234567890123456789012345678901234567890"
@@ -48,7 +46,7 @@ def _history(repo: Path) -> list[str]:
     return shas
 
 
-def _write(rel: str, content: Callable[[list[str]], str]):
+def _git_dir_file(rel: str, content: Callable[[list[str]], str]):
     def prepare(repo: Path, shas: list[str]) -> None:
         path = repo / ".pygit" / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -74,7 +72,7 @@ NAMES = [
     pytest.param(_nothing, "main", id="branch_name"),
     pytest.param(_nothing, "refs/heads/main", id="full_ref_name"),
     pytest.param(_nothing, "heads/main", id="name_under_refs"),
-    pytest.param(_write("ORIG_HEAD", lambda s: f"{s[0]}\n"), "ORIG_HEAD", id="file_in_git_dir_holding_a_sha"),
+    pytest.param(_git_dir_file("ORIG_HEAD", lambda s: f"{s[0]}\n"), "ORIG_HEAD", id="file_in_git_dir_holding_a_sha"),
     pytest.param(_tag, "v1", id="tag_made_by_git"),
     pytest.param(_nothing, "{0}", id="full_sha"),
     pytest.param(_nothing, "{2}", id="sha_of_a_blob"),
@@ -86,10 +84,10 @@ NAMES = [
     pytest.param(_nothing, "refs/heads/../heads/main", id="dotdot_never_matches"),
     # refs/heads/../../ORIG_HEAD is the file .pygit/ORIG_HEAD: a name that is no ref name
     # must never be joined to a ref directory, even when the file it reaches holds a SHA
-    pytest.param(_write("ORIG_HEAD", lambda s: f"{s[0]}\n"), "../../ORIG_HEAD", id="dotdot_reaching_a_sha_file"),
-    pytest.param(_write("refs/heads/broken", lambda s: "garbage\n"), "broken", id="broken_ref_is_ignored",
+    pytest.param(_git_dir_file("ORIG_HEAD", lambda s: f"{s[0]}\n"), "../../ORIG_HEAD", id="dotdot_reaching_a_sha_file"),
+    pytest.param(_git_dir_file("refs/heads/broken", lambda s: "garbage\n"), "broken", id="broken_ref_is_ignored",
                  marks=pytest.mark.leaves_a_broken_repository),
-    pytest.param(_write("refs/heads/sub/x", lambda s: f"{s[0]}\n"), "sub", id="ref_directory_is_not_a_ref"),
+    pytest.param(_git_dir_file("refs/heads/sub/x", lambda s: f"{s[0]}\n"), "sub", id="ref_directory_is_not_a_ref"),
     pytest.param(_nothing, "nosuch", id="unknown_name"),
 ]
 

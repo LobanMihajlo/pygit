@@ -18,6 +18,7 @@ from pygit.cli import main
 from pygit.core.refs import get_head, resolve_ref
 from pygit.storage.objects import read_object
 from pygit.core.commit import cleanup_message, parse_commit
+from helpers import head_commit
 
 
 def test_commit_sha_parity_with_git_commit_tree(repo: Path):
@@ -44,8 +45,7 @@ def test_commit_sha_parity_with_git_commit_tree(repo: Path):
     ])
     assert res1 == 0
 
-    pygit_commit1_sha = get_head(repo).commit
-    assert pygit_commit1_sha is not None
+    pygit_commit1_sha = head_commit(repo)
 
     # Retrieve tree SHA from PyGit commit
     _, commit1_payload = read_object(repo, pygit_commit1_sha)
@@ -87,7 +87,7 @@ def test_commit_sha_parity_with_git_commit_tree(repo: Path):
     ])
     assert res2 == 0
 
-    pygit_commit2_sha = get_head(repo).commit
+    pygit_commit2_sha = head_commit(repo)
     _, commit2_payload = read_object(repo, pygit_commit2_sha)
     commit2_parsed = parse_commit(commit2_payload)
     tree2_sha = commit2_parsed.tree_sha
@@ -127,7 +127,7 @@ def test_native_git_log_reads_pygit_commits(repo: Path):
     main(["add", "app.txt"])
     main(["commit", "-m", "commit two", "--author", "Dev <dev@ex.com>", "--date", "1700000100 +0000"])
 
-    head_sha = get_head(repo).commit
+    head_sha = head_commit(repo)
 
     # Native Git log formatted as: "%H %s"
     git_log_res = subprocess.run(

@@ -21,6 +21,7 @@ from pygit.core.commit import (
 from pygit.core.index import Index, IndexEntry
 from pygit.core.refs import get_head
 from pygit.storage.objects import read_object, write_object
+from helpers import empty_tree_commit, head_commit
 
 
 def test_commit_object_roundtrip():
@@ -155,7 +156,7 @@ def test_commit_command_child_commit(repo: Path):
     (repo / "file1.txt").write_bytes(b"first\n")
     main(["add", "file1.txt"])
     main(["commit", "-m", "first", "--author", "Dev <dev@ex.com>"])
-    first_sha = get_head(repo).commit
+    first_sha = head_commit(repo)
 
     # Commit 2
     (repo / "file2.txt").write_bytes(b"second\n")
@@ -163,7 +164,7 @@ def test_commit_command_child_commit(repo: Path):
     res = main(["commit", "-m", "second", "--author", "Dev <dev@ex.com>"])
     assert res == 0
 
-    second_sha = get_head(repo).commit
+    second_sha = head_commit(repo)
     assert first_sha != second_sha
 
     _, payload = read_object(repo, second_sha)
@@ -225,7 +226,7 @@ def test_commit_command_reads_local_config(repo: Path, capsys: pytest.CaptureFix
     res = main(["commit", "-m", "using config"])
     assert res == 0
 
-    commit_sha = get_head(repo).commit
+    commit_sha = head_commit(repo)
     _, payload = read_object(repo, commit_sha)
     commit = parse_commit(payload)
     assert commit.author_name == "Config User"
@@ -308,7 +309,7 @@ def test_commit_unmerged_conflicts_rejected(repo: Path, capsys: pytest.CaptureFi
     assert "fatal: Exiting because of an unresolved conflict." in captured.err
 
 
-def test_commit_merge_head_creates_two_parent_commit(repo: Path, make_commit):
+def test_commit_merge_head_creates_two_parent_commit(repo: Path):
     """
     DD Section 5.2, 5.3:
     When .pygit/MERGE_HEAD exists, committing (without -m) creates a 2-parent commit
@@ -318,10 +319,9 @@ def test_commit_merge_head_creates_two_parent_commit(repo: Path, make_commit):
     (repo / "f.txt").write_bytes(b"v1\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "c1", "--author", "A <a@ex.com>"])
-    c1_sha = get_head(repo).commit
-    assert c1_sha is not None
+    c1_sha = head_commit(repo)
 
-    c2_sha = make_commit(repo, "c2", parents=[c1_sha])
+    c2_sha = empty_tree_commit(repo, "c2", parents=[c1_sha])
 
     # Simulate pending merge state
     (repo / ".pygit" / "MERGE_HEAD").write_text(f"{c2_sha}\n", encoding="utf-8")
@@ -335,8 +335,7 @@ def test_commit_merge_head_creates_two_parent_commit(repo: Path, make_commit):
     ret = main(["commit", "--author", "A <a@ex.com>"])
     assert ret == 0
 
-    merge_sha = get_head(repo).commit
-    assert merge_sha is not None
+    merge_sha = head_commit(repo)
     _, payload = read_object(repo, merge_sha)
     commit = parse_commit(payload)
 
@@ -346,7 +345,7 @@ def test_commit_merge_head_creates_two_parent_commit(repo: Path, make_commit):
     assert not (repo / ".pygit" / "MERGE_MSG").exists()
 
 
-def test_commit_merge_head_bypasses_clean_tree_check(repo: Path, make_commit):
+def test_commit_merge_head_bypasses_clean_tree_check(repo: Path):
     """
     In native Git, committing during a merge is permitted even if the resulting tree
     matches HEAD (e.g. conflict resolved by choosing HEAD's version).
@@ -354,10 +353,9 @@ def test_commit_merge_head_bypasses_clean_tree_check(repo: Path, make_commit):
     (repo / "f.txt").write_bytes(b"v1\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "c1", "--author", "A <a@ex.com>"])
-    c1_sha = get_head(repo).commit
-    assert c1_sha is not None
+    c1_sha = head_commit(repo)
 
-    c2_sha = make_commit(repo, "c2", parents=[c1_sha])
+    c2_sha = empty_tree_commit(repo, "c2", parents=[c1_sha])
 
     (repo / ".pygit" / "MERGE_HEAD").write_text(f"{c2_sha}\n", encoding="utf-8")
     (repo / ".pygit" / "MERGE_MSG").write_text("Merge branch 'other'\n", encoding="utf-8")
@@ -366,23 +364,23 @@ def test_commit_merge_head_bypasses_clean_tree_check(repo: Path, make_commit):
     ret = main(["commit", "--author", "A <a@ex.com>"])
     assert ret == 0
 
-    merge_sha = get_head(repo).commit
+    merge_sha = head_commit(repo)
     assert merge_sha != c1_sha
     _, payload = read_object(repo, merge_sha)
     commit = parse_commit(payload)
     assert commit.parent_shas == [c1_sha, c2_sha]
 
 
-def test_commit_merge_head_with_custom_message(repo: Path, make_commit):
+def test_commit_merge_head_with_custom_message(repo: Path):
     """
     Verify that providing -m overrides MERGE_MSG when committing a merge.
     """
     (repo / "f.txt").write_bytes(b"v1\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "c1", "--author", "A <a@ex.com>"])
-    c1_sha = get_head(repo).commit
+    c1_sha = head_commit(repo)
 
-    c2_sha = make_commit(repo, "c2", parents=[c1_sha])
+    c2_sha = empty_tree_commit(repo, "c2", parents=[c1_sha])
 
     (repo / ".pygit" / "MERGE_HEAD").write_text(f"{c2_sha}\n", encoding="utf-8")
     (repo / ".pygit" / "MERGE_MSG").write_text("Default merge message\n", encoding="utf-8")
@@ -393,7 +391,7 @@ def test_commit_merge_head_with_custom_message(repo: Path, make_commit):
     ret = main(["commit", "-m", "Custom merge message", "--author", "A <a@ex.com>"])
     assert ret == 0
 
-    merge_sha = get_head(repo).commit
+    merge_sha = head_commit(repo)
     _, payload = read_object(repo, merge_sha)
     commit = parse_commit(payload)
     assert commit.message == "Custom merge message\n"
@@ -550,7 +548,7 @@ def test_commit_during_a_merge_is_refused(repo: Path, monkeypatch: pytest.Monkey
     MERGE_HEAD and record a "merge" commit that drops feat's changes.
     """
     _conflicting_branches(repo)
-    main_sha = get_head(repo).commit
+    main_sha = head_commit(repo)
     import pygit.core.merge as merge_module
 
     real_write_merge_state = merge_module.write_merge_state
@@ -584,7 +582,7 @@ def test_commit_during_merge_abort_is_refused(repo: Path, monkeypatch: pytest.Mo
     and git would then call feat merged.
     """
     _conflicting_branches(repo)
-    main_sha = get_head(repo).commit
+    main_sha = head_commit(repo)
     assert main(["merge", "feat"]) == 1
     import pygit.core.merge as merge_module
 
@@ -610,7 +608,7 @@ def test_commit_during_a_checkout_that_abandons_a_merge_is_refused(repo: Path, m
     main.
     """
     _conflicting_branches(repo)
-    main_sha = get_head(repo).commit
+    main_sha = head_commit(repo)
     assert main(["merge", "feat"]) == 1
     import pygit.core.checkout as checkout_module
 
@@ -644,7 +642,7 @@ def test_commit_during_a_clean_merge_commit_is_refused(repo: Path, monkeypatch: 
     assert main(["checkout", "main"]) == 0
     (repo / "g.txt").write_text("main\n")
     assert main(["add", "g.txt"]) == 0 and main(["commit", "-m", "main", *_AUTHOR]) == 0
-    main_sha = get_head(repo).commit
+    main_sha = head_commit(repo)
     feat_sha = (repo / ".pygit" / "refs" / "heads" / "feat").read_text().strip()
     from pygit.core.refs import HeadLock
 
@@ -660,7 +658,7 @@ def test_commit_during_a_clean_merge_commit_is_refused(repo: Path, monkeypatch: 
 
     assert main(["merge", "feat"]) == 0
     assert commit_codes == [_refused_for_head_lock(repo)]
-    merge_sha = get_head(repo).commit
+    merge_sha = head_commit(repo)
     assert parse_commit(read_object(repo, merge_sha)[1]).parent_shas == [main_sha, feat_sha]
     git_merged_tree = subprocess.run(
         ["git", f"--git-dir={repo / '.pygit'}", "merge-tree", "--write-tree", main_sha, feat_sha],
@@ -691,7 +689,7 @@ def test_committer_without_a_config_identity_is_the_author(
 
     assert main(["commit", "-m", "m", "--author", "Flag <flag@x>", "--date", "1700000000 +0100"]) == 0
 
-    _, payload = read_object(repo, get_head(repo).commit)
+    _, payload = read_object(repo, head_commit(repo))
     assert payload.split(b"\n")[1:3] == [
         b"author Flag <flag@x> 1700000000 +0100",
         b"committer Flag <flag@x> 1700000000 +0100",

@@ -18,6 +18,7 @@ from pygit.core.refs import (
     resolve_commit,
     resolve_ref,
 )
+from helpers import empty_tree_commit, head_commit
 
 
 def _move_head(repo: Path, sha: str, expected_old_sha):
@@ -33,9 +34,9 @@ def test_get_head_unborn_branch(repo: Path):
     assert commit_sha is None
 
 
-def test_get_head_existing_branch(repo: Path, make_commit):
+def test_get_head_existing_branch(repo: Path):
     target_ref = repo / ".pygit" / "refs" / "heads" / "main"
-    commit_sha = make_commit(repo, "existing branch")
+    commit_sha = empty_tree_commit(repo, "existing branch")
     target_ref.write_text(f"{commit_sha}\n")
 
     head = get_head(repo)
@@ -45,9 +46,9 @@ def test_get_head_existing_branch(repo: Path, make_commit):
     assert actual_commit_sha == commit_sha
 
 
-def test_get_head_detached(repo: Path, make_commit):
+def test_get_head_detached(repo: Path):
     head_file = repo / ".pygit" / "HEAD"
-    commit_sha = make_commit(repo, "detached head")
+    commit_sha = empty_tree_commit(repo, "detached head")
     head_file.write_text(f"{commit_sha}\n")
 
     head = get_head(repo)
@@ -55,8 +56,8 @@ def test_get_head_detached(repo: Path, make_commit):
     assert (type(head), head.branch, head.commit) == (Detached, None, commit_sha)
 
 
-def test_move_head_initial_commit(repo: Path, make_commit):
-    commit_sha = make_commit(repo, "initial commit")
+def test_move_head_initial_commit(repo: Path):
+    commit_sha = empty_tree_commit(repo, "initial commit")
     _move_head(repo, commit_sha, expected_old_sha=None)
 
     ref_file = repo / ".pygit" / "refs" / "heads" / "main"
@@ -64,9 +65,9 @@ def test_move_head_initial_commit(repo: Path, make_commit):
     assert ref_file.read_text().strip() == commit_sha
 
 
-def test_move_head_advance_branch(repo: Path, make_commit):
-    sha1 = make_commit(repo, "commit 1")
-    sha2 = make_commit(repo, "commit 2", parents=[sha1])
+def test_move_head_advance_branch(repo: Path):
+    sha1 = empty_tree_commit(repo, "commit 1")
+    sha2 = empty_tree_commit(repo, "commit 2", parents=[sha1])
 
     _move_head(repo, sha1, expected_old_sha=None)
     _move_head(repo, sha2, expected_old_sha=sha1)
@@ -75,10 +76,10 @@ def test_move_head_advance_branch(repo: Path, make_commit):
     assert ref_file.read_text().strip() == sha2
 
 
-def test_move_head_concurrency_conflict(repo: Path, make_commit):
-    sha1 = make_commit(repo, "commit 1")
-    sha2 = make_commit(repo, "commit 2", parents=[sha1])
-    wrong_old = make_commit(repo, "wrong old")
+def test_move_head_concurrency_conflict(repo: Path):
+    sha1 = empty_tree_commit(repo, "commit 1")
+    sha2 = empty_tree_commit(repo, "commit 2", parents=[sha1])
+    wrong_old = empty_tree_commit(repo, "wrong old")
 
     _move_head(repo, sha1, expected_old_sha=None)
 
@@ -86,12 +87,12 @@ def test_move_head_concurrency_conflict(repo: Path, make_commit):
         _move_head(repo, sha2, expected_old_sha=wrong_old)
 
 
-def test_move_head_unborn_branch_concurrency(repo: Path, make_commit):
+def test_move_head_unborn_branch_concurrency(repo: Path):
     """
     On an unborn branch, if a commit ref already exists, HeadLock.move must raise ConcurrencyError.
     """
-    sha1 = make_commit(repo, "commit 1")
-    sha2 = make_commit(repo, "commit 2")
+    sha1 = empty_tree_commit(repo, "commit 1")
+    sha2 = empty_tree_commit(repo, "commit 2")
 
     # Pre-create the ref file to simulate another process creating the initial commit
     ref_file = repo / ".pygit" / "refs" / "heads" / "main"
@@ -103,7 +104,7 @@ def test_move_head_unborn_branch_concurrency(repo: Path, make_commit):
 
 
 def test_commit_fails_if_ref_moves_between_check_and_lock(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, make_commit
+    repo: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """
     If the branch moves after our commit read HEAD, before it takes the branch's lock,
@@ -126,7 +127,7 @@ def test_commit_fails_if_ref_moves_between_check_and_lock(
             if self.target.name != "main":  # HEAD.lock, taken first: not the branch's lock yet
                 return super().__enter__()
             monkeypatch.setattr(refs_module, "LockFile", LockFile)  # interleave only once
-            other = make_commit(repo, "B", parents=[get_head(repo).commit])
+            other = empty_tree_commit(repo, "B", parents=[head_commit(repo)])
             (repo / ".pygit" / "refs" / "heads" / "main").write_text(f"{other}\n")
             other_commit.append(other)
             return super().__enter__()
@@ -136,14 +137,14 @@ def test_commit_fails_if_ref_moves_between_check_and_lock(
     ret = main(["commit", "-m", "A", "--author", "A <a@example.com>", "--date", "1700000200 +0000"])
 
     assert ret == 128  # git dies: "cannot lock ref 'HEAD': is at <other> but expected <old>"
-    assert get_head(repo).commit == other_commit[0]
+    assert head_commit(repo) == other_commit[0]
 
 
-def test_commit_detached_head_fails_when_head_locked(repo: Path, make_commit):
+def test_commit_detached_head_fails_when_head_locked(repo: Path):
     """
     When HEAD is detached and HEAD.lock exists, commit must fail and not bypass the lock.
     """
-    sha1 = make_commit(repo, "base commit")
+    sha1 = empty_tree_commit(repo, "base commit")
     (repo / ".pygit" / "HEAD").write_text(f"{sha1}\n")
 
     (repo / "f.txt").write_text("detached edit\n")
@@ -158,9 +159,9 @@ def test_commit_detached_head_fails_when_head_locked(repo: Path, make_commit):
     assert (repo / ".pygit" / "HEAD").read_text().strip() == sha1
 
 
-def test_move_head_detached(repo: Path, make_commit):
-    sha1 = make_commit(repo, "commit 1")
-    sha2 = make_commit(repo, "commit 2", parents=[sha1])
+def test_move_head_detached(repo: Path):
+    sha1 = empty_tree_commit(repo, "commit 1")
+    sha2 = empty_tree_commit(repo, "commit 2", parents=[sha1])
 
     # Set detached HEAD
     (repo / ".pygit" / "HEAD").write_text(f"{sha1}\n")
@@ -169,8 +170,8 @@ def test_move_head_detached(repo: Path, make_commit):
     assert (repo / ".pygit" / "HEAD").read_text().strip() == sha2
 
 
-def test_resolve_ref(repo: Path, make_commit):
-    commit_sha = make_commit(repo, "resolve commit")
+def test_resolve_ref(repo: Path):
+    commit_sha = empty_tree_commit(repo, "resolve commit")
     (repo / ".pygit" / "refs" / "heads" / "main").write_text(f"{commit_sha}\n")
 
     assert resolve_ref(repo, "HEAD") == commit_sha
@@ -184,11 +185,11 @@ def test_resolve_ref(repo: Path, make_commit):
     pytest.param(None, id="none_means_no_value"),
     pytest.param("0" * 40, id="another_sha"),
 ])
-def test_move_head_detached_checks_the_expected_value(repo: Path, make_commit, expected):
+def test_move_head_detached_checks_the_expected_value(repo: Path, expected):
     """None means "expect no value" on a detached HEAD too, not "don't check": a detached
     HEAD always has a value, so a caller passing None is working from a stale view."""
-    sha1 = make_commit(repo, "commit 1")
-    sha2 = make_commit(repo, "commit 2", parents=[sha1])
+    sha1 = empty_tree_commit(repo, "commit 1")
+    sha2 = empty_tree_commit(repo, "commit 2", parents=[sha1])
     (repo / ".pygit" / "HEAD").write_text(f"{sha1}\n")
 
     with pytest.raises(ConcurrencyError):
@@ -197,9 +198,9 @@ def test_move_head_detached_checks_the_expected_value(repo: Path, make_commit, e
     assert (repo / ".pygit" / "HEAD").read_text() == f"{sha1}\n"
 
 
-def test_move_head_never_overwrites_a_broken_ref(repo: Path, make_commit):
+def test_move_head_never_overwrites_a_broken_ref(repo: Path):
     """A branch holding no SHA is broken, not unborn: moving it would start a new history over it."""
-    sha = make_commit(repo, "commit")
+    sha = empty_tree_commit(repo, "commit")
     ref = repo / ".pygit" / "refs" / "heads" / "main"
     ref.write_text("garbage\n")
 
@@ -216,15 +217,15 @@ LOOKUP_ORDER = [".pygit/x", "refs/x", "refs/tags/x", "refs/heads/x", "refs/remot
 @pytest.mark.parametrize("first", [
     pytest.param(i, id=f"{LOOKUP_ORDER[i]}_before_{LOOKUP_ORDER[i + 1]}") for i in range(4)
 ] + [pytest.param(5, id="refs/remotes/x/HEAD_alone")])
-def test_resolve_ref_looks_a_name_up_in_git_order(repo: Path, make_commit, first: int):
+def test_resolve_ref_looks_a_name_up_in_git_order(repo: Path, first: int):
     """
     gitrevisions(7): <name> is the first of $GIT_DIR/<name>, refs/<name>, refs/tags/<name>,
     refs/heads/<name>, refs/remotes/<name>, refs/remotes/<name>/HEAD that exists. Checked
     pairwise: of two neighbours in that list, the earlier one wins. (refs/remotes/x and
     refs/remotes/x/HEAD cannot both exist: one is a file, the other needs a directory.)
     """
-    winner = make_commit(repo, "winner")
-    loser = make_commit(repo, "loser", parents=[winner])
+    winner = empty_tree_commit(repo, "winner")
+    loser = empty_tree_commit(repo, "loser", parents=[winner])
     places = [(LOOKUP_ORDER[first], winner)] + ([(LOOKUP_ORDER[first + 1], loser)] if first < 4 else [])
     for place, sha in places:
         path = repo / ".pygit" / place.removeprefix(".pygit/")
@@ -239,9 +240,9 @@ def test_resolve_ref_looks_a_name_up_in_git_order(repo: Path, make_commit, first
     pytest.param("refs/../../outside", id="dotdot_inside_a_ref_name"),
     pytest.param("ABSOLUTE", id="absolute_path"),
 ])
-def test_resolve_ref_never_reads_outside_the_git_dir(repo: Path, make_commit, name: str):
+def test_resolve_ref_never_reads_outside_the_git_dir(repo: Path, name: str):
     """A file outside .pygit holding a SHA is still not a ref (git: ref name rules)."""
-    sha = make_commit(repo, "commit")
+    sha = empty_tree_commit(repo, "commit")
     outside = repo / ".pygit" / ".." / "outside"
     outside.write_text(f"{sha}\n")
     name = str(outside.resolve()) if name == "ABSOLUTE" else name

@@ -13,6 +13,7 @@ import pygit.core.add as add_module
 from pygit.core.index import Index
 from pygit.core.refs import get_head
 from pygit.storage.objects import read_object
+from helpers import commit_file, fork
 
 
 def test_add_single_file(repo: Path):
@@ -160,7 +161,7 @@ def test_add_keeps_entry_staged_concurrently(repo: Path, monkeypatch: pytest.Mon
 
 
 def test_checkout_started_during_add_fails_and_add_is_kept(
-    two_branches: Path, git_listing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    repo: Path, git_listing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ):
     """
     'checkout feat' runs while 'add new.txt' holds index.lock (between add's read and write).
@@ -168,7 +169,8 @@ def test_checkout_started_during_add_fails_and_add_is_kept(
     Without the lock around the whole read-modify-write, both succeed and the index mixes
     feat's checkout with add's stale copy of main's index.
     """
-    repo = two_branches
+    fork(repo, {"file1.txt": "initial version\n"}, {"file1.txt": "feat version\n", "feat.txt": "only on feat\n"})
+    (repo / "new.txt").write_text("new\n")  # untracked
     # main's tree plus new.txt; ls-files lists paths in sorted order
     expected = sorted(
         git_listing.tree(repo, "main") + [git_listing.worktree_file(repo, "new.txt")],
@@ -193,9 +195,9 @@ def test_checkout_started_during_add_fails_and_add_is_kept(
     assert git_listing.staged(repo) == expected
 
 
-def test_add_dot_stages_deletion_inside_directory(repo_with_commit: tuple[Path, str]):
+def test_add_dot_stages_deletion_inside_directory(repo: Path):
     """Staging with '.' must stage deletions of tracked files under subdirectories."""
-    repo, _ = repo_with_commit
+    commit_file(repo, "file1.txt", "initial version\n", "Initial commit")
     (repo / "src").mkdir()
     (repo / "src" / "a.py").write_text("a\n")
     (repo / "src" / "b.py").write_text("b\n")
@@ -207,9 +209,9 @@ def test_add_dot_stages_deletion_inside_directory(repo_with_commit: tuple[Path, 
     assert sorted(Index.read_from(repo).entries) == ["file1.txt", "src/a.py"]
 
 
-def test_add_file_replaced_by_directory(repo_with_commit: tuple[Path, str]):
+def test_add_file_replaced_by_directory(repo: Path):
     """Tracked file replaced by directory must remove the file entry from index."""
-    repo, _ = repo_with_commit
+    commit_file(repo, "file1.txt", "initial version\n", "Initial commit")
     (repo / "lib").write_text("old\n")
     main(["add", "lib"])
     (repo / "lib").unlink()
@@ -233,14 +235,14 @@ def test_add_symlink_to_directory(repo: Path):
 
 
 def test_edit_while_add_reads_the_file_stays_visible(
-    repo_with_commit: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+    repo: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """
     The file is edited while 'add' reads it: add stages the content it read, and the edit
     must still show up as an unstaged change. Native git, reading pygit's index, is the
     oracle: it trusts the stored stat too, so it only sees the edit if that stat is honest.
     """
-    repo, _ = repo_with_commit
+    commit_file(repo, "file1.txt", "initial version\n", "Initial commit")
     f = repo / "file1.txt"
     f.write_text("staged version\n", encoding="utf-8")
     real_read = add_module.read_worktree_blob

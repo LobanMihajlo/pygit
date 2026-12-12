@@ -25,22 +25,7 @@ from pygit.algo.diff import (
 from pygit.cli import main
 from generators import draws, share
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand, CommitOptions
-
-
-def _commit(repo: Path, message: str) -> str:
-    """Helper to commit staged files."""
-    CommitCommand.run(
-        CommitOptions(
-            message=message,
-            author="Compat Tester <tester@compat.com>",
-            date=None,
-        )
-    )
-    from pygit.core.refs import get_head
-    commit_sha = get_head(repo).commit
-    assert commit_sha is not None
-    return commit_sha
+from helpers import commit_staged
 
 
 def _run_git_numstat(path_a: Path, path_b: Path) -> tuple[int, int]:
@@ -123,7 +108,7 @@ def test_compat_unstaged_diff_numstat(compat_repo: Path, capsys: pytest.CaptureF
     f1.write_text("line 1\nline 2\nline 3\n")
     f2.write_text("alpha\nbeta\ngamma\n")
     AddCommand.run(argparse.Namespace(paths=["file1.txt", "file2.txt"]))
-    _commit(repo, "commit 1")
+    commit_staged(repo, "commit 1")
 
     # Modify f1, modify f2
     f1.write_text("line 1\nline 2 modified\nline 3\nline 4\n")
@@ -145,7 +130,7 @@ def test_compat_staged_diff_numstat(compat_repo: Path, capsys: pytest.CaptureFix
     f1 = repo / "init.py"
     f1.write_text("# Initial\n")
     AddCommand.run(argparse.Namespace(paths=["init.py"]))
-    _commit(repo, "commit 1")
+    commit_staged(repo, "commit 1")
 
     # Stage modifications
     f1.write_text("# Initial\n# Added staged comment\ndef main(): pass\n")
@@ -169,11 +154,11 @@ def test_compat_revision_diff_numstat(compat_repo: Path, capsys: pytest.CaptureF
     f = repo / "source.txt"
     f.write_text("v1 line 1\nv1 line 2\n")
     AddCommand.run(argparse.Namespace(paths=["source.txt"]))
-    c1 = _commit(repo, "c1")
+    c1 = commit_staged(repo, "c1")
 
     f.write_text("v1 line 1\nv2 line 2 modified\nv2 line 3 added\n")
     AddCommand.run(argparse.Namespace(paths=["source.txt"]))
-    c2 = _commit(repo, "c2")
+    c2 = commit_staged(repo, "c2")
 
     capsys.readouterr()
 
@@ -401,7 +386,7 @@ def test_unified_diff_lone_cr_is_not_a_line_break(compat_repo: Path, capsysbinar
     f = compat_repo / "f.txt"
     f.write_bytes(b"one\rtwo\nthree\n")
     AddCommand.run(argparse.Namespace(paths=["f.txt"]))
-    _commit(compat_repo, "c1")
+    commit_staged(compat_repo, "c1")
     f.write_bytes(b"one\rtwo\nTHREE\n")
     pygit_out, git_out = _pygit_and_git_diff(compat_repo, capsysbinary, cached=False)
     assert pygit_out == git_out
@@ -434,7 +419,7 @@ def test_diff_tells_text_from_binary_like_git(compat_repo: Path, capsysbinary, o
                                                args: list[str]):
     (compat_repo / "f").write_bytes(old)
     assert main(["add", "f"]) == 0
-    _commit(compat_repo, "old")
+    commit_staged(compat_repo, "old")
     (compat_repo / "f").write_bytes(new)
 
     capsysbinary.readouterr()
@@ -451,7 +436,7 @@ def test_unified_diff_reports_mode_change(compat_repo: Path, capsysbinary):
     f.write_text("echo hi\n")
     f.chmod(0o644)
     AddCommand.run(argparse.Namespace(paths=["run.sh"]))
-    _commit(compat_repo, "c1")
+    commit_staged(compat_repo, "c1")
     f.chmod(0o755)
     pygit_out, git_out = _pygit_and_git_diff(compat_repo, capsysbinary, cached=False)
     assert pygit_out == git_out
@@ -461,7 +446,7 @@ def test_unified_diff_new_and_deleted_file_headers(compat_repo: Path, capsysbina
     """Header lines for added, deleted and added-binary files must match git byte for byte."""
     (compat_repo / "base.txt").write_text("base\n")
     AddCommand.run(argparse.Namespace(paths=["base.txt"]))
-    _commit(compat_repo, "c1")
+    commit_staged(compat_repo, "c1")
     (compat_repo / "added.txt").write_text("hello\n")
     (compat_repo / "added.bin").write_bytes(b"\x00\x01bin")
     (compat_repo / "base.txt").unlink()
@@ -475,7 +460,7 @@ def test_diff_single_revision_full_output_matches_git(compat_repo: Path, capsysb
     f = compat_repo / "f.txt"
     f.write_text("one\n")
     assert main(["add", "f.txt"]) == 0
-    _commit(compat_repo, "c1")
+    commit_staged(compat_repo, "c1")
     f.write_text("two\n")
     assert main(["add", "f.txt"]) == 0
     f.write_text("three\n")
@@ -498,7 +483,7 @@ def test_compat_unified_diff_pure_insertion_and_deletion_hunk_headers(compat_rep
     assert pygit_out == git_out
     assert b"@@ -0,0 +1,2 @@\n" in pygit_out
 
-    _commit(compat_repo, "commit new file")
+    commit_staged(compat_repo, "commit new file")
 
     # 2. Pure deletion
     f_new.unlink()
@@ -522,7 +507,7 @@ def _base(repo: Path) -> None:
     (repo / "bin").write_bytes(b"\x00\x01\x02")
     os.symlink("a.txt", repo / "link")
     assert main(["add", "."]) == 0
-    _commit(repo, "base")
+    commit_staged(repo, "base")
     (repo / "a.txt").write_text("A\n")
 
 
@@ -554,7 +539,7 @@ def _dir_becomes_symlink_to_the_same_files(repo: Path):
     (repo / "d").mkdir()
     (repo / "d" / "x").write_text("x\n")
     assert main(["add", "d"]) == 0
-    _commit(repo, "d")
+    commit_staged(repo, "d")
     outside = repo.parent / "outside"
     outside.mkdir()
     (outside / "x").write_text("x\n")
@@ -600,11 +585,11 @@ def _conflict(repo: Path):
     assert main(["checkout", "-b", "side"]) == 0
     (repo / "b.txt").write_text("side\n")
     assert main(["add", "b.txt"]) == 0
-    _commit(repo, "side")
+    commit_staged(repo, "side")
     assert main(["checkout", "main"]) == 0
     (repo / "b.txt").write_text("main\n")
     assert main(["add", "b.txt"]) == 0
-    _commit(repo, "main")
+    commit_staged(repo, "main")
     assert main(["merge", "side"]) == 1
 
 
@@ -679,10 +664,10 @@ def _args_repo(repo: Path) -> dict[str, str]:
     (repo / "sub" / "f.txt").write_text("f\n")
     (repo / "deleted.txt").write_text("d\n")
     assert main(["add", "."]) == 0
-    c1 = _commit(repo, "c1")
+    c1 = commit_staged(repo, "c1")
     (repo / "a.txt").write_text("2\n")
     assert main(["add", "a.txt"]) == 0
-    c2 = _commit(repo, "c2")
+    c2 = commit_staged(repo, "c2")
     (repo / "a.txt").write_text("3\n")
     (repo / "sub" / "f.txt").write_text("g\n")
     (repo / "deleted.txt").unlink()

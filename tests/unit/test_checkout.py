@@ -13,37 +13,19 @@ from pygit.core.branch import create_branch
 import pygit.core.checkout as checkout_module
 from pygit.core.checkout import CheckoutConflictError, CheckoutResult, CheckoutStatus, checkout
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.index import Index
 from pygit.core.refs import Detached, OnBranch, RefError, get_head, resolve_ref, write_merge_state
 from pygit.core.worktree import remove_worktree_path
-
-
-def _commit(repo: Path, message: str) -> str:
-    """Helper to stage all files and commit."""
-    # Find all files except .pygit
-    files = []
-    for root, _, filenames in os.walk(repo):
-        if ".pygit" in root:
-            continue
-        for f in filenames:
-            rel = Path(root, f).relative_to(repo).as_posix()
-            files.append(rel)
-    if files:
-        AddCommand.run(argparse.Namespace(paths=files))
-    CommitCommand.run(CommitOptions(message=message, author="Tester <test@example.com>", date=None))
-    commit_sha = get_head(repo).commit
-    assert commit_sha is not None
-    return commit_sha
+from helpers import commit_all, commit_file, commit_staged, fork, head_commit
 
 
 def test_checkout_switch_branch_success(repo: Path):
     """Switching branches updates working tree files, index, and HEAD."""
     (repo / "file_a.txt").write_text("content A", encoding="utf-8")
-    c1 = _commit(repo, "commit 1 on main")
+    c1 = commit_all(repo, "commit 1 on main")
     checkout(repo, "feature", create_branch_flag=True)
     (repo / "file_b.txt").write_text("content B", encoding="utf-8")
-    _commit(repo, "commit 2 on feature")
+    commit_all(repo, "commit 2 on feature")
 
     res = checkout(repo, "main")
 
@@ -57,7 +39,7 @@ def test_checkout_switch_branch_success(repo: Path):
 def test_checkout_new_branch_flag_b(repo: Path):
     """Creating and switching to a new branch via -b."""
     (repo / "f.txt").write_text("initial", encoding="utf-8")
-    c1 = _commit(repo, "initial commit")
+    c1 = commit_all(repo, "initial commit")
 
     res = checkout(repo, "topic", create_branch_flag=True)
     assert res.head.branch == "topic"
@@ -77,10 +59,10 @@ def test_checkout_new_branch_with_start_point(repo: Path, git_listing):
     at HEAD would leave the files of the start commit staged as changes against it.
     """
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    c1 = _commit(repo, "first commit")
+    c1 = commit_all(repo, "first commit")
 
     (repo / "f.txt").write_text("v2", encoding="utf-8")
-    _commit(repo, "second commit")
+    commit_all(repo, "second commit")
 
     res = checkout(repo, "from-c1", start_point=c1, create_branch_flag=True)
     assert res.head.commit == c1
@@ -93,7 +75,7 @@ def test_checkout_new_branch_with_start_point(repo: Path, git_listing):
 def test_checkout_new_branch_already_exists_fails_without_force(repo: Path):
     """Cannot create branch that already exists unless force is True."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    _commit(repo, "c1")
+    commit_all(repo, "c1")
     create_branch(repo, "existing-branch")
 
     with pytest.raises(RefError, match="already exists"):
@@ -105,10 +87,10 @@ def test_checkout_force_new_branch_that_exists_is_refused(repo: Path):
     """--force does not let -b reset an existing branch (git's -B would): the branch keeps
     its own commit, and nothing else changes either."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    c1 = _commit(repo, "c1")
+    c1 = commit_all(repo, "c1")
     checkout(repo, "existing-branch", create_branch_flag=True)
     (repo / "f.txt").write_text("v2", encoding="utf-8")
-    c2 = _commit(repo, "c2")  # only existing-branch has it
+    c2 = commit_all(repo, "c2")  # only existing-branch has it
     checkout(repo, "main")
 
     with pytest.raises(RefError, match="already exists"):
@@ -134,10 +116,10 @@ def test_checkout_result_refuses_a_status_that_contradicts_head(status, head):
 def test_checkout_detached_head(repo: Path):
     """Checking out a commit SHA directly puts repository into detached HEAD state."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    c1 = _commit(repo, "commit 1")
+    c1 = commit_all(repo, "commit 1")
 
     (repo / "f.txt").write_text("v2", encoding="utf-8")
-    _commit(repo, "commit 2")
+    commit_all(repo, "commit 2")
 
     res = checkout(repo, c1)
     assert res.status == CheckoutStatus.DETACHED
@@ -154,7 +136,7 @@ def test_checkout_detached_head(repo: Path):
 def test_checkout_already_on_branch(repo: Path):
     """Checking out the currently active branch is a no-op."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    _commit(repo, "c1")
+    commit_all(repo, "c1")
 
     res = checkout(repo, "main")
     assert res.status == CheckoutStatus.ALREADY_ON
@@ -165,11 +147,11 @@ def test_checkout_already_on_branch(repo: Path):
 def test_checkout_untracked_conflict_aborts(repo: Path):
     """Untracked file that would be overwritten by target checkout causes abort."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    _commit(repo, "c1 on main")
+    commit_all(repo, "c1 on main")
 
     checkout(repo, "feat", create_branch_flag=True)
     (repo / "extra.txt").write_text("feat extra", encoding="utf-8")
-    _commit(repo, "c2 on feat")
+    commit_all(repo, "c2 on feat")
 
     checkout(repo, "main")
 
@@ -191,11 +173,11 @@ def test_checkout_untracked_conflict_aborts(repo: Path):
 def test_checkout_dirty_conflict_aborts(repo: Path):
     """Tracked file with local modifications that differ in target causes abort."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    _commit(repo, "c1 on main")
+    commit_all(repo, "c1 on main")
 
     checkout(repo, "feat", create_branch_flag=True)
     (repo / "f.txt").write_text("v2 on feat", encoding="utf-8")
-    _commit(repo, "c2 on feat")
+    commit_all(repo, "c2 on feat")
 
     checkout(repo, "main")
 
@@ -216,13 +198,13 @@ def test_checkout_deleted_file_conflict_aborts(repo: Path):
     """Tracked file with local changes that is deleted in target branch causes abort."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
     (repo / "to_delete.txt").write_text("orig", encoding="utf-8")
-    _commit(repo, "c1 on main")
+    commit_all(repo, "c1 on main")
 
     checkout(repo, "feat", create_branch_flag=True)
     (repo / "to_delete.txt").unlink()
     # Stage deletion
     AddCommand.run(argparse.Namespace(paths=["to_delete.txt"]))
-    CommitCommand.run(CommitOptions(message="c2 delete", author="Tester <test@example.com>", date=None))
+    commit_staged(repo, "c2 delete")
 
     checkout(repo, "main")
     # Modify to_delete.txt locally
@@ -239,12 +221,12 @@ def test_checkout_deleted_file_conflict_aborts(repo: Path):
 def test_checkout_force_overwrites_conflicts(repo: Path):
     """--force overrides both untracked and dirty conflicts."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    _commit(repo, "c1 on main")
+    commit_all(repo, "c1 on main")
 
     checkout(repo, "feat", create_branch_flag=True)
     (repo / "f.txt").write_text("v2 on feat", encoding="utf-8")
     (repo / "untracked.txt").write_text("from feat", encoding="utf-8")
-    _commit(repo, "c2 on feat")
+    commit_all(repo, "c2 on feat")
 
     checkout(repo, "main")
 
@@ -265,11 +247,11 @@ def test_checkout_force_overwrites_conflicts(repo: Path):
 def test_checkout_untracked_non_conflicting_preserved(repo: Path):
     """Untracked files not present in the target tree are preserved on disk."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    _commit(repo, "c1 on main")
+    commit_all(repo, "c1 on main")
 
     checkout(repo, "feat", create_branch_flag=True)
     (repo / "other.txt").write_text("other", encoding="utf-8")
-    _commit(repo, "c2 on feat")
+    commit_all(repo, "c2 on feat")
 
     checkout(repo, "main")
     (repo / "notes.txt").write_text("my notes", encoding="utf-8")
@@ -282,11 +264,11 @@ def test_checkout_untracked_non_conflicting_preserved(repo: Path):
 def test_checkout_preserves_dirty_when_file_unchanged(repo: Path):
     """Local modifications are kept if file is identical between source and target."""
     (repo / "common.txt").write_text("common base", encoding="utf-8")
-    _commit(repo, "c1 base")
+    commit_all(repo, "c1 base")
 
     checkout(repo, "feat", create_branch_flag=True)
     (repo / "feat_only.txt").write_text("feat only", encoding="utf-8")
-    _commit(repo, "c2 feat")
+    commit_all(repo, "c2 feat")
 
     checkout(repo, "main")
     # Dirty common.txt
@@ -304,12 +286,12 @@ def test_checkout_cleans_empty_parent_directories(repo: Path):
     deep_file = repo / "src" / "deep" / "nested" / "mod.py"
     deep_file.parent.mkdir(parents=True, exist_ok=True)
     deep_file.write_text("print('hello')", encoding="utf-8")
-    _commit(repo, "add nested file")
+    commit_all(repo, "add nested file")
 
     checkout(repo, "empty-branch", create_branch_flag=True)
     deep_file.unlink()
     AddCommand.run(argparse.Namespace(paths=["src/deep/nested/mod.py"]))
-    CommitCommand.run(CommitOptions(message="remove nested", author="Tester <test@example.com>", date=None))
+    commit_staged(repo, "remove nested")
 
     checkout(repo, "main")
 
@@ -325,11 +307,11 @@ def test_checkout_preserves_executable_mode(repo: Path):
     script = repo / "build.sh"
     script.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
     script.chmod(0o755)
-    _commit(repo, "add executable script")
+    commit_all(repo, "add executable script")
 
     checkout(repo, "feat", create_branch_flag=True)
     script.write_text("#!/bin/sh\necho updated\n", encoding="utf-8")
-    _commit(repo, "update script")
+    commit_all(repo, "update script")
 
     checkout(repo, "main")
 
@@ -340,11 +322,11 @@ def test_checkout_preserves_executable_mode(repo: Path):
 def test_checkout_index_stat_cache_freshness(repo: Path):
     """Index built by checkout contains accurate stat information."""
     (repo / "file1.txt").write_text("f1", encoding="utf-8")
-    _commit(repo, "c1")
+    commit_all(repo, "c1")
 
     checkout(repo, "feat", create_branch_flag=True)
     (repo / "file2.txt").write_text("f2", encoding="utf-8")
-    _commit(repo, "c2")
+    commit_all(repo, "c2")
 
     checkout(repo, "main")
     idx = Index.read_from(repo)
@@ -359,7 +341,7 @@ def test_checkout_index_stat_cache_freshness(repo: Path):
 def test_checkout_invalid_target_error(repo: Path):
     """Checking out a non-existent branch or ref raises RefError."""
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    _commit(repo, "c1")
+    commit_all(repo, "c1")
 
     with pytest.raises(RefError, match="did not match any file"):
         checkout(repo, "nonexistent-branch")
@@ -369,10 +351,10 @@ def test_checkout_detects_same_size_same_second_edit(repo: Path):
     """A same-size local edit within the same second as the index entry must block checkout."""
     f = repo / "f.txt"
     f.write_text("v1\n", encoding="utf-8")
-    _commit(repo, "c1")
+    commit_all(repo, "c1")
     checkout(repo, "feat", create_branch_flag=True)
     f.write_text("v2\n", encoding="utf-8")
-    _commit(repo, "c2")
+    commit_all(repo, "c2")
     checkout(repo, "main")
 
     sec = os.stat(f).st_mtime_ns // 1_000_000_000
@@ -389,10 +371,10 @@ def test_checkout_applies_mode_only_change(repo: Path):
     script = repo / "run.sh"
     script.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
     script.chmod(0o644)
-    _commit(repo, "non-exec")
+    commit_all(repo, "non-exec")
     checkout(repo, "exec", create_branch_flag=True)
     script.chmod(0o755)
-    _commit(repo, "make exec")
+    commit_all(repo, "make exec")
 
     checkout(repo, "main")
 
@@ -405,11 +387,11 @@ def test_checkout_restores_symlink(repo: Path):
     (repo / "target.txt").write_text("t\n", encoding="utf-8")
     os.symlink("target.txt", repo / "link")
     AddCommand.run(argparse.Namespace(paths=["target.txt", "link"]))
-    CommitCommand.run(CommitOptions(message="with link", author="Tester <test@example.com>", date=None))
+    commit_staged(repo, "with link")
     checkout(repo, "other", create_branch_flag=True)
     (repo / "link").unlink()
     AddCommand.run(argparse.Namespace(paths=["link"]))
-    CommitCommand.run(CommitOptions(message="drop link", author="Tester <test@example.com>", date=None))
+    commit_staged(repo, "drop link")
 
     checkout(repo, "main")
 
@@ -421,11 +403,11 @@ def test_checkout_restores_symlink(repo: Path):
 def test_checkout_untracked_directory_blocks_before_any_write(repo: Path):
     """An untracked directory where target has a file must abort checkout before any write."""
     (repo / "a.txt").write_text("a1\n", encoding="utf-8")
-    _commit(repo, "c1")
+    commit_all(repo, "c1")
     checkout(repo, "feat", create_branch_flag=True)
     (repo / "a.txt").write_text("a2\n", encoding="utf-8")
     (repo / "docs").write_text("docs as a file\n", encoding="utf-8")
-    _commit(repo, "c2")
+    commit_all(repo, "c2")
     checkout(repo, "main")
     (repo / "docs").mkdir()
     (repo / "docs" / "notes.txt").write_text("my notes\n", encoding="utf-8")
@@ -438,9 +420,9 @@ def test_checkout_untracked_directory_blocks_before_any_write(repo: Path):
 def test_checkout_create_branch_with_start_point_enforces_conflicts(repo: Path):
     """Creating branch with start point must detect conflicts with dirty local edits."""
     (repo / "f.txt").write_text("initial\n", encoding="utf-8")
-    c1 = _commit(repo, "c1")
+    c1 = commit_all(repo, "c1")
     (repo / "f.txt").write_text("updated\n", encoding="utf-8")
-    _commit(repo, "c2")
+    commit_all(repo, "c2")
 
     # Dirty f.txt with local edits
     (repo / "f.txt").write_text("dirty\n", encoding="utf-8")
@@ -451,14 +433,15 @@ def test_checkout_create_branch_with_start_point_enforces_conflicts(repo: Path):
 
 
 def test_add_started_during_checkout_fails_and_checkout_is_kept(
-    two_branches: Path, git_listing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    repo: Path, git_listing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ):
     """
     'add new.txt' runs while 'checkout feat' holds index.lock (in the middle of the worktree
     update). Add must fail with "lock exists"; it must not report success and then be
     overwritten by checkout's index (an "exit 0 but not staged" lost update).
     """
-    repo = two_branches
+    fork(repo, {"file1.txt": "initial version\n"}, {"file1.txt": "feat version\n", "feat.txt": "only on feat\n"})
+    (repo / "new.txt").write_text("new\n")  # untracked
     add_rc = []
     real_materialize = checkout_module.materialize_entry
 
@@ -487,7 +470,7 @@ def test_add_started_during_checkout_fails_and_checkout_is_kept(
 ])
 @pytest.mark.parametrize("when", ["before", "after"])
 def test_command_started_during_checkout_is_refused_and_all_end_on_one_branch(
-    two_branches: Path, git_listing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, when: str,
+    repo: Path, git_listing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, when: str,
     second: list
 ):
     """
@@ -500,7 +483,8 @@ def test_command_started_during_checkout_is_refused_and_all_end_on_one_branch(
     files on the other, a commit could record feat's files on main, a merge could merge
     into the wrong state, and feat could be moved or deleted under the switch.
     """
-    repo = two_branches
+    fork(repo, {"file1.txt": "initial version\n"}, {"file1.txt": "feat version\n", "feat.txt": "only on feat\n"})
+    (repo / "new.txt").write_text("new\n")  # untracked
     checkout(repo, "other", create_branch_flag=True)
     (repo / "other.txt").write_text("only on other\n", encoding="utf-8")
     assert main(["add", "other.txt"]) == 0
@@ -589,7 +573,7 @@ def _branch(repo: Path, name: str, files: dict) -> None:
 def test_checkout_keeps_a_staged_new_file_that_neither_branch_has(repo: Path):
     """A staged file neither branch has must be kept on disk and in the index (main == feat == absent)."""
     (repo / "a.txt").write_text("v1\n", encoding="utf-8")
-    _commit(repo, "main")
+    commit_all(repo, "main")
     _branch(repo, "feat", {"a.txt": "v2\n"})
     (repo / "new.txt").write_text("mine\n", encoding="utf-8")
     assert main(["add", "new.txt"]) == 0
@@ -605,7 +589,7 @@ def test_checkout_keeps_a_staged_new_file_that_neither_branch_has(repo: Path):
 def test_checkout_refuses_when_feat_changes_a_file_with_a_staged_edit(repo: Path):
     """worktree == index, so a check comparing only disk with index would pass and lose the staged edit."""
     (repo / "f.txt").write_text("v1\n", encoding="utf-8")
-    _commit(repo, "main")
+    commit_all(repo, "main")
     _branch(repo, "feat", {"f.txt": "v2\n"})
     (repo / "f.txt").write_text("mine\n", encoding="utf-8")
     assert main(["add", "f.txt"]) == 0
@@ -623,7 +607,7 @@ def test_checkout_lists_the_files_it_refuses_for_in_the_order_of_their_bytes(rep
     names = ["\u00e9 one", "\udc80 two"]
     for name in names:
         (repo / name).write_text("v1\n", encoding="utf-8")
-    _commit(repo, "main")
+    commit_all(repo, "main")
     _branch(repo, "feat", {name: "v2\n" for name in names})
     for name in names:
         (repo / name).write_text("mine\n", encoding="utf-8")
@@ -637,7 +621,7 @@ def test_checkout_replaces_a_clean_tracked_directory_with_a_file(repo: Path):
     """A directory holding only clean tracked files the switch removes is no obstacle (not untracked)."""
     (repo / "docs").mkdir()
     (repo / "docs" / "a.txt").write_text("a\n", encoding="utf-8")
-    _commit(repo, "main")
+    commit_all(repo, "main")
     _branch(repo, "feat", {"docs": "now a file\n"})
 
     checkout(repo, "feat")
@@ -649,7 +633,7 @@ def test_checkout_replaces_a_clean_tracked_directory_with_a_file(repo: Path):
 def test_checkout_turns_a_file_into_a_symlink_with_the_same_blob(repo: Path):
     """Same blob, different mode (file -> symlink) must be written, not just chmod'ed."""
     (repo / "link").write_text("target", encoding="utf-8")  # blob "target", mode 100644
-    _commit(repo, "main")
+    commit_all(repo, "main")
     _branch(repo, "feat", {"link": ("link", "target")})  # blob "target", mode 120000
 
     checkout(repo, "feat")
@@ -661,7 +645,7 @@ def test_checkout_turns_a_file_into_a_symlink_with_the_same_blob(repo: Path):
 def test_checkout_restores_a_deleted_file_that_feat_changes(repo: Path):
     """A tracked file deleted from disk (not staged) holds nothing to lose: take feat's version."""
     (repo / "f.txt").write_text("v1\n", encoding="utf-8")
-    _commit(repo, "main")
+    commit_all(repo, "main")
     _branch(repo, "feat", {"f.txt": "v2\n"})
     (repo / "f.txt").unlink()
 
@@ -677,7 +661,7 @@ def test_checkout_keeps_staged_file_that_replaced_a_tracked_file(repo: Path):
     """main has file d; you replaced it with a staged d/x; feat has neither -> d/x stays staged."""
     (repo / "d").write_text("file\n", encoding="utf-8")
     (repo / "a").write_text("a\n", encoding="utf-8")
-    _commit(repo, "main")
+    commit_all(repo, "main")
     _branch(repo, "feat", {"a": "a\n"})
     (repo / "d").unlink()
     (repo / "d").mkdir()
@@ -693,7 +677,7 @@ def test_checkout_keeps_staged_file_that_replaced_a_tracked_file(repo: Path):
 def test_checkout_refuses_to_replace_a_staged_directory_with_feats_file(repo: Path):
     """You staged a new d/x; feat adds a file d -> refuse (git replaces d/x with d)."""
     (repo / "a").write_text("a\n", encoding="utf-8")
-    _commit(repo, "main")
+    commit_all(repo, "main")
     _branch(repo, "feat", {"a": "a\n", "d": "feat's file\n"})
     (repo / "d").mkdir()
     (repo / "d" / "x").write_text("mine\n", encoding="utf-8")
@@ -709,7 +693,7 @@ def test_checkout_refuses_when_a_staged_file_missing_on_disk_clashes_with_feat(r
     """Staged n, deleted from disk; feat adds n/x. Nothing on disk is in the way, but the
     new index cannot hold both n and n/x -> refuse instead of dropping the staged n."""
     (repo / "a").write_text("a\n", encoding="utf-8")
-    _commit(repo, "main")
+    commit_all(repo, "main")
     _branch(repo, "feat", {"a": "a\n", "n/x": "feat\n"})
     (repo / "n").write_text("mine\n", encoding="utf-8")
     assert main(["add", "n"]) == 0
@@ -735,7 +719,7 @@ def _detached_message(sha: str) -> str:
 ])
 def test_checkout_reports_what_it_did(repo: Path, capsys: pytest.CaptureFixture, before, argv, expected):
     (repo / "f.txt").write_text("v1", encoding="utf-8")
-    sha = _commit(repo, "c1")
+    sha = commit_all(repo, "c1")
     assert main(["branch", "other"]) == 0
     for step in before:
         assert main([a.format(sha=sha) for a in step]) == 0
@@ -760,7 +744,7 @@ def test_switch_refuses_to_replace_an_untracked_symlink_over_a_tracked_dir(repo:
     (repo / "d" / "x").write_bytes(b"2\n")
     assert main(["add", "d"]) == 0 and main([*commit, "feat"]) == 0
     assert main(["checkout", "main"]) == 0
-    main_sha = get_head(repo).commit
+    main_sha = head_commit(repo)
     (repo / "d" / "x").unlink()
     (repo / "d").rmdir()
     os.symlink("nowhere", repo / "d")
@@ -806,14 +790,14 @@ def test_checkout_new_branch_blocked_by_a_ref_changes_nothing(repo_with_commit, 
 
 
 def test_checkout_force_refuses_a_corrupt_index_and_recovers_once_it_is_deleted(
-    repo_with_commit: tuple[Path, str], git_listing, capsys
+    repo: Path, git_listing, capsys
 ):
     """
     An unreadable index is refused even with --force: pygit never guesses what it held
     (git rebuilds it from the target instead; an intentional divergence, see CLAUDE.md).
     The recovery is to delete .pygit/index; checkout --force then restores HEAD's files.
     """
-    repo, _ = repo_with_commit
+    commit_file(repo, "file1.txt", "initial version\n", "Initial commit")
     (repo / "file1.txt").write_text("local edit\n", encoding="utf-8")
     index = repo / ".pygit" / "index"
     index.write_bytes(b"not an index")

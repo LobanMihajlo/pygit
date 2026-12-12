@@ -28,11 +28,10 @@ from pygit.algo.diff import (
     split_lines,
 )
 from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand, CommitOptions
 from pygit.core.diff import FileDiff, Modified, UnreadableBlobError, diff_unstaged, format_file_diff
 from pygit.core.index import Index
 from pygit.storage.objects import write_object
-from pygit.core.refs import get_head
+from helpers import commit_staged
 
 
 # ---------------------------------------------------------------------------
@@ -346,20 +345,6 @@ def test_no_newline_at_end_of_file():
 # CLI Command and Core Diff Engine Tests (pygit.core.diff & commands.diff)
 # ---------------------------------------------------------------------------
 
-def _commit(repo: Path, message: str) -> str:
-    """Helper to commit staged changes with test author."""
-    CommitCommand.run(
-        CommitOptions(
-            message=message,
-            author="Tester <tester@example.com>",
-            date=None,
-        )
-    )
-    commit_sha = get_head(repo).commit
-    assert commit_sha is not None
-    return commit_sha
-
-
 def test_diff_staged_cached(repo: Path, capsys: pytest.CaptureFixture):
     """Staged diff (--cached) reports index vs HEAD changes."""
     f1 = repo / "new_file.txt"
@@ -383,7 +368,7 @@ def test_diff_binary_file_detection(repo: Path, capsys: pytest.CaptureFixture):
     bin_file = repo / "image.png"
     bin_file.write_bytes(b"\x00\x01\x02\x03\x04")
     AddCommand.run(argparse.Namespace(paths=["image.png"]))
-    _commit(repo, "commit binary")
+    commit_staged(repo, "commit binary")
 
     bin_file.write_bytes(b"\x00\x01\x09\x09\x04")
     capsys.readouterr()

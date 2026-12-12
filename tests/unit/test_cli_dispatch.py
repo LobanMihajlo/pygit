@@ -21,6 +21,7 @@ from pygit.core.commands.merge import AbortMerge, MergeTarget, merge_options
 from pygit.core.commit import parse_commit
 from pygit.core.refs import get_head
 from pygit.storage.objects import read_object
+from helpers import head_commit
 
 
 def test_no_command_prints_the_usage_with_exit_1(capsys: pytest.CaptureFixture):
@@ -226,7 +227,7 @@ def test_checkout_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixtu
     (repo / "f.txt").write_text("v1\n", encoding="utf-8")
     assert main(["add", "f.txt"]) == 0
     assert main(["commit", "-m", "c1", "--author", "A <a@ex.com>"]) == 0
-    c1 = get_head(repo).commit
+    c1 = head_commit(repo)
 
     # 1. checkout -b <branch> (without start_point)
     capsys.readouterr()
@@ -281,7 +282,7 @@ def test_branch_options_from_cli_forms(repo: Path, capsys: pytest.CaptureFixture
     (repo / "f.txt").write_text("v1\n", encoding="utf-8")
     assert main(["add", "f.txt"]) == 0
     assert main(["commit", "-m", "first commit", "--author", "A <a@ex.com>"]) == 0
-    c1 = get_head(repo).commit
+    c1 = head_commit(repo)
 
     # 1. pygit branch (list)
     capsys.readouterr()
@@ -419,6 +420,6 @@ def test_commit_without_a_date_is_dated_now(repo: Path):
     assert main(["commit", "-m", "x", "--author", "A <a@example.com>"]) == 0
     after = int(time.time())
 
-    commit = parse_commit(read_object(repo, get_head(repo).commit)[1])
+    commit = parse_commit(read_object(repo, head_commit(repo))[1])
     assert before <= commit.author_time <= after
     assert commit.committer_time == commit.author_time

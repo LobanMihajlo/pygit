@@ -7,14 +7,14 @@ An empty argument is a value that was given, and invalid, never "not given":
 `pygit add "$FILES"` with FILES empty must not stage the whole worktree.
 """
 
-import os
 from pathlib import Path
 import shutil
-import subprocess
 
 import pytest
 
 from pygit.cli import main
+from functools import partial
+from helpers import git
 
 AUTHOR = ["--author", "A <a@example.com>"]
 GIT_IDENTITY = {
@@ -23,11 +23,7 @@ GIT_IDENTITY = {
 }
 
 
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "--git-dir=.pygit", "--work-tree=.", *args],
-        cwd=repo, capture_output=True, env={**os.environ, **GIT_IDENTITY},
-    )
+_git = partial(git, on_pygit=True, check=False, text=False, env=GIT_IDENTITY)
 
 
 def _configure_identity(repo: Path) -> None:

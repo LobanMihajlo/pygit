@@ -12,11 +12,11 @@ output of diff, where git quotes a name and lists names by their bytes.
 import os
 from pathlib import Path
 import shutil
-import subprocess
 
 import pytest
 
-from pygit.cli import main
+from functools import partial
+from helpers import git, pygit
 
 DATE = "1700000000 +0000"
 GIT_ENV = {
@@ -47,25 +47,19 @@ UNUSUAL_NAMES = [
 ]
 
 
-def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    # git skips only a directory named .git: keep its `add .` out of .pygit.
-    exclude = repo / ".pygit" / "info" / "exclude"
-    exclude.parent.mkdir(exist_ok=True)
-    exclude.write_text("/.pygit/\n")
-    return subprocess.run(["git", "--git-dir=.pygit", "--work-tree=.", *args], cwd=repo, capture_output=True,
-                          check=check, env=GIT_ENV)
+_git = partial(git, on_pygit=True, text=False, env=GIT_ENV)
 
 
-def _pygit(repo: Path, *args: str) -> int:
-    cwd = os.getcwd()
-    try:
-        os.chdir(repo)
-        return main(list(args))
-    finally:
-        os.chdir(cwd)
+@pytest.fixture
+def repo(repo: Path) -> Path:
+    """The standard repository, with .pygit excluded for git: git skips only a directory
+    named .git, so its `add .` would stage .pygit. A copy made by _copy keeps the file."""
+    (repo / ".pygit" / "info").mkdir(exist_ok=True)
+    (repo / ".pygit" / "info" / "exclude").write_text("/.pygit/\n")
+    return repo
 
 
-def _write(repo: Path, names: list[str], content: str) -> None:
+def _write_each_name(repo: Path, names: list[str], content: str) -> None:
     for name in names:
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -100,27 +94,27 @@ def _copy(repo: Path, tmp_path: Path) -> Path:
 
 
 def _commit_both(repo: Path, git_copy: Path, message: str) -> None:
-    assert _pygit(repo, "commit", "-m", message, "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert pygit(repo, "commit", "-m", message, "--author", "A <a@example.com>", "--date", DATE) == 0
     _git(git_copy, "commit", "-m", message)
 
 
 def test_add_all_stages_every_name_like_git(tmp_path: Path, repo: Path):
     """The index pygit writes, as git reads it: a wrong name length in an entry's flags
     (letters counted instead of bytes) would make git read another path."""
-    _write(repo, [*UNUSUAL_NAMES, "ok.txt"], "v1")
+    _write_each_name(repo, [*UNUSUAL_NAMES, "ok.txt"], "v1")
     git_copy = _copy(repo, tmp_path)
 
-    assert _pygit(repo, "add", ".") == 0
+    assert pygit(repo, "add", ".") == 0
     _git(git_copy, "add", ".")
 
     assert _index(repo) == _index(git_copy)
 
 
 def test_add_of_each_name_given_explicitly_stages_it_like_git(tmp_path: Path, repo: Path):
-    _write(repo, UNUSUAL_NAMES, "v1")
+    _write_each_name(repo, UNUSUAL_NAMES, "v1")
     git_copy = _copy(repo, tmp_path)
 
-    assert _pygit(repo, "add", *UNUSUAL_NAMES) == 0
+    assert pygit(repo, "add", *UNUSUAL_NAMES) == 0
     _git(git_copy, "add", "--", *UNUSUAL_NAMES)
 
     assert _index(repo) == _index(git_copy)
@@ -128,8 +122,8 @@ def test_add_of_each_name_given_explicitly_stages_it_like_git(tmp_path: Path, re
 
 def test_commit_of_every_name_makes_the_same_commit_as_git(tmp_path: Path, repo: Path):
     """The trees pygit writes: names in entries and their order (by bytes)."""
-    _write(repo, UNUSUAL_NAMES, "v1")
-    assert _pygit(repo, "add", ".") == 0
+    _write_each_name(repo, UNUSUAL_NAMES, "v1")
+    assert pygit(repo, "add", ".") == 0
     git_copy = _copy(repo, tmp_path)
 
     _commit_both(repo, git_copy, "names")
@@ -141,13 +135,13 @@ def test_an_index_and_trees_git_wrote_are_read_like_git(tmp_path: Path, repo: Pa
     """git writes the index and the commit; pygit reads both to stage edits and commit
     them. A reader that takes the name length in letters, or refuses a name that is not
     UTF-8, reads another index than git wrote."""
-    _write(repo, UNUSUAL_NAMES, "v1")
+    _write_each_name(repo, UNUSUAL_NAMES, "v1")
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "by git")
-    _write(repo, UNUSUAL_NAMES[::2], "v2")  # every other file edited
+    _write_each_name(repo, UNUSUAL_NAMES[::2], "v2")  # every other file edited
     git_copy = _copy(repo, tmp_path)
 
-    assert _pygit(repo, "add", ".") == 0
+    assert pygit(repo, "add", ".") == 0
     _git(git_copy, "add", ".")
     assert _index(repo) == _index(git_copy)
 
@@ -158,18 +152,18 @@ def test_an_index_and_trees_git_wrote_are_read_like_git(tmp_path: Path, repo: Pa
 def test_checkout_writes_and_removes_every_name_like_git(tmp_path: Path, repo: Path):
     """main has ok.txt; branch names adds the corpus. Switching to it writes every name,
     switching back removes them: the worktree and the index match git's each time."""
-    _write(repo, ["ok.txt"], "v1")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
-    assert _pygit(repo, "checkout", "-b", "names") == 0
-    _write(repo, UNUSUAL_NAMES, "v1")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "names", "--author", "A <a@example.com>", "--date", DATE) == 0
-    assert _pygit(repo, "checkout", "main") == 0
+    _write_each_name(repo, ["ok.txt"], "v1")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert pygit(repo, "checkout", "-b", "names") == 0
+    _write_each_name(repo, UNUSUAL_NAMES, "v1")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "names", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert pygit(repo, "checkout", "main") == 0
     git_copy = _copy(repo, tmp_path)
 
     for target in ("names", "main"):
-        assert _pygit(repo, "checkout", target) == 0
+        assert pygit(repo, "checkout", target) == 0
         _git(git_copy, "checkout", target)
         assert (_worktree(repo), _index(repo)) == (_worktree(git_copy), _index(git_copy))
 
@@ -179,20 +173,20 @@ def test_merge_of_every_name_matches_git(tmp_path: Path, repo: Path):
     every name, as git's does (the commits differ only in their time)."""
     with open(repo / ".pygit" / "config", "a") as config:  # the merge commit's identity
         config.write("[user]\n\tname = A\n\temail = a@example.com\n")
-    _write(repo, ["ok.txt"], "v1")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
-    assert _pygit(repo, "checkout", "-b", "side") == 0
-    _write(repo, UNUSUAL_NAMES[::2], "side")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "side", "--author", "A <a@example.com>", "--date", DATE) == 0
-    assert _pygit(repo, "checkout", "main") == 0
-    _write(repo, UNUSUAL_NAMES[1::2], "main")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "main", "--author", "A <a@example.com>", "--date", DATE) == 0
+    _write_each_name(repo, ["ok.txt"], "v1")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert pygit(repo, "checkout", "-b", "side") == 0
+    _write_each_name(repo, UNUSUAL_NAMES[::2], "side")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "side", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert pygit(repo, "checkout", "main") == 0
+    _write_each_name(repo, UNUSUAL_NAMES[1::2], "main")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "main", "--author", "A <a@example.com>", "--date", DATE) == 0
     git_copy = _copy(repo, tmp_path)
 
-    assert _pygit(repo, "merge", "side") == 0
+    assert pygit(repo, "merge", "side") == 0
     _git(git_copy, "merge", "--no-edit", "side")
 
     assert (_tree(repo), _worktree(repo)) == (_tree(git_copy), _worktree(git_copy))
@@ -202,20 +196,20 @@ def test_a_conflict_on_a_name_that_is_not_utf8_matches_git(tmp_path: Path, repo:
     """Both sides edit bad\\xff\\xfename; theirs is the branch b\\xff. The conflicted file,
     with the branch name in its markers, and the index stages match git's."""
     name = "bad\udcff\udcfename"
-    _write(repo, [name], "base")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
-    assert _pygit(repo, "checkout", "-b", "b\udcff") == 0
-    _write(repo, [name], "theirs")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "theirs", "--author", "A <a@example.com>", "--date", DATE) == 0
-    assert _pygit(repo, "checkout", "main") == 0
-    _write(repo, [name], "ours")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "ours", "--author", "A <a@example.com>", "--date", DATE) == 0
+    _write_each_name(repo, [name], "base")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert pygit(repo, "checkout", "-b", "b\udcff") == 0
+    _write_each_name(repo, [name], "theirs")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "theirs", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert pygit(repo, "checkout", "main") == 0
+    _write_each_name(repo, [name], "ours")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "ours", "--author", "A <a@example.com>", "--date", DATE) == 0
     git_copy = _copy(repo, tmp_path)
 
-    assert _pygit(repo, "merge", "b\udcff") == 1
+    assert pygit(repo, "merge", "b\udcff") == 1
     assert _git(git_copy, "merge", "--no-edit", "b\udcff", check=False).returncode == 1
 
     assert (_worktree(repo), _index(repo)) == (_worktree(git_copy), _index(git_copy))
@@ -223,7 +217,7 @@ def test_a_conflict_on_a_name_that_is_not_utf8_matches_git(tmp_path: Path, repo:
 
 def _diff_both(repo: Path, git_copy: Path, capsysbinary, args: list[str]) -> tuple[bytes, bytes]:
     capsysbinary.readouterr()
-    assert _pygit(repo, "diff", *args) == 0
+    assert pygit(repo, "diff", *args) == 0
     return capsysbinary.readouterr().out, _git(git_copy, "diff", *args).stdout
 
 
@@ -231,20 +225,20 @@ def _diff_state(repo: Path) -> None:
     """Branch base: the corpus and a binary file. HEAD: every other name edited, one
     deleted, one added. Index: one more file added. Worktree: other names edited, one
     deleted. Each header (edit, new file, deleted file, binary) shows unusual names."""
-    _write(repo, [*UNUSUAL_NAMES, "keep"], "v1")
+    _write_each_name(repo, [*UNUSUAL_NAMES, "keep"], "v1")
     (repo / "bin ü").write_bytes(b"\0v1")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
-    assert _pygit(repo, "branch", "base") == 0
-    _write(repo, UNUSUAL_NAMES[::2], "v2")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert pygit(repo, "branch", "base") == 0
+    _write_each_name(repo, UNUSUAL_NAMES[::2], "v2")
     (repo / "bin ü").write_bytes(b"\0v2")
     (repo / UNUSUAL_NAMES[1]).unlink()
-    _write(repo, ["new ü.txt"], "v2")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "edits", "--author", "A <a@example.com>", "--date", DATE) == 0
-    _write(repo, ["staged\tü"], "v3")
-    assert _pygit(repo, "add", "staged\tü") == 0
-    _write(repo, UNUSUAL_NAMES[3::2], "v3")
+    _write_each_name(repo, ["new ü.txt"], "v2")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "edits", "--author", "A <a@example.com>", "--date", DATE) == 0
+    _write_each_name(repo, ["staged\tü"], "v3")
+    assert pygit(repo, "add", "staged\tü") == 0
+    _write_each_name(repo, UNUSUAL_NAMES[3::2], "v3")
     (repo / UNUSUAL_NAMES[2]).unlink()
 
 
@@ -272,17 +266,17 @@ def _conflict_on_every_name(repo: Path, names: list[str] = UNUSUAL_NAMES) -> Non
     into main conflicts on each."""
     with open(repo / ".pygit" / "config", "a") as config:  # the merge's identity
         config.write("[user]\n\tname = A\n\temail = a@example.com\n")
-    _write(repo, names, "base")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
-    assert _pygit(repo, "checkout", "-b", "side") == 0
-    _write(repo, names, "side")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "side", "--author", "A <a@example.com>", "--date", DATE) == 0
-    assert _pygit(repo, "checkout", "main") == 0
-    _write(repo, names, "main")
-    assert _pygit(repo, "add", ".") == 0
-    assert _pygit(repo, "commit", "-m", "main", "--author", "A <a@example.com>", "--date", DATE) == 0
+    _write_each_name(repo, names, "base")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "base", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert pygit(repo, "checkout", "-b", "side") == 0
+    _write_each_name(repo, names, "side")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "side", "--author", "A <a@example.com>", "--date", DATE) == 0
+    assert pygit(repo, "checkout", "main") == 0
+    _write_each_name(repo, names, "main")
+    assert pygit(repo, "add", ".") == 0
+    assert pygit(repo, "commit", "-m", "main", "--author", "A <a@example.com>", "--date", DATE) == 0
 
 
 @pytest.mark.parametrize("args", [["--cached"], ["--cached", "--numstat"]], ids=" ".join)
@@ -290,7 +284,7 @@ def test_diff_of_conflicted_names_matches_git(tmp_path: Path, repo: Path, capsys
     """Each name is unmerged. git lists them in the order of their bytes, quoted in
     --numstat and as they are in '* Unmerged path'."""
     _conflict_on_every_name(repo)
-    assert _pygit(repo, "merge", "side") == 1
+    assert pygit(repo, "merge", "side") == 1
     git_copy = _copy(repo, tmp_path)
 
     pygit_out, git_out = _diff_both(repo, git_copy, capsysbinary, args)
@@ -304,7 +298,7 @@ def test_merge_message_lists_the_conflicts_like_git(tmp_path: Path, repo: Path):
     _conflict_on_every_name(repo)
     git_copy = _copy(repo, tmp_path)
 
-    assert _pygit(repo, "merge", "side") == 1
+    assert pygit(repo, "merge", "side") == 1
     _git(git_copy, "merge", "--no-edit", "side", check=False)
 
     assert (repo / ".pygit" / "MERGE_MSG").read_bytes() == (git_copy / ".pygit" / "MERGE_MSG").read_bytes()
@@ -317,7 +311,7 @@ def test_merge_message_comments_every_line_of_a_name_like_git(tmp_path: Path, re
     _conflict_on_every_name(repo, ["\nlead", "a\n\nb", "c\n\td"])
     git_copy = _copy(repo, tmp_path)
 
-    assert _pygit(repo, "merge", "side") == 1
+    assert pygit(repo, "merge", "side") == 1
     _git(git_copy, "merge", "--no-edit", "side", check=False)
 
     assert (repo / ".pygit" / "MERGE_MSG").read_bytes() == (git_copy / ".pygit" / "MERGE_MSG").read_bytes()
@@ -327,11 +321,11 @@ def test_commit_lists_the_unmerged_names_like_git(tmp_path: Path, repo: Path, ca
     """A commit with unmerged files is refused (128); its 'U <name>' lines on stdout hold
     each name as it is, in the order of the names' bytes."""
     _conflict_on_every_name(repo)
-    assert _pygit(repo, "merge", "side") == 1
+    assert pygit(repo, "merge", "side") == 1
     git_copy = _copy(repo, tmp_path)
     capsysbinary.readouterr()
 
-    pygit_code = _pygit(repo, "commit", "-m", "x", "--author", "A <a@example.com>", "--date", DATE)
+    pygit_code = pygit(repo, "commit", "-m", "x", "--author", "A <a@example.com>", "--date", DATE)
     pygit_out = capsysbinary.readouterr().out
     git = _git(git_copy, "commit", "-m", "x", check=False)
 

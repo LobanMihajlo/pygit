@@ -2,6 +2,7 @@
 Cross-compatibility tests for branch management against native Git (DD Section 7, M4).
 """
 
+from functools import partial
 import os
 from pathlib import Path
 import shutil
@@ -14,15 +15,10 @@ import pytest
 from pygit.cli import main
 from pygit.core.branch import list_branches
 from pygit.core.refs import resolve_ref
+from helpers import git
 
 
-def run_git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess:
-    """Run native Git with .pygit as git-dir."""
-    return subprocess.run(
-        ["git", f"--git-dir={repo_dir / '.pygit'}", f"--work-tree={repo_dir}", *args],
-        capture_output=True,
-        text=True,
-    )
+run_git = partial(git, on_pygit=True, check=False)
 
 
 def test_native_git_recognizes_pygit_branch(repo_with_commit: tuple[Path, str]):
@@ -142,7 +138,7 @@ def test_branch_name_rules_match_git(tmp_path: Path, repo_with_commit: tuple[Pat
     _same_run(tmp_path, repo, ["branch", name])
 
 
-def _write(rel: str, content: str):
+def _git_dir_file(rel: str, content: str):
     def setup(repo: Path) -> None:
         (repo / ".pygit" / rel).write_text(content)
     return setup
@@ -167,11 +163,11 @@ DELETE_CASES = [
     pytest.param(_none, ["-d", "nosuch"], id="missing_branch"),
     pytest.param(_none, ["-d", "a..b"], id="invalid_name_is_not_found"),
     pytest.param(_none, ["-d", "../../HEAD"], id="traversal_is_not_found"),
-    pytest.param(_write("refs/heads/bad", "garbage\n"), ["-d", "bad"], id="broken_ref_is_not_found_and_kept",
+    pytest.param(_git_dir_file("refs/heads/bad", "garbage\n"), ["-d", "bad"], id="broken_ref_is_not_found_and_kept",
                  marks=pytest.mark.leaves_a_broken_repository),
     pytest.param(_detach, ["-d", "side"], id="detached_head_unmerged_is_refused"),
     pytest.param(_detach, ["-d", "merged"], id="detached_head_merged"),
-    pytest.param(_write("HEAD", "ref: refs/heads/orphan\n"), ["-d", "merged"], id="unborn_head_merges_nothing"),
+    pytest.param(_git_dir_file("HEAD", "ref: refs/heads/orphan\n"), ["-d", "merged"], id="unborn_head_merges_nothing"),
     pytest.param(_none, ["-d", "merged", "sub/x"], id="several_branches"),
     pytest.param(_none, ["-d", "nosuch", "merged"], id="a_failed_name_does_not_stop_the_next"),
     pytest.param(_none, ["-d", "side", "merged"], id="an_unmerged_name_does_not_stop_the_next"),
@@ -186,7 +182,7 @@ CREATE_CASES = [
     pytest.param(_none, ["-f", "merged", "side"], id="force_moves_an_existing_branch"),
     pytest.param(_none, ["-f", "main", "side"], id="force_refuses_the_current_branch"),
     pytest.param(_detach, ["-f", "main", "side"], id="detached_head_force_moves_the_branch_it_was_on"),
-    pytest.param(_write("HEAD", "ref: refs/heads/orphan\n"), ["-f", "orphan", "side"], id="unborn_current_branch_is_created"),
+    pytest.param(_git_dir_file("HEAD", "ref: refs/heads/orphan\n"), ["-f", "orphan", "side"], id="unborn_current_branch_is_created"),
     pytest.param(_none, ["-v", "new"], id="verbose_with_a_name_creates"),
     pytest.param(_none, ["new", "side", "extra"], id="three_names_is_a_usage_error"),
     pytest.param(_none, ["-a", "new"], id="all_with_a_name"),

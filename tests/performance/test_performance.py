@@ -36,6 +36,8 @@ from pygit.cli import main
 from pygit.core.index import MODE_REGULAR, Index, IndexEntry
 from pygit.storage.objects import read_object, write_object
 from workload import branchy_history
+from functools import partial
+from helpers import git_out
 
 pytestmark = pytest.mark.performance
 
@@ -47,8 +49,7 @@ def _timed(fn, *args):
     return result, time.perf_counter() - start
 
 
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+_git = partial(git_out)
 
 
 # ---------------------------------------------------------------------------

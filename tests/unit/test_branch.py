@@ -24,6 +24,7 @@ from pygit.core.refs import (
     get_head,
     resolve_ref,
 )
+from helpers import commit_file, head_commit
 
 
 def test_validate_branch_name_valid():
@@ -130,7 +131,7 @@ def test_create_branch_overwrite_with_force(repo_with_commit: tuple[Path, str]):
             date="1700000001 +0000",
         )
     )
-    second_sha = get_head(repo).commit
+    second_sha = head_commit(repo)
 
     # Branch initially at parent
     create_branch(repo, "my-branch", start_point=parent_sha)
@@ -147,7 +148,7 @@ def test_create_branch_force_refuses_the_current_branch(repo_with_commit: tuple[
     (repo / "file2.txt").write_text("v2\n")
     assert main(["add", "file2.txt"]) == 0
     assert main(["commit", "-m", "second", "--author", "A <a@example.com>", "--date", "1700000001 +0000"]) == 0
-    second_sha = get_head(repo).commit
+    second_sha = head_commit(repo)
 
     with pytest.raises(BranchCreationError) as exc_info:
         create_branch(repo, "main", start_point=first_sha, force=True)
@@ -241,24 +242,16 @@ def test_delete_nonexistent_branch_fails(repo_with_commit: tuple[Path, str]):
     assert "branch 'ghost-branch' not found" in str(exc_info.value)
 
 
-def test_cli_branch_list_and_verbose(repo_with_commit: tuple[Path, str], capsys: pytest.CaptureFixture):
-    repo, sha = repo_with_commit
+def test_cli_branch_list_and_verbose(repo: Path, capsys: pytest.CaptureFixture):
+    sha = commit_file(repo, "file1.txt", "initial version\n", "Initial commit")
     create_branch(repo, "dev")
+    capsys.readouterr()
 
-    # Standard listing
-    res = main(["branch"])
-    assert res == 0
-    captured = capsys.readouterr()
-    lines = [line.strip() for line in captured.out.strip().split("\n")]
-    assert "dev" in lines
-    assert "* main" in captured.out
+    assert main(["branch"]) == 0
+    assert capsys.readouterr().out == "  dev\n* main\n"
 
-    # Verbose listing (-v)
-    res_v = main(["branch", "-v"])
-    assert res_v == 0
-    captured_v = capsys.readouterr()
-    assert sha[:7] in captured_v.out
-    assert "Initial commit" in captured_v.out
+    assert main(["branch", "-v"]) == 0  # names padded to the longest, then sha and subject
+    assert capsys.readouterr().out == f"  dev  {sha[:7]} Initial commit\n* main {sha[:7]} Initial commit\n"
 
 
 def test_cli_branch_create_and_delete(repo_with_commit: tuple[Path, str], capsys: pytest.CaptureFixture):
@@ -305,7 +298,7 @@ INVALID_NAMES = ["../../HEAD", "../../index", "foo..bar", "/leading-slash", "tra
 
 
 def _detached(repo: Path) -> None:
-    (repo / ".pygit" / "HEAD").write_text(get_head(repo).commit + "\n")
+    (repo / ".pygit" / "HEAD").write_text(head_commit(repo) + "\n")
 
 
 @pytest.mark.parametrize("head", ["on_a_branch", "detached"])
@@ -331,17 +324,18 @@ def test_delete_branch_refuses_an_invalid_name_as_not_found(
 
 
 def test_branch_verbose_lists_a_branch_whose_commit_cannot_be_read(
-        repo_with_commit: tuple[Path, str], capsys: pytest.CaptureFixture):
+        repo: Path, capsys: pytest.CaptureFixture):
     """The tip commit is missing: the branch is still listed, without a subject."""
-    repo, sha = repo_with_commit
+    sha = commit_file(repo, "file1.txt", "initial version\n", "Initial commit")
+    capsys.readouterr()
     assert main(["branch", "-v"]) == 0
-    listed = capsys.readouterr().out
+    assert capsys.readouterr().out == f"* main {sha[:7]} Initial commit\n"
     obj = get_object_path(repo, sha)
     saved = obj.read_bytes()
     obj.unlink()
     try:
         assert main(["branch", "-v"]) == 0
-        assert capsys.readouterr().out == listed.replace(" Initial commit", "")
+        assert capsys.readouterr().out == f"* main {sha[:7]}\n"
     finally:
         obj.write_bytes(saved)  # git fsck (run on every test repo) needs it back
 
@@ -402,13 +396,13 @@ def _history_with_a_branch_at_the_first_commit(repo: Path) -> tuple[str, str]:
     (repo / "f.txt").write_text("1\n")
     assert main(["add", "f.txt"]) == 0
     assert main(["commit", "-m", "c1", *author, "--date", "1700000000 +0000"]) == 0
-    c1 = get_head(repo).commit
+    c1 = head_commit(repo)
     assert main(["branch", "b"]) == 0
     (repo / "f.txt").write_text("2\n")
     assert main(["add", "f.txt"]) == 0
     assert main(["commit", "-m", "c2", *author, "--date", "1700000100 +0000"]) == 0
     assert main(["branch", "at_head"]) == 0
-    return c1, get_head(repo).commit
+    return c1, head_commit(repo)
 
 
 @pytest.mark.parametrize("name", ["b", "at_head"], ids=["tip_is_the_missing_commit", "tip_is_HEAD_s_commit"])

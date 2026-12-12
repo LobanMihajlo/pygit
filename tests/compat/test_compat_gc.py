@@ -16,21 +16,9 @@ import pytest
 
 from pygit.cli import main
 from pygit.core.gc import find_reachable
-from pygit.core.refs import get_head
+from helpers import commit_staged
 
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-_tick = [1700000000]
-
-
-def _commit(message: str) -> str:
-    """Commit with a deterministic identity and a new date each time; returns the SHA."""
-    _tick[0] += 1
-    args = ["commit", "-m", message, "--author", "T <t@example.com>", "--date", f"{_tick[0]} +0000"]
-    assert main(args) == 0
-    sha = get_head(Path(".")).commit
-    return sha
-
-
 def _git_reachable(repo: Path) -> set[str]:
     out = subprocess.run(
         ["git", "--git-dir", ".pygit", "rev-list", "--objects", "--all", "--indexed-objects"],
@@ -57,16 +45,16 @@ def _history_with_garbage(repo: Path) -> None:
     (repo / "run.sh").chmod(0o755)
     os.symlink("a.txt", repo / "link")
     assert main(["add", "."]) == 0
-    _commit("c1")
+    commit_staged(repo, "c1")
     (repo / "a.txt").write_text("staged, then replaced\n")
     assert main(["add", "a.txt"]) == 0
     (repo / "a.txt").write_text("a2\n")
     assert main(["add", "a.txt"]) == 0
-    _commit("c2")
+    commit_staged(repo, "c2")
     assert main(["checkout", "-b", "tmp"]) == 0
     (repo / "tmp.txt").write_text("only on tmp\n")
     assert main(["add", "tmp.txt"]) == 0
-    _commit("on tmp")
+    commit_staged(repo, "on tmp")
     assert main(["checkout", "main"]) == 0
     assert main(["branch", "-D", "tmp"]) == 0
 
@@ -75,11 +63,11 @@ def _detached_head_commit(repo: Path) -> None:
     """A commit made on a detached HEAD: no ref names it, only HEAD."""
     (repo / "a.txt").write_text("a1\n")
     assert main(["add", "a.txt"]) == 0
-    first = _commit("c1")
+    first = commit_staged(repo, "c1")
     assert main(["checkout", first]) == 0
     (repo / "a.txt").write_text("detached\n")
     assert main(["add", "a.txt"]) == 0
-    _commit("on detached HEAD")
+    commit_staged(repo, "on detached HEAD")
 
 
 def _conflicted_merge_of_a_deleted_branch(repo: Path) -> None:
@@ -87,16 +75,16 @@ def _conflicted_merge_of_a_deleted_branch(repo: Path) -> None:
     (MERGE_HEAD is not one), so its theirs blob is kept only by the index's stage 3."""
     (repo / "f.txt").write_text("base\n")
     assert main(["add", "f.txt"]) == 0
-    _commit("base")
+    commit_staged(repo, "base")
     assert main(["checkout", "-b", "side"]) == 0
     (repo / "f.txt").write_text("theirs\n")
     assert main(["add", "f.txt"]) == 0
-    side = _commit("theirs")
+    side = commit_staged(repo, "theirs")
     assert main(["checkout", "main"]) == 0
     assert main(["branch", "-D", "side"]) == 0
     (repo / "f.txt").write_text("ours\n")
     assert main(["add", "f.txt"]) == 0
-    _commit("ours")
+    commit_staged(repo, "ours")
     assert main(["merge", side]) == 1  # conflict
 
 

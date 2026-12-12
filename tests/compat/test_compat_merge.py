@@ -23,6 +23,8 @@ from pygit.core.log import load_commit_graph
 from pygit.core.index import Index
 from pygit.core.refs import get_head
 from generators import draws, share
+from functools import partial
+from helpers import git, git_out, pygit
 
 # Fixed identity and dates: git's commits get the same SHAs on every run.
 MERGE_ENV = {
@@ -32,23 +34,10 @@ MERGE_ENV = {
 }
 
 
-def _git(repo: Path, *args: str, stdin: bytes | None = None, check: bool = True,
-         env: dict | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=repo, input=stdin, capture_output=True, check=check,
-                          env={**MERGE_ENV, **(env or {})})
+_git = partial(git, text=False, env=MERGE_ENV)
 
 
-def _git_out(repo: Path, *args: str, **kwargs) -> str:
-    return _git(repo, *args, **kwargs).stdout.decode()
-
-
-def _pygit_in(repo: Path, *args: str) -> int:
-    cwd = os.getcwd()
-    try:
-        os.chdir(repo)
-        return main(list(args))
-    finally:
-        os.chdir(cwd)
+_git_out = partial(git_out, env=MERGE_ENV)
 
 
 def _nul_at(at: int, first: bytes = b"1") -> bytes:
@@ -626,7 +615,7 @@ def _build_merge_repo(repo: Path, state: MergeState) -> None:
     _git(repo, "hash-object", "-w", "-t", "tree", "--stdin", stdin=b"")
 
     def fill_index(tree: dict, index_file: str | None = None) -> None:
-        env = {"GIT_INDEX_FILE": index_file} if index_file else None
+        env = {**MERGE_ENV, "GIT_INDEX_FILE": index_file} if index_file else MERGE_ENV
         _git(repo, "read-tree", "--empty", env=env)
         info = "".join(f"{MERGE_VERSIONS[v][0]:o} {shas[v]}\t{p}\n" for p, v in sorted(tree.items()))
         _git(repo, "update-index", "--index-info", stdin=info.encode(), env=env)
@@ -704,7 +693,7 @@ def _assert_merge_matches_git(state: MergeState, repository_check) -> None:
 
         args = ["merge", state.branch, "-m", "merge"]
         git_rc = _git(with_git, *args, check=False).returncode
-        assert _pygit_in(with_pygit, *args) == git_rc
+        assert pygit(with_pygit, *args) == git_rc
         if git_rc == 2:
             # The merge refused (staged or local changes in the way), so pygit must not
             # have touched anything. git's own state is no oracle here: after a refused
@@ -895,7 +884,7 @@ def _fast_forward_over_an_untracked_link(state: MergeState) -> bool:
 ABORT_STATE = MergeState({"c": 0, "b": 0, "u": 0}, {"c": 3, "b": 0, "u": 0}, {"c": 4, "b": 1, "u": 0})
 
 
-def _write(path: str, content: str):
+def _overwrite(path: str, content: str):
     return lambda repo, add: (repo / path).write_text(content)
 
 
@@ -943,13 +932,13 @@ ADDING_ABORT_STATE = MergeState({"c": 0, "b": 0}, {"c": 3, "b": 0}, {"c": 4, "b"
 ABORT_CASES = [
     pytest.param(replace(ABORT_STATE, disk={"c": 3, "b": 0, "u": 10}), None,
                  id="keeps_an_edit_made_before_the_merge"),
-    pytest.param(ABORT_STATE, _write("b", "edited after the merge\n"),
+    pytest.param(ABORT_STATE, _overwrite("b", "edited after the merge\n"),
                  id="refuses_when_a_merged_file_was_edited_after_the_merge"),
-    pytest.param(ABORT_STATE, _write("c", "resolved\n"),
+    pytest.param(ABORT_STATE, _overwrite("c", "resolved\n"),
                  id="resets_an_edited_conflicted_file"),
     pytest.param(ABORT_STATE, _write_and_add("c", "resolved\n"),
                  id="resets_a_resolved_and_added_conflict"),
-    pytest.param(ABORT_STATE, _write("n", "new\n"),
+    pytest.param(ABORT_STATE, _overwrite("n", "new\n"),
                  id="keeps_a_file_created_after_the_merge"),
     pytest.param(ABORT_STATE, _write_and_add("n", "new\n"),
                  id="removes_a_file_staged_after_the_merge"),
@@ -976,12 +965,12 @@ ABORT_CASES = [
 def test_merge_abort_matches_native_git(tmp_path: Path, state: MergeState, after_merge):
     _, with_git, with_pygit = _built_copies(tmp_path, state)
     assert _git(with_git, "merge", state.branch, check=False).returncode == 1  # really a conflicted merge
-    assert _pygit_in(with_pygit, "merge", state.branch) == 1
+    assert pygit(with_pygit, "merge", state.branch) == 1
     if after_merge is not None:
         after_merge(with_git, lambda repo, path: _git(repo, "add", path))
-        after_merge(with_pygit, lambda repo, path: _pygit_in(repo, "add", path))
+        after_merge(with_pygit, lambda repo, path: pygit(repo, "add", path))
 
-    assert _pygit_in(with_pygit, "merge", "--abort") == _git(with_git, "merge", "--abort", check=False).returncode
+    assert pygit(with_pygit, "merge", "--abort") == _git(with_git, "merge", "--abort", check=False).returncode
     assert _merge_snapshot(with_pygit, ".pygit") == _merge_snapshot(with_git, ".git")
 
 
@@ -1029,17 +1018,17 @@ def _named_merge_repo(repo: Path, conflict: bool) -> str:
     author = ["--author", "A <a@example.com>"]
     (repo / ".pygit" / "config").write_text("[user]\n\tname = A\n\temail = a@example.com\n")
     (repo / "base.txt").write_text("base\n")
-    assert _pygit_in(repo, "add", "base.txt") == 0
-    assert _pygit_in(repo, "commit", "-m", "base", *author, "--date", "1700000000 +0000") == 0
+    assert pygit(repo, "add", "base.txt") == 0
+    assert pygit(repo, "commit", "-m", "base", *author, "--date", "1700000000 +0000") == 0
     for i, branch in enumerate(["feat", "main"]):
         if branch == "feat":
-            assert _pygit_in(repo, "checkout", "-b", "feat") == 0
+            assert pygit(repo, "checkout", "-b", "feat") == 0
         else:
-            assert _pygit_in(repo, "checkout", "main") == 0
+            assert pygit(repo, "checkout", "main") == 0
         changed = "base.txt" if conflict else f"{branch}.txt"
         (repo / changed).write_text(f"{branch}\n")
-        assert _pygit_in(repo, "add", changed) == 0
-        assert _pygit_in(repo, "commit", "-m", branch, *author, "--date", f"{1700000100 + i} +0000") == 0
+        assert pygit(repo, "add", changed) == 0
+        assert pygit(repo, "commit", "-m", branch, *author, "--date", f"{1700000100 + i} +0000") == 0
     feat = _git_out(repo, "--git-dir=.pygit", "rev-parse", "feat").strip()
     for ref in ["refs/tags/v1", "refs/remotes/origin/feat", "refs/remotes/origin/HEAD", "refs/other",
                 "ORIG_HEAD", "refs/tags/both", "refs/heads/both"]:
@@ -1053,9 +1042,9 @@ def _on(branch: str):
     def switch(repo: Path) -> None:
         if branch == "detached":
             main_sha = _git_out(repo, "--git-dir=.pygit", "rev-parse", "main").strip()
-            assert _pygit_in(repo, "checkout", main_sha) == 0
+            assert pygit(repo, "checkout", main_sha) == 0
         elif branch != "main":
-            assert _pygit_in(repo, "checkout", "-b", branch) == 0
+            assert pygit(repo, "checkout", "-b", branch) == 0
     return switch
 
 
@@ -1090,7 +1079,7 @@ def test_default_merge_message_is_gits(tmp_path: Path, repo: Path, name: str, cu
     git_copy = tmp_path / "git_copy"
     shutil.copytree(repo, git_copy, symlinks=True)
 
-    code = _pygit_in(repo, "merge", name)
+    code = pygit(repo, "merge", name)
     git = _git(git_copy, "--git-dir=.pygit", "--work-tree=.", "merge", "--no-edit", name, check=False)
 
     assert code == git.returncode == (1 if conflict else 0)

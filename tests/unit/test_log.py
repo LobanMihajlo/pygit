@@ -14,8 +14,9 @@ from pygit.algo.graph import find_merge_base
 from pygit.cli import main
 from pygit.core.commit import Commit, serialize_commit
 from pygit.core.log import UnreadableParentError, load_commit_graph, traverse_commits
-from pygit.core.refs import HeadLock, get_head
+from pygit.core.refs import HeadLock
 from pygit.storage.objects import write_object
+from helpers import empty_tree_commit, head_commit
 
 
 def _move_head(repo: Path, sha: str, expected_old_sha):
@@ -38,7 +39,7 @@ def test_log_single_commit_default(repo: Path, capsys: pytest.CaptureFixture):
     assert res == 0
 
     captured = capsys.readouterr()
-    head_sha = get_head(repo).commit
+    head_sha = head_commit(repo)
 
     assert f"commit {head_sha}" in captured.out
     assert "Author: Alice Smith <alice@example.com>" in captured.out
@@ -52,19 +53,19 @@ def test_log_multiple_commits_linear(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_bytes(b"1\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "first", "--author", "A <a@ex.com>", "--date", "1700000000 +0000"])
-    sha1 = get_head(repo).commit
+    sha1 = head_commit(repo)
 
     # Commit 2
     (repo / "f.txt").write_bytes(b"2\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "second", "--author", "A <a@ex.com>", "--date", "1700000100 +0000"])
-    sha2 = get_head(repo).commit
+    sha2 = head_commit(repo)
 
     # Commit 3
     (repo / "f.txt").write_bytes(b"3\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "third", "--author", "A <a@ex.com>", "--date", "1700000200 +0000"])
-    sha3 = get_head(repo).commit
+    sha3 = head_commit(repo)
 
     res = main(["log"])
     assert res == 0
@@ -122,7 +123,7 @@ def test_log_custom_revision(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_bytes(b"1\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "first", "--author", "A <a@ex.com>"])
-    sha1 = get_head(repo).commit
+    sha1 = head_commit(repo)
 
     (repo / "f.txt").write_bytes(b"2\n")
     main(["add", "f.txt"])
@@ -144,7 +145,7 @@ def test_log_merge_commit_formatting(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_bytes(b"base\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "base", "--author", "A <a@ex.com>"])
-    base_sha = get_head(repo).commit
+    base_sha = head_commit(repo)
 
     # Directly forge two child commits and one merge commit
     tree_sha = write_object(repo, "tree", b"")
@@ -172,7 +173,7 @@ def test_log_first_parent_flag(repo: Path, capsys: pytest.CaptureFixture):
     (repo / "f.txt").write_bytes(b"base\n")
     main(["add", "f.txt"])
     main(["commit", "-m", "base", "--author", "A <a@ex.com>"])
-    base_sha = get_head(repo).commit
+    base_sha = head_commit(repo)
 
     tree_sha = write_object(repo, "tree", b"")
     c1 = Commit(tree_sha, "A", "a@ex.com", 100, "+0000", "A", "a@ex.com", 100, "+0000", "c1", [base_sha])
@@ -197,12 +198,6 @@ def test_log_first_parent_flag(repo: Path, capsys: pytest.CaptureFixture):
     assert "merge" in lines[0]
     assert "c1" in lines[1]
     assert "base" in lines[2]
-
-
-def _commit(repo: Path, message: str, time: int, parents: list[str]) -> str:
-    tree_sha = write_object(repo, "tree", b"")
-    commit = Commit(tree_sha, "A", "a@ex.com", time, "+0000", "A", "a@ex.com", time, "+0000", message, parents)
-    return write_object(repo, "commit", serialize_commit(commit))
 
 
 @contextmanager
@@ -359,9 +354,9 @@ UNREADABLE = [pytest.param("missing", id="missing"), pytest.param("corrupt", id=
 
 @pytest.mark.parametrize("how", UNREADABLE)
 def test_load_commit_graph_raises_on_an_unreadable_parent(repo: Path, how: str):
-    root = _commit(repo, "root", 100, [])
-    child = _commit(repo, "child", 200, [root])
-    other = _commit(repo, "other", 300, [root])
+    root = empty_tree_commit(repo, "root", [], time=100)
+    child = empty_tree_commit(repo, "child", [root], time=200)
+    other = empty_tree_commit(repo, "other", [root], time=300)
 
     with _unreadable(repo, root, how), pytest.raises(UnreadableParentError) as exc:
         load_commit_graph(repo, [child, other])
@@ -371,9 +366,9 @@ def test_load_commit_graph_raises_on_an_unreadable_parent(repo: Path, how: str):
 
 @pytest.mark.parametrize("how", UNREADABLE)
 def test_traverse_commits_raises_on_an_unreadable_parent_before_showing_its_child(repo: Path, how: str):
-    root = _commit(repo, "root", 100, [])
-    middle = _commit(repo, "middle", 200, [root])
-    tip = _commit(repo, "tip", 300, [middle])
+    root = empty_tree_commit(repo, "root", [], time=100)
+    middle = empty_tree_commit(repo, "middle", [root], time=200)
+    tip = empty_tree_commit(repo, "tip", [middle], time=300)
     shown = []
 
     with _unreadable(repo, root, how), pytest.raises(UnreadableParentError) as exc:

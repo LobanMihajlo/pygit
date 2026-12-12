@@ -3,45 +3,26 @@ Compatibility tests for PyGit checkout against native Git (DD Section 3.5.2 & 7 
 Cross-validates that PyGit checkout generates states 100% compliant with native Git.
 """
 
-import argparse
 import os
 from pathlib import Path
 import subprocess
 import pytest
 
 from pygit.core.checkout import checkout
-from pygit.core.commands.add import AddCommand
-from pygit.core.commands.commit import CommitCommand, CommitOptions
-from pygit.core.refs import get_head
 from generators import draws, share
-
-
-def _commit_pygit(repo: Path, message: str) -> str:
-    """Stage and commit all modified files using PyGit."""
-    files = []
-    for root, _, filenames in os.walk(repo):
-        if ".pygit" in root or ".git" in root:
-            continue
-        for f in filenames:
-            rel = Path(root, f).relative_to(repo).as_posix()
-            files.append(rel)
-    if files:
-        AddCommand.run(argparse.Namespace(paths=files))
-    CommitCommand.run(CommitOptions(message=message, author=None, date=None))
-    sha = get_head(repo).commit
-    assert sha is not None
-    return sha
+from helpers import commit_all, git_out
+from functools import partial
 
 
 def test_checkout_back_and_forth_leaves_git_status_clean(compat_repo: Path):
     """After pygit switches branches both ways, git sees nothing to commit."""
     (compat_repo / "app.py").write_text("print('v1')", encoding="utf-8")
-    _commit_pygit(compat_repo, "commit 1 on main")
+    commit_all(compat_repo, "commit 1 on main")
 
     # Checkout new branch via PyGit
     checkout(compat_repo, "develop", create_branch_flag=True)
     (compat_repo / "feature.py").write_text("print('feat')", encoding="utf-8")
-    _commit_pygit(compat_repo, "commit 2 on develop")
+    commit_all(compat_repo, "commit 2 on develop")
 
     # Switch back to main via PyGit
     checkout(compat_repo, "main")
@@ -55,7 +36,7 @@ def test_compat_git_interoperability_bidirectional(compat_repo: Path):
     """pygit checks out a branch and a commit that git made; git then sees nothing to commit."""
     # Commit with PyGit on main
     (compat_repo / "readme.md").write_text("# PyGit", encoding="utf-8")
-    _commit_pygit(compat_repo, "init readme")
+    commit_all(compat_repo, "init readme")
 
     # Create branch using native git
     subprocess.run(["git", "checkout", "-b", "git-branch"], cwd=compat_repo, check=True)
@@ -76,11 +57,11 @@ def test_compat_git_interoperability_bidirectional(compat_repo: Path):
 def test_compat_checkout_force_parity(compat_repo: Path):
     """PyGit checkout --force leaves the repository in a clean state matching Git."""
     (compat_repo / "f.txt").write_text("v1", encoding="utf-8")
-    _commit_pygit(compat_repo, "c1 on main")
+    commit_all(compat_repo, "c1 on main")
 
     checkout(compat_repo, "feat", create_branch_flag=True)
     (compat_repo / "f.txt").write_text("v2", encoding="utf-8")
-    _commit_pygit(compat_repo, "c2 on feat")
+    commit_all(compat_repo, "c2 on feat")
 
     checkout(compat_repo, "main")
 
@@ -100,10 +81,10 @@ def test_compat_checkout_force_parity(compat_repo: Path):
 def test_compat_detached_head_parity(compat_repo: Path):
     """git reads pygit's detached HEAD: no branch, HEAD at the commit checked out."""
     (compat_repo / "f.txt").write_text("v1", encoding="utf-8")
-    c1 = _commit_pygit(compat_repo, "c1")
+    c1 = commit_all(compat_repo, "c1")
 
     (compat_repo / "f.txt").write_text("v2", encoding="utf-8")
-    _commit_pygit(compat_repo, "c2")
+    commit_all(compat_repo, "c2")
 
     # Detached checkout via PyGit
     checkout(compat_repo, c1)
@@ -240,11 +221,7 @@ def test_repo_states_reach(feature: str):
     assert share(draws(repo_states()), has) >= least
 
 
-def _git(repo: Path, *args: str, stdin: str | None = None, env: dict | None = None) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=repo, input=stdin, capture_output=True, text=True, check=True,
-        env=env or DIFF_ENV,
-    ).stdout
+_git = partial(git_out, env=DIFF_ENV)
 
 
 HEAD_STATES = ["branch", "detached", "unborn"]
@@ -391,7 +368,7 @@ def test_checkout_rejects_targets_that_are_not_commits_like_git(
     """Every way to name something that is not a commit is refused, as by git, before
     anything changes."""
     (compat_repo / "f.txt").write_text("f\n", encoding="utf-8")
-    _commit_pygit(compat_repo, "c1")
+    commit_all(compat_repo, "c1")
     names = {
         "tree": _git(compat_repo, "rev-parse", "HEAD^{tree}").strip(),
         "blob": _git(compat_repo, "rev-parse", "HEAD:f.txt").strip(),
