@@ -2,6 +2,7 @@
 Unit tests for worktree <-> blob conversion helpers in pygit.core.worktree.
 """
 
+from dataclasses import replace
 import os
 from pathlib import Path
 import stat
@@ -237,12 +238,20 @@ def _stage(root: Path, rel: str) -> IndexEntry:
     return IndexEntry.from_stat(rel, hash_object("blob", data)[0], os.lstat(root / rel))
 
 
-def _same_size_edit_keeping_mtime(path: Path, new_content: bytes) -> None:
-    """Change content without changing size or mtime (what an editor can do within one tick)."""
+def _edit_under_the_same_stat(root: Path, rel: str, new_content: bytes) -> IndexEntry:
+    """
+    Change rel's content so that its stat is exactly what the returned entry recorded:
+    the edit the stat check cannot see (one within a tick of the file system's clock).
+    The size and mtime are kept; the ctime, which a real write moves and no call can set
+    back, is taken into the entry as it is after the edit, with the old content's sha.
+    """
+    old_sha = _stage(root, rel).sha1
+    path = root / rel
     st = os.lstat(path)
     assert len(new_content) == st.st_size
     path.write_bytes(new_content)
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    return IndexEntry.from_stat(rel, old_sha, os.lstat(path))
 
 
 def _index_written_after(path: Path) -> int:
@@ -304,24 +313,42 @@ def test_is_modified_content_change_with_different_size(tmp_path: Path):
 
 def test_is_modified_same_stat_edit_is_trusted_when_not_racy(tmp_path: Path):
     """
-    Documents the accepted trade-off of the stat cache (git behaves the same way):
-    if size and mtime are unchanged and the entry is not racy, content is not re-read.
+    The accepted trade-off of the stat cache, as in git: when every field git compares
+    is what the index recorded and the entry is not racy, the content is not read again.
     """
     f = tmp_path / "f.txt"
     f.write_bytes(b"one\n")
-    entry = _stage(tmp_path, "f.txt")
-    index_mtime = _index_written_after(f)
-    _same_size_edit_keeping_mtime(f, b"ONE\n")
-    assert is_modified(tmp_path, entry, index_mtime_ns=index_mtime) is False
+    entry = _edit_under_the_same_stat(tmp_path, "f.txt", b"ONE\n")
+    assert is_modified(tmp_path, entry, index_mtime_ns=_index_written_after(f)) is False
+
+
+# git's stat fields (statinfo.c match_stat_data, default build). ctime_ns and dev are
+# recorded but not compared, as git compares them only in builds with USE_NSEC/USE_STDEV.
+COMPARED_STAT_FIELDS = ["file_size", "mtime_s", "mtime_ns", "ctime_s", "ino", "uid", "gid"]
+
+
+@pytest.mark.parametrize("field", COMPARED_STAT_FIELDS + ["ctime_ns", "dev"])
+def test_is_modified_reads_the_file_when_a_compared_stat_field_differs(tmp_path: Path, field: str):
+    """
+    A difference in any field git compares makes the stat untrustworthy and the file is
+    read, so an edit that kept the size and the mtime is still found (a tool that restores
+    the mtime still moves the ctime; a file renamed into place has another inode). A field
+    git does not compare leaves the stat trusted, as in git, which reads the same index.
+    """
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"one\n")
+    entry = _edit_under_the_same_stat(tmp_path, "f.txt", b"ONE\n")
+    recorded = replace(entry, **{field: getattr(entry, field) ^ 1})
+    seen = is_modified(tmp_path, recorded, index_mtime_ns=_index_written_after(f))
+    assert seen is (field in COMPARED_STAT_FIELDS)
 
 
 def test_is_modified_same_stat_edit_is_detected_when_racy(tmp_path: Path):
     """Racy-git rule: file mtime >= index mtime means the stat cannot be trusted, so hash."""
     f = tmp_path / "f.txt"
     f.write_bytes(b"one\n")
-    entry = _stage(tmp_path, "f.txt")
     index_mtime = _index_written_same_tick(f)
-    _same_size_edit_keeping_mtime(f, b"ONE\n")
+    entry = _edit_under_the_same_stat(tmp_path, "f.txt", b"ONE\n")
     assert is_modified(tmp_path, entry, index_mtime_ns=index_mtime) is True
 
 
@@ -334,8 +361,7 @@ def test_is_modified_same_stat_edit_is_detected_when_racy_within_the_second(tmp_
     f.write_bytes(b"one\n")
     second = 1_700_000_000 * 10**9
     os.utime(f, ns=(second + 100_000_000, second + 100_000_000))
-    entry = _stage(tmp_path, "f.txt")
-    _same_size_edit_keeping_mtime(f, b"ONE\n")
+    entry = _edit_under_the_same_stat(tmp_path, "f.txt", b"ONE\n")
     assert is_modified(tmp_path, entry, index_mtime_ns=second + 500_000_000) is True
 
 

@@ -618,10 +618,9 @@ def _edit_in_the_same_tick(repo: Path, content: bytes) -> None:
 
 
 def _git_unstaged(repo: Path) -> str:
-    """Files git sees as changed in the worktree. core.trustctime=false: git then judges an
-    entry by its size and mtime only, as pygit does; the ctime that a real write sets (and
-    os.utime cannot) would otherwise reveal some edits to git by the clock, not by the index."""
-    git = ["git", "--git-dir", str(repo / ".pygit"), "--work-tree", str(repo), "-c", "core.trustctime=false"]
+    """Files git sees as changed in the worktree, with git's default stat check (the
+    ctime included, which pygit compares too, in whole seconds as git does)."""
+    git = ["git", "--git-dir", str(repo / ".pygit"), "--work-tree", str(repo)]
     return subprocess.run(git + ["diff", "--name-only"], capture_output=True, text=True, check=True).stdout
 
 

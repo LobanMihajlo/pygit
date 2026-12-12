@@ -330,6 +330,26 @@ def is_gone(repo_root: Path, rel_path: str) -> bool:
     return False
 
 
+def _same_stat(entry: IndexEntry, stat_res: os.stat_result) -> bool:
+    """
+    Whether a file's stat is the one the index entry recorded, by the fields git compares
+    (statinfo.c match_stat_data, default build): size, modification time, change time
+    (whole seconds), inode, owner and group.
+    Size and mtime alone are not enough: a tool that rewrites a file and then restores
+    its old mtime (rsync -a, cp -p, tar, touch -r) leaves both as they were, and an edit
+    of the same size would be trusted as unchanged; checkout would then overwrite it
+    without a word. Such a write still changes the ctime (the kernel sets it on every
+    change and no call can set it back), and a file replaced by another (rsync's rename)
+    has a new inode. The device is not compared, as in git (only with USE_STDEV).
+    The values are taken through IndexEntry.from_stat, so they are cut to 32 bits
+    exactly as the stored ones were.
+    """
+    now = IndexEntry.from_stat(entry.path, entry.sha1, stat_res)
+    return (now.file_size, now.mtime_s, now.mtime_ns, now.ctime_s, now.ino, now.uid, now.gid) == (
+        entry.file_size, entry.mtime_s, entry.mtime_ns, entry.ctime_s, entry.ino, entry.uid, entry.gid
+    )
+
+
 def is_modified(
     repo_root: Path,
     entry: IndexEntry,
@@ -337,8 +357,8 @@ def is_modified(
 ) -> bool:
     """
     Check if a tracked index entry is modified in the working tree.
-    Compares mode, file size, timestamps (seconds and nanoseconds),
-    and applies Git's racy-entry rule by hashing disk content.
+    Compares the mode and git's stat fields (_same_stat), and applies git's racy-entry
+    rule by hashing the disk content.
     """
     disk_path = Path(repo_root) / entry.path
     if symlinked_parent(repo_root, entry.path) is not None:
@@ -354,8 +374,8 @@ def is_modified(
     if git_mode_from_stat(stat_res.st_mode) != entry.mode:
         return True
 
-    # Fast path (regular files only): if size and mtime are exactly what the index
-    # recorded, the content is assumed unchanged and is not re-hashed. This is unsafe
+    # Fast path (regular files only): if the stat is the one the index recorded
+    # (_same_stat), the content is assumed unchanged and is not re-hashed. This is unsafe
     # for "racy" entries: a file modified in the same second in which the index was
     # written can keep an identical stat, so such files are always re-hashed. The
     # second, not the nanosecond, is git's unit here (its default build ignores the
@@ -364,13 +384,7 @@ def is_modified(
     # index is rewritten (smudge_racy_entries), and an empty file costs nothing to hash.
     if entry.mode != MODE_SYMLINK:
         is_racy = index_mtime_ns is not None and _second(stat_res.st_mtime_ns) >= _second(index_mtime_ns)
-        if (
-            not is_racy
-            and entry.file_size != 0
-            and stat_res.st_size == entry.file_size
-            and (int(stat_res.st_mtime) & 0xFFFFFFFF) == entry.mtime_s
-            and stat_res.st_mtime_ns % 1_000_000_000 == entry.mtime_ns
-        ):
+        if not is_racy and entry.file_size != 0 and _same_stat(entry, stat_res):
             return False
 
     # Slow path: hash what is on disk (file content, or symlink target) and compare.
