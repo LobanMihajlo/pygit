@@ -32,11 +32,11 @@ Production code is classified into **Core** (named algorithms and data formats),
 
 > [!NOTE]
 > **Line Count Breakdown**:
-> - **Core**: 3,053 code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/merge.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `core/gc.py`, `core/config.py`, `storage/objects.py`, `storage/lockfile.py`. Of these, 47 lines are used only by the tests: `apply_patch` in `algo/diff.py` (38), which applies an edit script and is the oracle of the property test $\text{apply}(A, \text{diff}(A, B)) == B$ (DD 6.3), and `Index.replace_with`, `Index.get_stage` and `Index.write_to` in `core/index.py` (9), with which tests build and read index states directly. The pygit commands run the other 3,006.
-> - **Judgment**: 755 code lines across `core/log.py`, `core/worktree.py`, `core/branch.py`, `core/identity.py`, `core/add.py`, `names.py`, `storage/fs.py`.
-> - **Core + Judgment**: **3,808 code lines**.
-> - **Excluded**: 969 code lines (`cli.py`, `errors.py`, `core/commands/*`, `core/init.py`, package `__init__.py`/`__main__.py`).
-> - **Total production code**: **4,777 code lines**.
+> - **Core**: 3,056 code lines across `algo/diff.py`, `algo/graph.py`, `algo/merge.py`, `core/diff.py`, `core/index.py`, `core/checkout.py`, `core/merge.py`, `core/refs.py`, `core/tree.py`, `core/commit.py`, `core/gc.py`, `core/config.py`, `storage/objects.py`, `storage/lockfile.py`. Of these, 47 lines are used only by the tests: `apply_patch` in `algo/diff.py` (38), which applies an edit script and is the oracle of the property test $\text{apply}(A, \text{diff}(A, B)) == B$ (DD 6.3), and `Index.replace_with`, `Index.get_stage` and `Index.write_to` in `core/index.py` (9), with which tests build and read index states directly. The pygit commands run the other 3,009.
+> - **Judgment**: 756 code lines across `core/log.py`, `core/worktree.py`, `core/branch.py`, `core/identity.py`, `core/add.py`, `names.py`, `storage/fs.py`.
+> - **Core + Judgment**: **3,812 code lines**.
+> - **Excluded**: 993 code lines (`cli.py`, `errors.py`, `core/commands/*`, `core/init.py`, package `__init__.py`/`__main__.py`).
+> - **Total production code**: **4,805 code lines**.
 
 #### Detailed Code Classification by File
 
@@ -47,7 +47,7 @@ Production code is classified into **Core** (named algorithms and data formats),
 | `pygit/algo/merge.py` | 225 | **Core** | Three-way line merge over two Myers diffs; conflicts narrowed by a diff of ours against theirs and joined when close, like `git merge`; conflict markers (DD Section 5.3), with CRLF line ends where git uses them |
 | `pygit/core/diff.py` | 286 | **Core** | Tree/index/worktree comparison (stat fast path), one change type per file, binary detection, git patch and `--numstat` output with git's path quoting, the comparison an argument list names (pathspec patterns refused) |
 | `pygit/core/index.py` | 326 | **Core** | Git index v2 binary codec (stages 0–3, padding, canonical order, SHA-1 trailer; optional extensions skipped, required ones refused); file/directory rule via per-directory entry counts; conflict stages set per path; `update_index` read-modify-write under `index.lock` with racy-entry smudging; `replace_with`, `get_stage`, `write_to` (used only by the tests) |
-| `pygit/core/checkout.py` | 337 | **Core** | Two-tree switch planner (git's `read-tree -m` rules: carry local changes, refuse conflicts, untracked-file checks) and executor under `HEAD.lock` and `index.lock`; target resolution like git's (`HEAD`, or no target, keeps the branch checked out) |
+| `pygit/core/checkout.py` | 340 | **Core** | Two-tree switch planner (git's `read-tree -m` rules: carry local changes, refuse conflicts, untracked-file checks) and executor under `HEAD.lock` and `index.lock`; target resolution like git's (`HEAD`, or no target, keeps the branch checked out) |
 | `pygit/core/merge.py` | 418 | **Core** | Pure 3-way tree-merge planner (file/directory, mode and type conflicts), stage 1/2/3 indexing, fast-forward as a switch, merge state, git's default merge message, `--abort` as `reset --merge` |
 | `pygit/core/refs.py` | 265 | **Core** | Ref name rules and resolution order, compare-and-swap ref updates under `LockFile`, `HEAD.lock` held for a command's whole run (DD 4.2), merge-state files, commit resolution, splitting a command's words into revisions and paths as git does |
 | `pygit/core/tree.py` | 109 | **Core** | Tree codec with git canonical sort order and safe-name checks; bottom-up Merkle tree construction |
@@ -57,7 +57,7 @@ Production code is classified into **Core** (named algorithms and data formats),
 | `pygit/storage/objects.py` | 82 | **Core** | Content-addressed loose object store, atomic object write, typed read errors (missing, unreadable, corrupt), SHA checks and abbreviation |
 | `pygit/storage/lockfile.py` | 94 | **Core** | Lock-file protocol (`O_EXCL`, atomic rename commit point, stale-lock error, `read_existing`) |
 | `pygit/core/log.py` | 152 | **Judgment** | Loading the commit graph from storage; the start of `log` (one revision, no paths); date-ordered history traversal; unreadable parents are errors; git's log formats (full and oneline, git's date format, message lines, tab expansion, the `encoding` header) |
-| `pygit/core/worktree.py` | 265 | **Judgment** | Worktree rules: path conversion (pathspec patterns refused), scanning, nested repositories, reading a path as git stores it, stat-based change check by git's fields (size, mtime, ctime, inode, owner) with racy-git handling, paths beyond a symlink, materialization |
+| `pygit/core/worktree.py` | 266 | **Judgment** | Worktree rules: path conversion (pathspec patterns refused), scanning, nested repositories, reading a path as git stores it, stat-based change check by git's fields (size, mtime, ctime, inode, owner) with racy-git handling, paths beyond a symlink, materialization |
 | `pygit/core/branch.py` | 117 | **Judgment** | Branch listing (`-v` columns by terminal width), creation (name rules, refs in the way, existence re-checked under the lock, never force-moving the current branch), deletion (refuses an unmerged branch unless forced) |
 | `pygit/core/identity.py` | 93 | **Judgment** | Author/committer identity and date resolution (flags, config files, date and timezone ranges) |
 | `pygit/core/add.py` | 23 | **Judgment** | `add`: patterns refused, stat before read, stage files and deletions inside `update_index` |
@@ -66,19 +66,19 @@ Production code is classified into **Core** (named algorithms and data formats),
 | `pygit/core/commands/branch.py` | 134 | Excluded | `BranchCommand` CLI adapter: `ListBranches`, `CreateBranch`, `DeleteBranches` |
 | `pygit/core/commands/log.py` | 135 | Excluded | `LogCommand` CLI adapter with typed `LogOptions`: options anywhere before `--`, `-<n>`, counts read as git reads them, error messages |
 | `pygit/core/commands/commit.py` | 99 | Excluded | `CommitCommand` CLI adapter with typed `CommitOptions` |
-| `pygit/core/commands/diff.py` | 97 | Excluded | `DiffCommand` CLI adapter with typed `DiffOptions` |
-| `pygit/core/commands/checkout.py` | 89 | Excluded | `CheckoutCommand` CLI adapter: `SwitchTo` (no target: HEAD as it is), `CreateAndSwitch` |
+| `pygit/core/commands/diff.py` | 104 | Excluded | `DiffCommand` CLI adapter with typed `DiffOptions` |
+| `pygit/core/commands/checkout.py` | 93 | Excluded | `CheckoutCommand` CLI adapter: `SwitchTo` (no target: HEAD as it is), `CreateAndSwitch` |
 | `pygit/core/commands/merge.py` | 76 | Excluded | `MergeCommand` CLI adapter: `MergeTarget`, `AbortMerge` |
 | `pygit/core/commands/gc.py` | 59 | Excluded | `GcCommand` CLI adapter: dry run by default, `--prune` |
 | `pygit/core/commands/init.py` | 39 | Excluded | `InitCommand` CLI adapter with typed `InitOptions` |
 | `pygit/core/commands/add.py` | 38 | Excluded | `AddCommand` CLI adapter with typed `AddOptions` |
-| `pygit/core/commands/base.py` | 22 | Excluded | `BaseCommand` abstract class (with git's exit code for a usage error); `CommandLineError` with git's exit code |
+| `pygit/core/commands/base.py` | 23 | Excluded | `BaseCommand` abstract class (with git's exit code for a usage error); `CommandLineError` with git's exit code |
 | `pygit/core/init.py` | 12 | Excluded | Repository directory layout |
-| `pygit/cli.py` | 86 | Excluded | Top-level parser, subcommand registry, the one error handler, exit codes |
+| `pygit/cli.py` | 98 | Excluded | Top-level parser, subcommand registry, the one error handler, exit codes |
 | `pygit/errors.py` | 16 | Excluded | `PygitError` (message and git's exit code), warnings |
 | Package boilerplate & exports | 67 | Excluded | `__init__.py`, `__main__.py`, package re-exports |
-| **Total Core + Judgment** | **3,808** | | |
-| **Total Production Code** | **4,777** | | |
+| **Total Core + Judgment** | **3,812** | | |
+| **Total Production Code** | **4,805** | | |
 
 ---
 
@@ -319,9 +319,9 @@ Every test runs with git's and pygit's user and system configuration blocked, an
 
 ### Results at a Given Commit
 
-Measured on 2026-12-12 (Linux, Python 3.12, 22 CPU cores), with git 2.56.1 as the reference for the comparison tests (`pytest` prints the git it uses in its header). These numbers are a record of those runs, not a guarantee for later commits: re-run the commands above to check. The tests ran at the commit that refuses pathspec patterns; performance and mutation testing at the commit before it (2e3bc37), as that commit changes none of the mutated files and adds only a check of the paths given to `add` and `diff`.
+Measured on 2026-12-12 (Linux, Python 3.12, 22 CPU cores), with git 2.56.1 as the reference for the comparison tests (`pytest` prints the git it uses in its header). These numbers are a record of those runs, not a guarantee for later commits: re-run the commands above to check. The tests ran at the commit that reads option values and `--` as git does; performance and mutation testing at an earlier commit (2e3bc37), as the commits since change none of the mutated files and only how command lines and paths are read.
 
-**Tests.** 2,126 passed in the default run: 965 unit, 1,005 compat, 117 fault, 32 property, and 7 work-count tests (`tests/performance/test_work.py`); plus 16 performance tests, all passed.
+**Tests.** 2,168 passed in the default run: 983 unit, 1,029 compat, 117 fault, 32 property, and 7 work-count tests (`tests/performance/test_work.py`); plus 16 performance tests, all passed.
 
 **Mutation testing.** 1,530 mutants. 1,436 killed and 53 timed out (a timeout counts as caught: the mutant made a loop run until mutmut's limit); 2 were marked suspicious, and their tests fail (the mutant runs out of memory). One more survived the run: a `_middle_snake` mutant that chose another shortest diff than git on files of repeated lines; an example added to the comparison with `git diff --minimal` kills it (re-run by name). In all 1,492 caught (97.5%). The 38 survivors are equivalent mutants: no input makes the mutated program behave differently, so no test can catch them. Those in `algo/` and `core/config.py` were also run against the original on 4,000 diff pairs, 4,000 merge triples and 6,000 config files, with identical results.
 

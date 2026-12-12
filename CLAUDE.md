@@ -206,11 +206,20 @@ reads it via `git --git-dir=.pygit`.
 - No combined diff (DD 3.5.4): while a path is unmerged, `pygit diff` prints
   `* Unmerged path <path>` for it, git a `diff --cc` patch (test in
   `tests/compat/test_compat_merge.py`).
-- No pathspec patterns (DD 3.5.4): a path with `*`, `?` or `[` is a glob to git, which takes
-  every path it fits; `add` and `diff` refuse it (128, `PathspecPatternError` in
-  `core/worktree.py`) before reading or writing anything, even when a file has that very
-  name (it is still reached through its directory or `add .`); `log` refuses it as a path.
-  Tests in `tests/unit/test_add.py`, `tests/unit/test_diff.py`, `tests/unit/test_log.py`.
+- No pathspec patterns (DD 3.5.4): a path with `*`, `?`, `[` or `\` is a glob to git
+  (`\` escapes the next character), and one starting with `:` is magic (`:/f`, `:!f`);
+  git takes every path it fits. `add` and `diff` refuse it (128, `PathspecPatternError` in
+  `core/worktree.py`, `names.is_pathspec_pattern`) before reading or writing anything,
+  even when a file has that very name (it is still reached through its directory or
+  `add .`); `checkout` refuses it naming the cause (1); `log` refuses it as a path. A word
+  git first tries as a revision (`:f.txt`) is refused as revision syntax without `--`.
+  Tests in `tests/unit/test_add.py`, `tests/unit/test_diff.py`, `tests/unit/test_checkout.py`,
+  `tests/unit/test_log.py`.
+- A trailing `/` (DD 3.5.4): git matches `x/` only to a directory (`add f.txt/` is refused,
+  `add lnk/` is beyond a symlink, `diff -- f.txt/` shows nothing); pygit reads the path
+  without it (it stages f.txt, the symlink lnk, and shows f.txt's diff).
+- Detached HEAD in `branch` and `branch -v` (DD 3.5.4): no `* (no branch)` row (git with a
+  reflog: `* (HEAD detached at <sha>)`); only branches are listed.
 - `checkout` of the current branch with the index file deleted (DD 3.5.4): git takes it for
   a first checkout and refuses (1), the branch's files being untracked in the worktree;
   pygit reads the missing index as empty, writes it so, keeps every file and exits 0 (test
