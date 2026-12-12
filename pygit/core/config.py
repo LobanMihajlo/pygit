@@ -12,7 +12,7 @@ The syntax, as git reads it:
   and only its line end may follow it (no comment).
   A key before any section is read as 'key', with no section.
 - In a value: '#' or ';' outside quotes starts a comment; whitespace outside quotes is
-  dropped at both ends, and inside becomes one space per character; `"..."` keeps its
+  dropped at both ends, and inside kept as it is (a tab stays a tab); `"..."` keeps its
   text as it is; the escapes are \\t, \\n, \\b, \\\\ and \\" (any other is an error);
   '\\' at the end of a line joins the next line. A quote left open is an error.
 - A value ends at a NUL byte (git uses it as a C string).
@@ -153,9 +153,9 @@ class _Reader:
             if comment:
                 continue
             if c in _SPACE and not quoted:
-                if out:  # whitespace before the value is dropped
+                if out:  # whitespace before the value is dropped; inside it, kept as it is
                     trim_at = len(out) if trim_at is None else trim_at
-                    out.append(ord(" "))
+                    out.append(c)
                 continue
             if not quoted and c in b"#;":
                 comment = True

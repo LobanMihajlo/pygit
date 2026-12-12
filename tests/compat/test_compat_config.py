@@ -50,7 +50,7 @@ CONFIG_FILES = [
     pytest.param(b'[user]\nname = "Ivan ; not # a comment"\n', id="comment_characters_in_quotes"),
     pytest.param(b"[User]\nNAME = Ivan\n", id="names_without_case"),
     pytest.param(b"[user]\nname=Ivan\n", id="no_spaces_around_equals"),
-    pytest.param(b"[user]\nname =   Ivan \t  Petrenko   \n", id="whitespace_at_the_ends_dropped_inside_one_space_each"),
+    pytest.param(b"[user]\nname =   Ivan \t  Petrenko   \n", id="whitespace_at_the_ends_dropped_inside_kept"),
     pytest.param(b'[user]\nname = " a  b "\n', id="whitespace_in_quotes_kept"),
     pytest.param(b'[user]\nname = "a" b "c"\n', id="quoted_and_bare_parts_joined"),
     pytest.param(b'[user]\nname = a\\"b\\\\c\\td\\ne\\bf\n', id="the_five_escapes"),

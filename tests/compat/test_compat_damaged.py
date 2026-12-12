@@ -193,10 +193,22 @@ OTHER_CAUSE = {
 }
 
 
+# (command id, damage) -> (pygit's exit code, the exit codes git releases give), with the reason.
+GIT_RELEASES_DIFFER = {
+    # A commit whose object file is corrupt: older git releases die on it (128), as pygit
+    # does; newer ones read it as a missing object and go on as for one (see
+    # missing_head_commit above): branch -v leaves that branch out (0), checkout switches
+    # as if from an empty tree and finds the staged files in the way (1).
+    ("branch_verbose", "corrupt_head_commit"): (128, {128, 0}),
+    ("checkout", "corrupt_head_commit"): (128, {128, 1}),
+}
+
+
 def test_every_listed_difference_is_a_pair_of_the_table():
     commands = {p.id for p in COMMANDS}
     pairs = {(c, d) for c in commands for d in DAMAGES}
-    assert set(DIFFERENT_CHECK) <= pairs and set(OTHER_CAUSE) <= pairs
+    assert set(DIFFERENT_CHECK) <= pairs and set(OTHER_CAUSE) <= pairs and set(GIT_RELEASES_DIFFER) <= pairs
+    assert not set(DIFFERENT_CHECK) & set(GIT_RELEASES_DIFFER)
 
 
 def _state(repo: Path, args: list[str]) -> dict[str, bytes | None]:
@@ -242,6 +254,10 @@ def test_command_on_a_damaged_repository_matches_git(
             assert OTHER_CAUSE.get((command, damage), broken.marker) in err.splitlines()[0]
         if (command, damage) in DIFFERENT_CHECK:
             assert (code, git.returncode) == DIFFERENT_CHECK[command, damage]
+            assert _state(history, args) == _state(git_copy, args)
+        elif (command, damage) in GIT_RELEASES_DIFFER:
+            pygit_code, git_codes = GIT_RELEASES_DIFFER[command, damage]
+            assert (code, git.returncode in git_codes) == (pygit_code, True)
             assert _state(history, args) == _state(git_copy, args)
         else:
             assert (code, _state(history, args)) == (git.returncode, _state(git_copy, args))

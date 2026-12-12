@@ -312,11 +312,11 @@ Every test runs with git's and pygit's user and system configuration blocked, an
 
 ### Results at a Given Commit
 
-Measured on 2026-12-13 at the commit that follows `3dd6902`, the one that added these numbers (Linux, Python 3.12, git 2.43.0 as the reference for the comparison tests, 22 CPU cores). They are a record of that run, not a guarantee for later commits: re-run the commands above to check.
+Measured on 2026-12-13 (Linux, Python 3.12, 22 CPU cores). The tests ran at the commit that follows `4ada587`, the one that added these numbers, with git 2.56.1 as the reference for the comparison tests (`pytest` prints the git it uses in its header). Mutation testing and the performance tests ran at `4ada587` with git 2.43.0; of the mutated files only `core/config.py` changed since, and its mutants were run again at the later commit with git 2.56.1. These numbers are a record of those runs, not a guarantee for later commits: re-run the commands above to check.
 
 **Tests.** 2,009 passed in the default run: 914 unit, 947 compat, 109 fault, 32 property, and 7 work-count tests (`tests/performance/test_work.py`); plus 16 performance tests, all passed.
 
-**Mutation testing.** 1,532 mutants. 1,448 killed and 43 timed out (a timeout counts as caught: the mutant made a loop run until mutmut's limit); 2 were marked suspicious, and their tests fail (the mutant runs out of memory). One more survived the run: a `_middle_snake` mutant that chose another shortest diff than git on files of repeated lines; an example added to the comparison with `git diff --minimal` kills it (re-run by name). In all 1,494 caught (97.5%). The 38 survivors are equivalent mutants: no input makes the mutated program behave differently, so no test can catch them. Those in `algo/` and `core/config.py` were also run against the original on 4,000 diff pairs, 4,000 merge triples and 6,000 config files, with identical results.
+**Mutation testing.** 1,530 mutants. 1,446 killed and 43 timed out (a timeout counts as caught: the mutant made a loop run until mutmut's limit); 2 were marked suspicious, and their tests fail (the mutant runs out of memory). One more survived the run: a `_middle_snake` mutant that chose another shortest diff than git on files of repeated lines; an example added to the comparison with `git diff --minimal` kills it (re-run by name). In all 1,492 caught (97.5%). The 38 survivors are equivalent mutants: no input makes the mutated program behave differently, so no test can catch them. Those in `algo/` and `core/config.py` were also run against the original on 4,000 diff pairs, 4,000 merge triples and 6,000 config files, with identical results.
 
 | Module | Survivors | Why each one is equivalent |
 | :--- | :---: | :--- |

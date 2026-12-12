@@ -481,11 +481,11 @@ def test_commit_refuses_a_packfile_alone(packable_history: Path, capsys):
 
 
 def test_a_packed_refs_file_without_refs_is_accepted(packable_history: Path):
-    """git branch -D leaves packed-refs with only its header line, even when nothing was
-    ever packed: the repository is an ordinary one."""
+    """A packed-refs file with only its header line packs nothing: the repository is an
+    ordinary one. Some git releases leave such a file after `git branch -D`, even when
+    nothing was ever packed; the file here is the one they write."""
     _pack(packable_history, "branch", "-D", "other")
-    packed_refs = packable_history / ".pygit" / "packed-refs"
-    assert packed_refs.read_bytes().startswith(b"# pack-refs with:")
+    (packable_history / ".pygit" / "packed-refs").write_bytes(b"# pack-refs with: peeled fully-peeled sorted \n")
     assert main(["commit", "-m", "x", "--date", PACKED_DATE]) == 0
     count = subprocess.run(["git", "--git-dir=.pygit", "rev-list", "--count", "main"], cwd=packable_history,
                            check=True, capture_output=True, text=True).stdout

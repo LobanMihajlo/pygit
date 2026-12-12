@@ -62,6 +62,13 @@ _isolate_from_the_machine()
 MUTMUT_MEMORY_LIMIT = 2 * 1024**3
 
 
+def pytest_report_header() -> str:
+    """The git the comparison tests use as their oracle: git releases differ at the
+    edges, so a result holds for the release it was compared with."""
+    version = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout.strip()
+    return f"oracle: {version} ({shutil.which('git')})"
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """
     Apply MUTMUT_MEMORY_LIMIT when running under mutmut, which sets MUTANT_UNDER_TEST in
