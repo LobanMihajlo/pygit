@@ -3,7 +3,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Zero Runtime Dependencies](https://img.shields.io/badge/dependencies-standard--library--only-brightgreen.svg)](#architecture-overview)
-[![Tests](https://img.shields.io/badge/tests-2009%20%2B%2016%20performance-success.svg)](#results-at-a-given-commit)
+[![Tests](https://img.shields.io/badge/tests-2176%20%2B%2016%20performance-success.svg)](#results-at-a-given-commit)
 
 **PyGit** is a clean-room, Git-compatible version control engine written in pure Python 3.12 using **only the Python standard library for runtime execution** (zero external runtime dependencies).
 
