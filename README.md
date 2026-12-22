@@ -289,6 +289,7 @@ PyGit contains an extensive, multi-layered automated test suite ensuring byte-le
 ```bash
 pytest                      # the full suite, a few minutes
 pytest -m performance       # performance tests (deselected by default)
+python tests/performance/compare_with_git.py   # pygit's times next to git's
 mutmut run && mutmut results   # mutation testing, about 40 minutes
 ruff check .                # lint (unused names, undefined names)
 mypy pygit                  # type check of the production code
@@ -314,12 +315,12 @@ Every test runs with git's and pygit's user and system configuration blocked, an
   ```bash
   pytest tests/property/ -v
   ```
-- **Performance Tests (`tests/performance/`, DD Section 6.5)**: the DD's scenarios (add and commit of 2,000 files, Myers diff of a 1 MB file, `merge3` of 10,000 lines, merge base in a 5,000-commit DAG, reading 1,000 objects) plus an index of 50,000 entries. Each has a time budget several times the measured time, and checks its result against an oracle that does not depend on the code under test (git's tree SHA, `git merge-file`, the known fork point). A **scaling** check times every linear step at input size $n$ and $2n$: the ratio must stay below 2.5, which a quadratic step (ratio near 4) does not. Deselected by default (`-m performance` runs them). `test_work.py` there counts work instead of time (fsync calls, Python instructions, parent lists read), so its bounds are exact and it runs by default.
+- **Performance Tests (`tests/performance/`, DD Section 6.5)**: the DD's scenarios (add and commit of 2,000 files, Myers diff of a 1 MB file, `merge3` of 10,000 lines, merge base in a 5,000-commit DAG, reading 1,000 objects) plus an index of 50,000 entries. Each has a time budget several times the measured time, and checks its result against an oracle that does not depend on the code under test (git's tree SHA, `git merge-file`, the known fork point). A **scaling** check times every linear step at input size $n$ and $2n$: the ratio must stay below 2.5, which a quadratic step (ratio near 4) does not. Deselected by default (`-m performance` runs them). `test_work.py` there counts work instead of time (fsync calls, Python instructions, parent lists read), so its bounds are exact and it runs by default. `compare_with_git.py` there is a script, not a test: it times pygit's commands next to git's ([results](#results-at-a-given-commit)).
 - **Mutation Testing (DD Section 6.4)**: `mutmut` mutates `algo/`, `storage/objects.py`, `storage/lockfile.py` and `core/config.py` (configured in `pyproject.toml`) and runs the tests that cover each mutated function. The DD's target is a mutation score of at least 85%, with surviving mutants reviewed by hand. Under mutmut, `tests/conftest.py` caps each test process at 2 GB of address space (enforced on Linux), so a mutant that loops while allocating fails with `MemoryError` instead of exhausting the machine's memory.
 
 ### Results at a Given Commit
 
-Measured on 2026-12-12 and 2026-12-13 (Linux, Python 3.12, 22 CPU cores), with git 2.56.1 as the reference for the comparison tests (`pytest` prints the git it uses in its header). These numbers are a record of those runs, not a guarantee for later commits: re-run the commands above to check. The tests ran at the commit that refuses `checkout --branch` and a branch named twice in `branch -d`; performance and mutation testing at an earlier commit (2e3bc37), as the commits since change none of the mutated files and only how command lines and paths are read.
+Measured on 2026-12-12 and 2026-12-13 (Linux, Python 3.12, 22 CPU cores), with git 2.56.1 as the reference for the comparison tests (`pytest` prints the git it uses in its header). These numbers are a record of those runs, not a guarantee for later commits: re-run the commands above to check. The tests ran at the commit that refuses `checkout --branch` and a branch named twice in `branch -d`; mutation testing at an earlier commit (2e3bc37), as the commits since change none of the mutated files and only how command lines and paths are read.
 
 **Tests.** 2,176 passed in the default run: 983 unit, 1,037 compat, 117 fault, 32 property, and 7 work-count tests (`tests/performance/test_work.py`); plus 16 performance tests, all passed.
 
@@ -333,21 +334,45 @@ Measured on 2026-12-12 and 2026-12-13 (Linux, Python 3.12, 22 CPU cores), with g
 | `storage/objects.py` | 3 | `"ascii"` spelled `"ASCII"` (twice); a read size of 65,537 instead of 65,536 bytes in a loop that reads to the end |
 | `storage/lockfile.py` | 1 | a read size of 4,097 instead of 4,096 bytes in a loop that reads to the end |
 
-**Performance.** Whole-test times (input generation and the oracle included) against the budgets of the timed operation; the performance tests ran alone on the machine:
+**Performance.** Measured on 2026-12-22 at commit 423d827 (Intel Core Ultra 7 155H, NVMe disk with ext4), with nothing else running. All 16 performance tests passed. The times are of the operation alone, without generating the input and checking the result, and are the middle of three runs:
 
-| Scenario | Budget | Whole test |
-| :--- | :--- | :---: |
-| `add` + `commit` of 2,000 files | add < 30 s, commit < 2 s | 3.69 s |
-| Reading 1,000 objects of 8–32 KB | < 2 s | 2.83 s |
-| Myers diff of 1 MB, 400 changes | < 2 s; peak memory < 150 MB | 0.05 s; 0.41 s |
-| Myers diff of a rewritten file / of a rewritten block in a large file | < 2 s; peak memory < 150 MB | 0.20 s / 0.74 s |
-| Myers diff of lines that all match somewhere | < 3 s; peak memory < 20 MB | 54.08 s |
-| Hunks of a large file with many changes | < 2 s | 0.39 s |
-| `merge3` of 10,000 lines | < 2 s | 0.06 s |
-| Merge base in a 5,000-commit DAG | < 2 s | 0.01 s |
-| Index of 50,000 entries | < 2 s | 0.35 s |
+| Scenario | What the time consists of | Budget | Measured |
+| :--- | :--- | :---: | :---: |
+| `add` of 2,000 new files | reading, SHA-1, zlib, and two fsyncs per object | < 30 s | 3.29 s |
+| `commit` of these files | building and writing 41 trees and a commit | < 2 s | 0.13 s |
+| Reading 1,000 objects of 8–32 KB | zlib decompression and the SHA-1 check | < 2 s | 0.24 s |
+| Myers diff of 1 MB (20,000 lines), 400 changes | the search between scattered changes | < 2 s | 0.03 s |
+| Myers diff of a rewritten file (10,000 lines) | no line in common, so no search is needed | < 2 s | 0.05 s |
+| Myers diff of a rewritten block (3,000 of 40,000 lines) | trimming the equal start and end | < 2 s | 0.06 s |
+| Myers diff of 4,000 lines that all match somewhere | the search itself, with 2,274 edits | < 3 s | 0.95 s |
+| 10,000 hunks of a 100,000-line file | grouping edits, looking for function lines | < 2 s | 0.08 s |
+| `merge3` of 10,000 lines, 60 conflicts | two diffs and joining their changes | < 2 s | 0.05 s |
+| Merge base in a 5,000-commit DAG | the graph search, in memory | < 2 s | 0.003 s |
+| 50,000 entries added to an index | the file/directory clash check, in memory | < 2 s | 0.23 s |
 
-Scaling: for each linear step (`Index.add`, Myers diff, `merge3`, merge base, reading objects), $t(2n) / t(n)$ stayed below the test's bound of 2.5.
+- **Memory.** The peak of Myers diff was 10.6 MB (400 changes), 4.7 MB (rewritten file) and 14.0 MB (rewritten block), against a budget of 150 MB: the linear-space search keeps no history of its steps. The test of lines that all match has a budget of 20 MB. That test takes about 54 s as a whole, because Python runs many times slower while `tracemalloc` records its allocations; the diff itself is the 0.95 s above.
+- **Scaling.** Doubling the input multiplied the time by 2.06 (`Index.add`), 2.10 (Myers diff), 2.11 (`merge3`), 2.09 (merge base) and 2.01 (reading objects). Linear work gives about 2, quadratic work about 4; the tests' bound is 2.5.
+
+**Comparison with git.** `tests/performance/compare_with_git.py` runs the same command with pygit and with git 2.56.1 on the same repository, each as a new process, and prints the median of 5 runs. It stops if the results (index, commit, tree or output) differ. git is timed with its default settings and with `core.fsync=all`, because by default it does not fsync loose objects, while pygit makes every object durable (DD Section 4.1).
+
+| Command | pygit | git | git, fsync | pygit / git | pygit / git, fsync |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `branch` in an empty repository (start-up) | 108 ms | 3.2 ms | 2.7 ms | 33.3× | 40.4× |
+| `add .`, 2,000 new files | 3515 ms | 173.8 ms | 1529.2 ms | 20.2× | 2.3× |
+| `commit` of these 2,000 files | 284 ms | 22.3 ms | 78.0 ms | 12.7× | 3.6× |
+| `add .`, nothing changed | 429 ms | 6.1 ms | 5.5 ms | 70.8× | 78.5× |
+| `diff`, nothing changed | 180 ms | 6.3 ms | 4.5 ms | 28.7× | 39.6× |
+| `checkout` of a branch, 500 files differ | 263 ms | 32.4 ms | 35.4 ms | 8.1× | 7.4× |
+| `diff` of a 1 MB file, 400 changes | 176 ms | 17.0 ms | 14.9 ms | 10.4× | 11.8× |
+| `log --oneline`, 3,500 commits | 254 ms | 64.4 ms | 73.3 ms | 3.9× | 3.5× |
+| `merge` in a 5,000-commit history, 10,000-line file | 389 ms | 92.8 ms | 115.5 ms | 4.2× | 3.4× |
+
+git is faster everywhere. How to read the differences:
+
+- **Start-up is a fixed cost of about 0.1 s.** Every pygit command starts Python and imports its modules; for short commands this is most of the time, so their ratios say little about the algorithms.
+- **`add` of new files is mostly fsync.** pygit makes two fsyncs per object, its file and then its directory; git with `core.fsync=all` makes one, for the file. With comparable durability the ratio falls from 20 to 2.3.
+- **`add .` with nothing changed is the weakest result.** git compares each file's size and timestamps with the index and skips the unchanged ones; pygit's `add` reads and hashes every file again (`stage_file` in `core/add.py`). pygit's `diff` does compare them, which is why it takes less than half the time.
+- **`log` and `merge` are the closest to git's default.** In this repository both tools spend most of `log` reading thousands of loose objects, one file each. A real git repository would normally be packed, and pygit reads no packs: with the same 5,001 commits packed, git's `log` took 27 ms instead of 94 ms.
 
 ---
 
